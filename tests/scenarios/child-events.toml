@@ -1,0 +1,63 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# What a VMM sends its child, end to end (#2805; docs/architecture/vlapic.md, "The contract with the
+# VMM"): OpenVMM's NMIs and its level-triggered interrupts, in either stage. hv boots the Azure Linux
+# root, and the root's command line starts child-events/driver.sh from hv's ESP once the root has
+# booted. The driver runs two children at once through hvctl, one in stage A and one in stage B, as
+# their manifests say (`hv:stage=a`, `hv:stage=b`), whatever OpenVMM's default is.
+#
+# Neither child is Linux: OpenVMM boots the root test payloads' image (tests/payloads, `child`) as
+# the kernel, so the child waits exactly as a check needs, and nothing but the event can end the
+# wait. The payload asks for each event on its console, and the driver types the command that sends
+# it at OpenVMM's console. Each NMI must reach the child once: in a loop without an exit, halted with
+# interrupts off, and halted with interrupts on. The address that the NMI interrupted shows that the
+# child waited there. Another one comes while the child is in its NMI handler, and must wait for the
+# handler's IRET.
+#
+# The level-triggered interrupt is OpenVMM's power button's, which holds its line high until the
+# child releases it. OpenVMM's IOAPIC then sends the next interrupt once the last one's EOI has
+# reached it, so a child that takes several from one press shows that each EOI got there: from an MSR
+# in x2APIC mode, and from the APIC's page in xAPIC mode, which hv handles apart in stage B. A Linux
+# child couldn't show it. Linux handles an ACPI event's interrupt in a thread, and masks the
+# IOAPIC's entry meanwhile. Any write of the entry readies the IOAPIC for the next interrupt, as the
+# EOI does, so Linux would take the next one even after an EOI that was lost.
+#
+# The driver ends the run through isa-debug-exit with 0x30, or 0x31 after a line that says what
+# failed. This needs hv's stage B, and the root image's hvctl and openvmm-hv with the backend's stage
+# key (nanvix/openvmm#198); the payload comes from this tree.
+timeout-secs = 300
+debug-exit = 0x30
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-events/driver.sh"
+'hv-test/stage-a.toml' = "tests/scenarios/child-events/stage-a.toml"
+'hv-test/stage-b.toml' = "tests/scenarios/child-events/stage-b.toml"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+
+[esp.kernels]
+'hv-test/payloads' = "payloads"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-events'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+# The children's consoles interleave, so the markers after the starts are the driver's.
+com2 = [
+    "hv-test: child-events: the root booted",
+    "hv-test: child-events: /dev/hv is there",
+    "hv-test: child-events: started stage-a",
+    "hv-test: child-events: started stage-b",
+    "hv-test: child-events: stage-a ran in stage A, took each of its 5 NMIs once, and passed its EOI checks",
+    "hv-test: child-events: stage-b ran in stage B, took each of its 5 NMIs once, and passed its EOI checks",
+    "hv-test: child-events: passed",
+]

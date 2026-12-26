@@ -6,8 +6,8 @@
 //! `linux-direct-boot`), at an address other than the image's preferred one: with a zero page that
 //! holds the image's setup header, the command line, the memory map, and the RSDP, on the
 //! identity-mapped boot page tables, with CS = 0x10 and DS = ES = SS = 0x18 of a flat GDT,
-//! interrupts off, no IDT, and RSI pointing at the zero page. That runs the Linux entry natively,
-//! as hv will run it.
+//! interrupts off, no IDT, and RSI pointing at the zero page. That runs the Linux entry natively.
+//! hv's root loader aligns the image, though, and this one doesn't, so here the entry also moves it.
 
 use core::arch::asm;
 use core::slice;
@@ -16,8 +16,12 @@ use crate::acpi;
 use crate::boot::{self, Info};
 use crate::console::println;
 
-/// Where the image goes: 2 MiB-aligned, as its kernel_alignment asks, and away from the payload.
-const LOAD: u64 = 0x100_0000;
+/// Where the image goes: away from the payload, and off the 2 MiB alignment that its
+/// kernel_alignment asks for, as OpenVMM's address for a child's kernel is. So the image first moves
+/// itself up to the next such address, `START`, from which it takes its init_size. It moves by one
+/// page, the least it can, so that the copy overlaps the original.
+const LOAD: u64 = 0x11f_f000;
+const START: u64 = LOAD.next_multiple_of(0x20_0000);
 /// The 64-bit entry, this far into the protected-mode part.
 const ENTRY: usize = 0x200;
 /// The boot block: the zero page, the command line, and the GDT, each in its own page.
@@ -103,8 +107,8 @@ pub fn boot(info: &Info) -> &'static str {
                 .iter()
                 .all(|&(used, size)| used + size <= base || base + len <= used)
     };
-    if !free(LOAD, init_size) || !free(BLOCK, BLOCK_SIZE) {
-        return "the image or its zero page doesn't fit at 16 MiB";
+    if !free(LOAD, START - LOAD + init_size) || !free(BLOCK, BLOCK_SIZE) {
+        return "the image or its zero page doesn't fit at 18 MiB";
     }
     // SAFETY: the block is RAM that nothing else uses, which the boot page tables identity-map.
     let block = unsafe { slice::from_raw_parts_mut(BLOCK as *mut u8, BLOCK_SIZE as usize) };
@@ -129,7 +133,8 @@ pub fn boot(info: &Info) -> &'static str {
     for (descriptor, slot) in GDT_ENTRIES.iter().zip(gdt) {
         *slot = descriptor.to_le_bytes();
     }
-    // SAFETY: [LOAD, LOAD + init_size) is RAM that nothing else uses, identity-mapped.
+    // SAFETY: [LOAD, START + init_size) is RAM that nothing else uses, identity-mapped, and `len` is
+    // at most init_size.
     let load = unsafe { slice::from_raw_parts_mut(LOAD as *mut u8, len) };
     load.copy_from_slice(&image[offset..offset + len]);
     println!("payloads: booting the module through the Linux boot protocol at {LOAD:#x}");

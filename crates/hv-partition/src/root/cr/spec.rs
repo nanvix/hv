@@ -49,7 +49,7 @@ pub open spec fn cr0_runs(cr0: u64) -> u64 {
 pub open spec fn cr0_write(s: CrState, value: u64) -> Cr0Write {
     if mov_to_cr0_faults(s, value) || !bit(value, 5) {
         Cr0Write::Gp
-    } else if !bit(s.cr0, 31) && bit(value, 31) && bit(s.cr4, 5) && !bit(s.efer, 8) {
+    } else if bit(value, 31) && bit(s.cr4, 5) && !bit(s.efer, 8) {
         Cr0Write::Unsupported
     } else {
         Cr0Write::Write { cr0: cr0_after_mov(value), efer: efer_after_mov_to_cr0(s, value) }

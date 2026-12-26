@@ -52,6 +52,17 @@ impl Cpu {
     }
 }
 
+/// The CPUs with the lowest index among the threads of their core under `cores`: one thread per
+/// core, whatever the topology. hv's boot picks the CPUs that run guests among them, since it
+/// lists each core's first thread before every sibling (docs/architecture/boot.md), and a set of
+/// them meets `invariant::threads` with SMT off (`system::proofs::lemma_threads`).
+pub open spec fn first_threads(cores: Map<CpuId, nat>) -> Set<CpuId> {
+    cores.dom().filter(
+        |c: CpuId|
+            forall|d: CpuId| #[trigger] cores.contains_key(d) && cores[d] == cores[c] ==> c <= d,
+    )
+}
+
 /// The identity map, with rights `perms`, over the frames the root may access (§4.2).
 pub open spec fn root_identity(frames: Map<Frame, FrameState>, perms: Perms) -> Map<Gfn, Mapping> {
     Map::new(

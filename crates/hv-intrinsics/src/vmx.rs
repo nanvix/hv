@@ -10,12 +10,13 @@
 //! operands that it rejects outright, raises #UD or #GP instead, which hv treats as fatal.
 //!
 //! The wrappers are in [`crate::hardware`], with every other privileged instruction's and the
-//! model of what each one does. Only hv-vmx's checked path may use `vmwrite`, `vmlaunch`, and
-//! `vmresume` (docs/TRUSTED.md, "Restricted names"), so this module doesn't re-export them.
+//! model of what each one does. Only the files that docs/TRUSTED.md lists may use `vmptrld`,
+//! `vmwrite`, `vmlaunch`, and `vmresume` ("Restricted names"), so this module doesn't re-export
+//! them.
 
 use vstd::prelude::*;
 
-pub use crate::hardware::{exit_rip, invept, invvpid, vmclear, vmptrld, vmread, vmxoff, vmxon};
+pub use crate::hardware::{exit_rip, invept, invvpid, vmclear, vmread, vmxoff, vmxon};
 
 verus! {
 
@@ -98,6 +99,35 @@ pub enum InvvpidType {
     AllContext,
     /// The translations under one VPID, except global ones.
     SingleContextRetainingGlobals,
+}
+
+/// Whether a VMREAD of the field with encoding `field` gave `value`. Only `vmread` shows it, so a
+/// caller that promises it of a value can't make the value up, or read it from another field. It
+/// says nothing about what the VMCS holds. True, and closed: `vmread` assumes nothing about the
+/// value, and a proof can't use this.
+pub closed spec fn gave(field: u32, value: u64) -> bool {
+    true
+}
+
+/// Whether a VMWRITE wrote `value` to the field with encoding `field`. Only `hardware::vmwrite`
+/// shows it, so a caller that promises it has made that write. It says nothing about what the VMCS
+/// holds. True, and closed, like `gave`: `hardware::vmwrite` assumes nothing about the VMCS, and a
+/// proof can't use this.
+pub closed spec fn wrote(field: u32, value: u64) -> bool {
+    true
+}
+
+/// Whether an INVEPT of type `kind`, with EPT pointer `eptp`, succeeded. Only `invept` shows it, so a
+/// caller that promises it has executed one. It says nothing about what the processor caches. True,
+/// and closed, like `gave`: `invept` assumes nothing about the TLBs, and a proof can't use this.
+pub closed spec fn invept_ran(kind: InveptType, eptp: u64) -> bool {
+    true
+}
+
+/// Whether an INVVPID of type `kind`, with `vpid` and linear address `addr`, succeeded, as
+/// `invept_ran` says of INVEPT: only `invvpid` shows it, true, and closed.
+pub closed spec fn invvpid_ran(kind: InvvpidType, vpid: u16, addr: u64) -> bool {
+    true
 }
 
 } // verus!

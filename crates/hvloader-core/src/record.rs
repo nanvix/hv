@@ -6,9 +6,15 @@
 //! wrote the record. hvloader runs on the firmware's exception handlers, which don't survive a
 //! fault, so it reads an MSR only where the processor has it. [`vmx_msrs`], [`lock_msrs`], and
 //! [`mtrr_msrs`] decide which, for hvloader, which reads through RDMSR, and for xtask, which checks
-//! that a record holds exactly those readings.
+//! that a record holds exactly those readings. [`vtd_bases`] decides which registers of the
+//! processor's own VT-d units it reads.
 
+use hv_bm_format::bootinfo::Reading;
 use hv_boot::locks::table::{self, MSR_BIOS_DONE};
+use hv_boot::locks::units::{
+    ABSENT, ELEVENTH, ENABLE, GFXVTBAR, GRAPHICS, IMAGING, IPUVTDBAR, MCHBAR, PORTS, TBTBAR,
+    THUNDERBOLT, VTDPVC0BAR,
+};
 use hv_boot::locks::{IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK};
 
 #[cfg(test)]
@@ -164,6 +170,54 @@ pub fn mtrr_msrs<E>(cpu: &Cpu, mut read: impl FnMut(u32) -> Result<u64, E>) -> R
         let cap = read(IA32_MTRRCAP)?;
         for index in mtrrs(cap) {
             read(index)?;
+        }
+    }
+    Ok(())
+}
+
+/// The graphics' own copy of the base of its unit's registers, "Graphics VTD Base Address", in its
+/// configuration space, its upper half in the next doubleword (631122, pages 353 and 354; 655259,
+/// 451 and 452; 710723, 408 and 409; 743846, 468 and 469).
+const GRAPHICS_BASE: u8 = 0xc8;
+
+/// Where Intel's own firmware code has the base of the imaging unit's, in MCHBAR's window: "HW UNIT2
+/// for IPU" (Slim Bootloader's `VtdRegs.h`, which `hv_boot::locks::units` cites).
+const IMAGING_BASE: u32 = 0x7880;
+
+/// Reads, through `read`, by its space and index, each register of the record's section on the
+/// processor's own VT-d units, in hvloader's order: none unless hv-boot's table knows the host
+/// bridge, whose configuration doublewords `bridge` gives by their offsets, and its MCHBAR's window
+/// is on. These are all that hv may read of them, whatever the DMAR lists
+/// (`hv_boot::locks::units::check`), and two more that should agree with them: [`GRAPHICS_BASE`]
+/// with GFXVTBAR, and [`IMAGING_BASE`] with IPUVTDBAR.
+pub fn vtd_bases<E>(
+    bridge: impl Fn(u8) -> u32,
+    mut read: impl FnMut(u32, u32) -> Result<u64, E>,
+) -> Result<(), E> {
+    let ids = bridge(0);
+    let on = u64::from(bridge(MCHBAR)) & ENABLE != 0;
+    if !table::known(ids as u16, (ids >> 16) as u16) || !on {
+        return Ok(());
+    }
+    let window = |offset: u64| offset as u32;
+    read(Reading::MCHBAR, window(VTDPVC0BAR))?;
+    read(Reading::MCHBAR, window(GFXVTBAR))?;
+    if read(Reading::CONFIG, Reading::config(GRAPHICS, 0))? as u16 != ABSENT {
+        read(Reading::CONFIG, Reading::config(GRAPHICS, GRAPHICS_BASE))?;
+        read(
+            Reading::CONFIG,
+            Reading::config(GRAPHICS, GRAPHICS_BASE + 4),
+        )?;
+    }
+    if read(Reading::CONFIG, Reading::config(IMAGING, 0))? as u16 != ABSENT {
+        read(Reading::CONFIG, Reading::config(IMAGING, IPUVTDBAR))?;
+        read(Reading::CONFIG, Reading::config(IMAGING, IPUVTDBAR + 4))?;
+        read(Reading::MCHBAR, IMAGING_BASE)?;
+    }
+    if ids >> 24 == ELEVENTH {
+        for port in 0..PORTS {
+            read(Reading::CONFIG, Reading::config(THUNDERBOLT + port, 0))?;
+            read(Reading::MCHBAR, window(TBTBAR) + 8 * u32::from(port))?;
         }
     }
     Ok(())

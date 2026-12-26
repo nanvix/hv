@@ -46,14 +46,14 @@ fn deposits_hide_frames_and_invalidate_the_root_once_the_reps_end() {
     assert_eq!(t.cpus.generations[&0], 2);
     assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(t.root.iommu.drains, 1);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     assert!([0x10, 0x11].contains(&t.child_at(1).space.root));
 }
 
 #[test]
 fn deposits_refuse_frames_that_are_shared_or_not_the_roots_ram() {
     let mut t = table(4, 2);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     let rights = Rights {
         read: true,
         write: true,
@@ -76,7 +76,7 @@ fn deposits_refuse_frames_that_are_shared_or_not_the_roots_ram() {
 #[test]
 fn deposits_refuse_a_vps_run_page() {
     let mut t = table(4, 1);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     // A VP whose run page is frames 0x30 and 0x31, as CreateVp registers it.
     t.vps.run_pages.insert((1, 0), [0x30, 0x31]);
     for frame in [0x30, 0x31] {
@@ -134,7 +134,7 @@ fn withdrawals_return_free_pool_frames_to_the_root_until_none_is_left() {
 #[test]
 fn withdrawals_leave_the_pool_frames_that_hold_metadata() {
     let mut t = table(4, 2);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     let root = t.child_at(1).space.root;
     let frame = withdraw(&mut t).unwrap();
     assert_ne!(frame, root);

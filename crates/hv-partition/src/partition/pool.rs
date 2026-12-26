@@ -26,6 +26,8 @@ use hv_spec::hypercall::memory::{deposit, withdraw};
 use hv_spec::hypercall::rep::{rep_effect, rep_needs_memory, rep_ok, rep_valid};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Output, Rep};
+#[cfg(verus_only)]
+use hv_spec::prim::Perms;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -33,6 +35,41 @@ mod proofs;
 mod tests;
 
 verus! {
+
+/// `new` is identity domain `old` once it revealed frame `f`, as `Iommu::reveal` leaves it.
+spec fn revealed<I: Iommu>(old: I, new: I, f: Frame) -> bool {
+    &&& new.reserve() == old.reserve()
+    &&& new.wf()
+    &&& old.kept_by(&new)
+    &&& old.written(&new)
+    &&& new.drains() == old.drains()
+    &&& new.units() == old.units()
+    &&& forall|i: nat| i < old.units() ==> #[trigger] new.unit_caps(i) == old.unit_caps(i)
+    &&& new.view() == old.view().insert(f, Mapping { frame: f, perms: Perms::dma() })
+    &&& new.hidden() == old.hidden().remove(f)
+    &&& new.stale() == old.stale().remove(f)
+}
+
+impl<E, I: Iommu> Root<E, I> {
+    /// Reveals frame `frame`, which the identity domain hid, to the root's devices again. Where the
+    /// IOMMUs' reveals drain (`Iommu::REVEAL_DRAINS`), it leaves a drain for `end_reps`, since an
+    /// IOMMU may hold the walk that faulted on the frame, and fault a device's DMA to it until
+    /// then.
+    fn reveal_to_devices(&mut self, frame: u64)
+        requires
+            old(self).iommu.wf(),
+            old(self).iommu.hidden().contains(frame as nat),
+        ensures
+            final(self).ept == old(self).ept,
+            revealed(old(self).iommu, final(self).iommu, frame as nat),
+            final(self).drain == (old(self).drain || I::REVEAL_DRAINS),
+    {
+        self.iommu.reveal(frame);
+        if I::REVEAL_DRAINS {
+            self.drain = true;
+        }
+    }
+}
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// One rep of DepositMemory: frame `frame`, the root's RAM, not shared, and no VP's run page,
@@ -49,6 +86,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             final(self).refines_reps(r.1@),
             super::o1::call::kept(*final(self), *old(self)),
+            old(self).drain_pending() ==> final(self).drain_pending(),
+            r.0 is Ok ==> final(self).drain_pending(),
             ({
                 let rep = Rep::Deposit { frame: frame as nat };
                 let f = frame as nat;
@@ -152,12 +191,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let ghost domain_hid = self.root.iommu;
         if self.frames.deposit(frame).is_err() {
-            self.root.iommu.reveal(frame);
+            self.root.reveal_to_devices(frame);
             self.root.ept.reveal(frame);
-            if I::REVEAL_DRAINS {
-                self.root.drain = true;
-            }
             proof {
+                assert(I::REVEAL_DRAINS ==> self.drain_pending());
                 super::o1::drops::lemma_drops_root_twice(before, hidden, *self);
                 assert(self.root.ept.view() =~= before.root.ept.view());
                 assert(self.root.iommu.view() =~= before.root.iommu.view());
@@ -242,6 +279,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             final(self).refines_reps(r.1@),
             super::o1::call::kept(*final(self), *old(self)),
+            old(self).drain_pending() ==> final(self).drain_pending(),
+            r.0 is Ok && I::REVEAL_DRAINS ==> final(self).drain_pending(),
             match r.0 {
                 Ok(frame) => {
                     &&& rep_ok(pre@, Rep::Withdraw, Output::Frame { frame: frame as nat })
@@ -289,14 +328,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(!before.root.ept.view().contains_key(frame as nat));
         }
         self.root.ept.reveal(frame);
-        self.root.iommu.reveal(frame);
+        self.root.reveal_to_devices(frame);
         // Revealing the frame grows the root's address space within its generation.
         self.history = Ghost(
             self.history@.insert((ROOT, self.generation(ROOT)), self.root.ept.view()),
         );
-        if I::REVEAL_DRAINS {
-            self.root.drain = true;
-        }
         proof {
             super::proofs::lemma_quarantine_kept(before, *self);
             super::coverage::lemma_covers_root_grow(before, *self);

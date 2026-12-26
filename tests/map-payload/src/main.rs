@@ -10,15 +10,15 @@
 //! read used the page's translation after its unmap returned: the payload then says so and exits
 //! with status 2. Once the VMM sets the stop word, the payload exits with status 0.
 //!
-//! Before it says so, it probes the stale read (docs/testing.md, "Stale reads in map-stress"): it
-//! flags the sentinel's round in its memory at once, so that the VMM keeps the page unmapped,
-//! rereads the word for about half a millisecond, again after INVLPG of the page and after a CR3
-//! reload, which drop only what the processor caches of its own linear translations, and then
-//! reports the read to a VMM that answers reports. That VMM unmaps another page from the VP's
-//! thread, so that hv flushes the VP's CPU for that unmap (INVEPT under VMX) before the VP runs
-//! again. A read that still finds the sentinel then used a translation that outlived hv's flush on
-//! the VP's CPU: that flush didn't take, or what's below hv kept the translation, which the
-//! verdict alone can't tell apart.
+//! Before it says so, it probes the stale read (docs/testing.md, "Stale translations in
+//! map-stress"): it flags the sentinel's round in its memory at once, so that the VMM keeps the
+//! page unmapped, rereads the word for about half a millisecond, again after INVLPG of the page
+//! and after a CR3 reload, which drop only what the processor caches of its own linear
+//! translations, and then reports the read to a VMM that answers reports. That VMM unmaps another
+//! page from the VP's thread, so that hv flushes the VP's CPU for that unmap (INVEPT under VMX)
+//! before the VP runs again. A read that still finds the sentinel then used a translation that
+//! outlived hv's flush on the VP's CPU: that flush didn't take, or what's below hv kept the
+//! translation, which the verdict alone can't tell apart.
 //!
 //! hv-testvmm runs it as it runs child-payload (tests/child-payload): from its first byte, at
 //! 1 MiB, in 64-bit mode with interrupts off, with every GiB that memory reaches identity-mapped,

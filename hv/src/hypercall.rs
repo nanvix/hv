@@ -29,7 +29,9 @@ use hv_abi::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_console::ring::LogRing;
-use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
+use hv_hypercall::handler::{
+    DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCallResult, VpCalls,
+};
 use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
@@ -38,10 +40,10 @@ use hv_mm::frames::{Census, Frames};
 use hv_partition::partition::Partitions;
 use hv_shootdown::partition::Kick;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
-use hv_spec::hypercall::Output;
 use hv_spec::state::State;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+use hv_virt::flush::CheckSlot;
 use hv_virt::guest::{Reg, Segment};
 use hv_vp::root as exits;
 use hv_vp::vps::Children;
@@ -74,6 +76,10 @@ const HYPERVISOR: u32 = 1 << 31;
 /// root runs. A deadline of 0 ticks would still let each execution complete a rep.
 static REP_TICKS: AtomicU64 = AtomicU64::new(0);
 
+/// Whether another hypervisor runs hv, which `start` reads once, before the root runs: CPUID may
+/// exit to that hypervisor.
+static NESTED: AtomicBool = AtomicBool::new(false);
+
 /// Directory CPUs to kick at the end of the current table hold. Only the table lock holder adds
 /// bits and takes the mask, so one call cannot take another's kicks.
 static TSC_REARMS: AtomicU64 = AtomicU64::new(0);
@@ -97,6 +103,12 @@ pub(crate) fn defer_tsc_rearms(words: &[u64]) {
 /// refills the IOMMUs' fault records as hv clears them, so the call's work stays bounded, and the
 /// rest wait for the next call.
 const FAULTS_PER_CALL: usize = 64;
+
+/// Whether the platform runs stage B partitions, whose VPs' local APICs hv keeps (docs/abi.md,
+/// "Stage B: hv's APIC for children"), as it does under both backends. `start` passes it to the
+/// partition table, which takes CreatePartition's stage B flag only then, and discovery's features
+/// leaf reports it (`root::policy`), so that the two agree, as hv-spec's `Platform::apic` has them.
+pub(crate) const STAGE_B: bool = true;
 
 /// The partition table under backend `K` over hv's ports: the children's spaces and the root's
 /// identity tables, both in `K`'s format (`RootBackend::Nested`: EPTs under VMX, NPTs under SVM),
@@ -303,6 +315,9 @@ pub fn start<K: RootBackend, D: VendorDomain>(
         hiding.ones,
         hiding.ecam,
         hiding.hidden,
+        crate::tsc::hz(),
+        // The platform's stage, which discovery's features leaf reports from the same constant.
+        STAGE_B,
     ) else {
         stop::fatal(|| {
             error!(
@@ -337,8 +352,13 @@ pub fn start<K: RootBackend, D: VendorDomain>(
     cap
 }
 
+/// Whether another hypervisor runs hv ([`NESTED`]).
+pub fn nested() -> bool {
+    NESTED.load(Ordering::Relaxed)
+}
+
 /// Sets the time bound of one execution of a rep call: [`NESTED_REP_BOUND`] under another
-/// hypervisor, else [`REP_BOUND`].
+/// hypervisor, else [`REP_BOUND`]. It keeps whether there's one in [`NESTED`].
 #[cfg_attr(
     feature = "test-shootdown",
     allow(
@@ -347,28 +367,35 @@ pub fn start<K: RootBackend, D: VendorDomain>(
     )
 )]
 fn bound_reps() {
-    let microseconds = if cpu::cpuid(1, 0).ecx & HYPERVISOR != 0 {
-        NESTED_REP_BOUND
-    } else {
-        REP_BOUND
-    };
+    let nested = cpu::cpuid(1, 0).ecx & HYPERVISOR != 0;
+    NESTED.store(nested, Ordering::Relaxed);
+    let microseconds = if nested { NESTED_REP_BOUND } else { REP_BOUND };
     REP_TICKS.store(tsc::hz() / 1_000_000 * microseconds, Ordering::Relaxed);
 }
 
 /// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block` and whose processor
 /// is `processor` under backend `K`, just exited with, of `len` bytes, with the partition table
 /// that `start` started, over the platform's IOMMUs (`amdvi`). Returns the exception to raise in
-/// the root instead, if any: #UD, for a VMCALL from the root's user mode.
+/// the root instead, if any: #UD, for a VMCALL from the root's user mode. A DispatchVp's entries
+/// take `checks`, the CPU's slot for its checks.
 pub fn vmcall<K: RootBackend>(
     cpu: &'static PerCpu,
     processor: &mut K::Cpu,
     block: &mut K::Block,
     len: u8,
+    checks: &mut CheckSlot,
 ) -> Option<Injection> {
     if amdvi() {
-        call::<K, _>(table::<K, AmdViDomain>(), cpu, processor, block, len)
+        call::<K, _>(
+            table::<K, AmdViDomain>(),
+            cpu,
+            processor,
+            block,
+            len,
+            checks,
+        )
     } else {
-        call::<K, _>(table::<K, VtdDomain>(), cpu, processor, block, len)
+        call::<K, _>(table::<K, VtdDomain>(), cpu, processor, block, len, checks)
     }
 }
 
@@ -379,6 +406,7 @@ fn call<K: RootBackend, T: Table>(
     processor: &mut K::Cpu,
     block: &mut K::Block,
     len: u8,
+    checks: &mut CheckSlot,
 ) -> Option<Injection> {
     let mut deadline = Deadline(read_tsc().saturating_add(REP_TICKS.load(Ordering::Relaxed)));
     let regs = VmcallRegs {
@@ -395,7 +423,7 @@ fn call<K: RootBackend, T: Table>(
         guard: OnceCell::new(),
     };
     let diagnostics = reads_diagnostics(Control(regs.rcx).code());
-    let (ret, _) = vmcall::handle(
+    let (ret, _, _) = vmcall::handle(
         &mut components,
         &mut deadline,
         Ghost::assume_new(),
@@ -410,23 +438,23 @@ fn call<K: RootBackend, T: Table>(
     components.release();
     match ret {
         Return::Ud => return Some(exits::raise_ud(block)),
-        Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
+        Return::Complete { rax } => complete(block, len, rax, None),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {
-            let (rax, fast_out) = world::dispatch_vp::<K>(cpu, processor, block, partition, vp);
-            complete(block, len, rax, fast_out);
+            let (rax, rdx) = world::dispatch_vp::<K>(cpu, processor, block, partition, vp, checks);
+            complete(block, len, rax, rdx);
         }
     }
     None
 }
 
-/// Completes the root's VMCALL of `len` bytes in `block`: RAX gets `rax`, RDX and R8 a fast call's
-/// outputs, and RIP moves past the VMCALL.
-fn complete<B: ControlBlock>(block: &mut B, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
+/// Completes the root's VMCALL of `len` bytes in `block`: RAX gets `rax`, RDX the outcome of a
+/// DispatchVp that succeeds, the one output that a call returns in a register, and RIP moves past the
+/// VMCALL. The other general registers stay, R8 among them.
+fn complete<B: ControlBlock>(block: &mut B, len: u8, rax: u64, rdx: Option<u64>) {
     block.set_reg(Reg::Gpr(0), rax);
-    if let Some((rdx, r8)) = fast_out {
+    if let Some(rdx) = rdx {
         block.set_reg(Reg::Gpr(2), rdx);
-        block.set_reg(Reg::Gpr(8), r8);
     }
     exits::complete(block, len);
 }
@@ -510,8 +538,12 @@ fn unstarted() -> ! {
 impl<T: Table> Model for Components<T> {}
 
 impl<T: Table> PartitionCalls for Components<T> {
-    fn create_partition(&mut self, pre: Ghost<State>) -> (Result<u64, Status>, Ghost<State>) {
-        self.table_mut().create_partition(pre)
+    fn create_partition(
+        &mut self,
+        pre: Ghost<State>,
+        apic: bool,
+    ) -> (Result<u64, Status>, Ghost<State>) {
+        self.table_mut().create_partition(pre, apic)
     }
 
     fn delete_partition(
@@ -621,14 +653,7 @@ impl<T: Table> VpCalls for Components<T> {
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (
-        Status,
-        usize,
-        Ghost<State>,
-        Ghost<Output>,
-        Ghost<State>,
-        Ghost<State>,
-    ) {
+    ) -> VpCallResult {
         self.table_mut().vp_call(pre, cpu, regs, input, output)
     }
 }
@@ -638,7 +663,7 @@ impl<T: Table> DiagCalls for Components<T> {
         log::with_ring(|ring| ring.read(position, out, at))
     }
 
-    fn hv_stats(&self) -> HvStats {
+    fn hv_stats(&self, _pre: Ghost<State>) -> HvStats {
         let (partitions, pool_frames, pool_free) = self.table().counts();
         HvStats {
             partitions,
@@ -652,7 +677,7 @@ impl<T: Table> DiagCalls for Components<T> {
         stats::exits()
     }
 
-    fn frame_stats(&self) -> FrameStats {
+    fn frame_stats(&self, _pre: Ghost<State>) -> FrameStats {
         let census = self.table().census();
         FrameStats {
             frames: census.frames,
@@ -679,6 +704,8 @@ impl<T: Table> RootPages for Components<T> {
         self.table().root_ram(frame)
     }
 
+    // The copy is what `RootPages::read` says hv read of `frame`, each word once (docs/TRUSTED.md,
+    // "hv's hypercall glue").
     fn copy_in(&self, _pre: Ghost<State>, frame: u64, page: &mut Page) -> bool {
         if !self.table().root_ram(frame) {
             return false;
@@ -695,6 +722,8 @@ impl<T: Table> RootPages for Components<T> {
         true
     }
 
+    // The bytes that this writes are the copy that the contract adds to `Model::copies`: the same
+    // frame, offset and bytes (docs/TRUSTED.md, "hv's hypercall glue").
     fn copy_out(
         &mut self,
         _pre: Ghost<State>,

@@ -11,9 +11,13 @@
 
 use super::*;
 use hv_abi_verus::diag::VpStats;
+#[cfg(verus_only)]
+use hv_hypercall::handler::spec::{children, owned, pool, shared};
 use hv_mm::frames::Census;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
+#[cfg(verus_only)]
+use hv_spec::state::FrameState;
 
 #[cfg(verus_keep_ghost)]
 pub(super) mod proofs;
@@ -70,27 +74,69 @@ pub(super) fn used(frames: &Frames) -> (n: u64)
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+    /// The children below `i`.
+    pub(super) open spec fn live_below(&self, i: nat) -> Set<PartitionId> {
+        Set::<nat>::range(0, i).filter(|p: PartitionId| self.live(p))
+    }
+
     /// hv's counts: the children, and the pool's frames, all of them and the free ones.
     pub fn counts(&self) -> (counts: Counts)
         requires
             self.wf(),
+        ensures
+            forall|s: State|
+                #![trigger self.refines(s)]
+                self.refines(s) ==> {
+                    &&& counts.partitions == children(s).len()
+                    &&& counts.pool_frames == pool(s).len()
+                    &&& counts.pool_free == owned(s, FrameState::HvPool { user: None }).len()
+                },
     {
         let mut partitions: u64 = 0;
         let mut i: usize = 1;
+        proof {
+            vstd::set_lib::range_set_properties::<nat>(0, 1);
+            assert(self.live_below(1) =~= Set::empty());
+        }
         while i < self.children.len()
             invariant
                 1 <= i <= self.children.len(),
                 partitions < i,
+                partitions == self.live_below(i as nat).len(),
             decreases self.children.len() - i,
         {
+            proof {
+                vstd::set_lib::range_set_properties::<nat>(0, i as nat);
+                vstd::set_lib::range_set_properties::<nat>(0, (i + 1) as nat);
+                let (below, next) = (self.live_below(i as nat), self.live_below((i + 1) as nat));
+                if self.live(i as nat) {
+                    assert(next =~= below.insert(i as nat));
+                } else {
+                    assert(next =~= below);
+                }
+            }
             if self.children[i].is_some() {
                 partitions += 1;
             }
             i += 1;
         }
-        let free = self.frames.free_len() as u64;
-        let used = self.frames.used_len() as u64;
-        Counts { partitions, pool_frames: adjust(free, used, 0), pool_free: free }
+        let census = self.frames.census();
+        proof {
+            hv_mm::frames::proofs::lemma_pool_conserved(self.frames);
+            vstd::set_lib::range_set_properties::<nat>(0, i as nat);
+            assert forall|s: State| #[trigger] self.refines(s) implies children(s)
+                == self.live_below(i as nat) by {
+                assert(children(s) =~= self.live_below(i as nat));
+            }
+            assert forall|s: State| #[trigger] self.refines(s) implies proofs::classes(s) by {
+                proofs::lemma_classes(s);
+            }
+        }
+        Counts {
+            partitions,
+            pool_frames: census.pool_free + census.pool_used,
+            pool_free: census.pool_free,
+        }
     }
 
     /// The frame table's census: how many of its frames each owner holds, in constant time.
@@ -100,8 +146,25 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             census.frames == census.hv + census.root + census.shared + census.pool_free
                 + census.pool_used + census.reserved,
+            forall|s: State|
+                #![trigger self.refines(s)]
+                self.refines(s) ==> {
+                    &&& census.frames == s.frames.dom().len()
+                    &&& census.hv == owned(s, FrameState::Hv).len()
+                    &&& census.root == owned(s, FrameState::Root).len()
+                    &&& census.shared == shared(s).len()
+                    &&& census.pool_free == owned(s, FrameState::HvPool { user: None }).len()
+                    &&& census.pool_used == hv_hypercall::handler::spec::used(s).len()
+                    &&& census.reserved == owned(s, FrameState::Reserved).len()
+                },
     {
-        self.frames.census()
+        let census = self.frames.census();
+        proof {
+            assert forall|s: State| #[trigger] self.refines(s) implies proofs::classes(s) by {
+                proofs::lemma_classes(s);
+            }
+        }
+        census
     }
 
     /// Child `p`'s counts, or `None` if `p` isn't a child: its VPs, the guest frames that its
@@ -115,10 +178,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 #![trigger self.refines(s)]
                 self.refines(s) ==> {
                     &&& counts is Some <==> s.is_child(p as nat)
-                    &&& counts matches Some(c) ==> c.mapped_pages == s.aspace(p as nat).len()
+                    &&& counts matches Some(c) ==> {
+                        &&& c.vps == s.partitions[p as nat].vps.len()
+                        &&& c.mapped_pages == s.aspace(p as nat).len()
+                        &&& c.pool_frames == owned(
+                            s,
+                            FrameState::HvPool { user: Some(p as nat) },
+                        ).len()
+                    }
                 },
-            counts matches Some(c) ==> (self.metadata(p as nat).len() <= u64::MAX ==> c.pool_frames
-                == self.metadata(p as nat).len()),
+            counts matches Some(c) ==> c.pool_frames == self.metadata(p as nat).len(),
     {
         let i = self.slot(p)?;
         let child = self.child_at(i);
@@ -129,6 +198,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.child(p as nat).space.tables(),
                 self.vps.metadata(p as nat),
             );
+            hv_mm::frames::proofs::lemma_frames_bound(self.frames);
+            vstd::set_lib::lemma_len_subset(pool_of(self.frames@, p as nat), self.frames@.dom());
+            assert forall|s: State| #[trigger] self.refines(s) implies proofs::classes(s) by {
+                proofs::lemma_classes(s);
+            }
         }
         let (vps, frames) = (self.vps.vp_count(i as u16), self.vps.vp_frames(i as u16));
         let pool_frames = adjust(child.tables, frames, 0);

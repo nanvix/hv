@@ -22,8 +22,6 @@
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
-#[cfg(verus_only)]
-use hv_spec::exit::written_events;
 use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
 use hv_spec::state::{Event, IrqSource};
@@ -31,6 +29,7 @@ use hv_virt::event::{Injection, Interruptibility};
 
 use super::history::LocalHistory;
 use super::plan::Entries;
+use super::timer::Now;
 use super::{Activity, Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{tied, view_of};
@@ -112,29 +111,31 @@ pub(crate) fn decide(l: &Local, w: Waiting, pic: Option<u8>) -> (d: Halt)
 /// and `instance`'s, what hv does with the VP if it halts at its HLT (`halting`), or if its side
 /// says that it's halted or waits for a SIPI, as `spec::holds` says. `vp` is the VP whose slot
 /// holds `lock` (`LocalPred::vp`): the timer's expiry pends its events from it. The hold expires
-/// the timer first if it's due at `tsc`, the VP's TSC now (the root's plus the partition's offset,
-/// wrapping), with a write of its own; then it pends the VMM's NMI if `nmi` (the run page's, at a
-/// dispatch); then it decides from the side, `w` and the PIC's vector `pic` in the VP's run page
-/// (`spec::decision`): the VP is active again if it wakes, and halted at its HLT otherwise, and
-/// waits for a SIPI as it did; a latched INIT or SIPI, which the decision puts first, stays latched
-/// for the VP's next dispatch. Its last write is unchanged, a stutter, if nothing changed. It
-/// returns `Some` of the decision, `Some(None)` for an active VP that doesn't halt, and `None` for
-/// a slot that holds no APIC side, which it leaves as it is.
+/// the timer first if it's due at `now`, with a write of its own; then it pends the VMM's NMI if
+/// `nmi` (the run page's, at a dispatch); then it decides from the side, `w` and the PIC's vector
+/// `pic` in the VP's run page (`spec::decision`): the VP is active again if it wakes, and halted at
+/// its HLT otherwise, and waits for a SIPI as it did; a latched INIT or SIPI, which the decision
+/// puts first, stays latched for the VP's next dispatch. Its last write is unchanged, a stutter, if
+/// nothing changed. It returns `Some` of the decision, `Some(None)` for an active VP that doesn't
+/// halt, and `None` for a slot that holds no APIC side, which it leaves as it is.
 // Only ghost code reads `instance`, and plain builds erase ghost code; the decision needs each of
 // its eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
 pub fn hold(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
+    Tracked(seal): Tracked<&LocalHistory::sealed>,
     Ghost(vp): Ghost<VpRef>,
     nmi: bool,
     halting: bool,
     w: Waiting,
     pic: Option<u8>,
-    tsc: u64,
+    now: Now,
 ) -> (r: (Option<Option<Halt>>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
+        seal.instance_id() == instance@.id(),
+        !seal.value(),
         vp == lock.pred().vp,
     ensures
         r.1@.0.instance_id() == instance@.id(),
@@ -157,7 +158,7 @@ pub fn hold(
                 halting,
                 w,
                 pic,
-                tsc,
+                now,
                 d,
             )
         },
@@ -168,25 +169,23 @@ pub fn hold(
     let mut l = match held {
         Some(l) => l,
         None => {
-            let tracked after = instance.borrow().write(None, &mut clock);
+            let tracked after = instance.borrow().write(None, &mut clock, seal);
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
             return (None, Tracked((start, start, after)));
         },
     };
     l.dirty = true;
-    let ghost (first, found) = (l, view_of(Some(l))->Some_0);
+    proof {
+        l.vlapic.lemma_wf();
+        l.vlapic.lemma_ids();
+    }
     let tracked mut before = start;
-    if l.vlapic.expire(tsc) {
-        l.events = Ghost(written_events(l.events@, l.vlapic@.1, vp));
-        let ghost expired = view_of(Some(l))->Some_0;
+    if l.expire(now, Ghost(vp)) {
         proof {
-            super::proofs::lemma_written_sourced(found.events, l.vlapic@.1, vp);
-            super::proofs::lemma_written_latches(found.events, l.vlapic@.1, vp);
-            super::plan::proofs::lemma_expiry_tied(found, vp, tsc, expired);
-            before = instance.borrow().write(Some(expired), &mut clock);
+            before = instance.borrow().write(view_of(Some(l)), &mut clock, seal);
         }
     }
-    let ghost read = view_of(Some(l))->Some_0;
+    let ghost (found, read) = (l, view_of(Some(l))->Some_0);
     proof {
         l.vlapic.lemma_wf();
     }
@@ -207,8 +206,7 @@ pub fn hold(
         }
     }
     proof {
-        super::proofs::lemma_same_latches(read.events, l.events@, first.events@);
-        super::proofs::lemma_tied_kept(first, l);
+        super::proofs::lemma_tied_kept(found, l);
         super::proofs::lemma_latched(l);
     }
     let asleep = if halting {
@@ -229,7 +227,7 @@ pub fn hold(
         Some(Halt::Wake) => Activity::Active,
         _ => asleep,
     };
-    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock, seal);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (Some(d), Tracked((start, before, after)))
 }

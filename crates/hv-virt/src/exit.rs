@@ -63,7 +63,7 @@ pub enum Exit {
     Getsec,
     /// A virtualization instruction other than the hypercall instruction, or another instruction
     /// that hv hides and refuses the same way (SVM: RDPRU, which reads APERF and MPERF at any CPL,
-    /// past the MSR policy): hv injects #UD.
+    /// past the MSR policy; VMX: ENCLS, where the processor lets hv intercept it): hv injects #UD.
     VirtInstruction,
     /// VMCALL (SVM: VMMCALL).
     Hypercall,
@@ -73,9 +73,21 @@ pub enum Exit {
     PortIo { port: u16, size: u8, write: bool, string: bool, rep: bool },
     /// A guest-physical access that the nested tables don't allow (VMX: EPT violation; SVM:
     /// nested page fault), with the guest-linear address behind it if the backend reports one.
-    NestedFault { gpa: u64, access: Rights, linear: Option<Linear> },
-    /// A malformed nested paging structure (VMX: EPT misconfiguration; SVM: a nested page fault
-    /// on a reserved bit).
+    /// `final_translation` says that `gpa` is the access's own address, the final translation of
+    /// a linear address, rather than a guest paging-structure entry that translating one read, or
+    /// an access without a linear address (VMX: the qualification's bits 7 and 8; SVM: EXITINFO1
+    /// bit 32). Only such a fault is the guest's data access or instruction fetch at `gpa`.
+    /// `reserved` says that the processor reports a reserved bit (SVM: EXITINFO1 bit 3): one that
+    /// an entry of the nested tables sets, or one of an address that it refuses, which only the
+    /// tables tell (hv-paging's `npt::fault`).
+    NestedFault {
+        gpa: u64,
+        access: Rights,
+        linear: Option<Linear>,
+        final_translation: bool,
+        reserved: bool,
+    },
+    /// A malformed nested paging structure (VMX: EPT misconfiguration, which no address causes).
     NestedMisconfig { gpa: u64 },
     /// The processor's gate held the entry back (`Processor::enter`): the guest didn't run, and
     /// `ExitInfo::interrupted` holds the injection that the entry would have made. hv has work
@@ -110,11 +122,27 @@ pub enum CrOp {
     Lmsw { source: u16 },
 }
 
+/// An exit that a backend gave up, on which hv acts all the same (`Processor::given_up`). `enter`
+/// reports an unsupported exit in its place. No other exit needs more than that: a physical
+/// interrupt stays pending, hv drops an INIT's exit (`route`), and hv's proofs rule out the exit of
+/// a malformed nested table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GivenUp {
+    /// An NMI's exit that consumed the NMI: hv's NMI handler still has to take it, as after
+    /// `Exit::Nmi`.
+    Nmi,
+    /// A machine check's exit: hv stops, as after `Exit::MachineCheck`. The state that such an exit
+    /// saved is the likeliest to be bad.
+    MachineCheck,
+}
+
 /// An exit and what the backend saved with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitInfo {
     pub exit: Exit,
-    /// The length of the instruction that exited, which hv skips when it completes it.
+    /// The length of the instruction that exited, which hv skips when it completes it. For an exit
+    /// that cut a software event's delivery short (`interrupted`) instead, it's that event's
+    /// (`event::spec::cut_len`), which hv-spec's report of the exit holds (`ExitInfo::reports`).
     pub insn_len: u8,
     /// The event whose delivery the exit interrupted, which hv redelivers (`event::plan`): some
     /// exactly when the exit interrupted a delivery (VMX: the IDT-vectoring information is valid;
@@ -147,9 +175,11 @@ pub enum Disposition {
     /// hv injects its own events that wait (`event::plan`), then re-enters, unless it returns a
     /// child's CPU to the root (`HANDLED_LIMIT`).
     Deliver,
-    /// At the root: hv serves its mailbox and pends an NMI that no request explains for the
-    /// root, then re-enters. An entry that the gate held back (`Exit::Gated`) is a kick that came
-    /// before the entry: hv serves its mailbox and enters again.
+    /// hv serves its mailbox and pends an NMI that no request explains for the root, then
+    /// re-enters, unless it returns a child's CPU to the root (`HANDLED_LIMIT`, at a second NMI's
+    /// exit in a row, or for what hv then finds, hv-vp's `child::run`). At the root, an entry that
+    /// the gate held back (`Exit::Gated`) is a kick that came before the entry: hv serves its
+    /// mailbox and enters again.
     Nmi,
     /// The CPU returns to the root: to take a physical interrupt or, as the child's VMM, to handle
     /// the exit, or to inject the event for which it asked for a window. After an entry that the
@@ -193,7 +223,7 @@ pub open spec fn spec_route(
         (Exit::MachineCheck { .. }, true) => Disposition::Handle,
         (Exit::MachineCheck { .. }, false) => Disposition::Reset,
         (Exit::ExternalInterrupt, true) => Disposition::Drop,
-        (Exit::Nmi | Exit::Gated, true) => Disposition::Nmi,
+        (Exit::Nmi, _) | (Exit::Gated, true) => Disposition::Nmi,
         (Exit::Hypercall, true) => Disposition::Hypercall,
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
@@ -201,7 +231,6 @@ pub open spec fn spec_route(
         (Exit::Hlt, false) if vlapic => Disposition::Handle,
         (
             Exit::ExternalInterrupt
-            | Exit::Nmi
             | Exit::Hypercall
             | Exit::TripleFault
             | Exit::Unsupported { .. }
@@ -236,7 +265,7 @@ pub fn route(
         (Exit::MachineCheck { .. }, true) => Disposition::Handle,
         (Exit::MachineCheck { .. }, false) => Disposition::Reset,
         (Exit::ExternalInterrupt, true) => Disposition::Drop,
-        (Exit::Nmi | Exit::Gated, true) => Disposition::Nmi,
+        (Exit::Nmi, _) | (Exit::Gated, true) => Disposition::Nmi,
         (Exit::Hypercall, true) => Disposition::Hypercall,
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
@@ -244,7 +273,6 @@ pub fn route(
         (Exit::Hlt, false) if vlapic => Disposition::Handle,
         (
             Exit::ExternalInterrupt
-            | Exit::Nmi
             | Exit::Hypercall
             | Exit::TripleFault
             | Exit::Unsupported { .. }

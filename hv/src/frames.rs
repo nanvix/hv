@@ -3,22 +3,21 @@
 
 //! hv's frame table at boot (docs/architecture/memory.md): the memory map's regions, with hv's
 //! memory carved out of the root's RAM, the memory that devices keep using for DMA reserved, and
-//! the IOMMUs' registers made hv's. hv-mm's verified `FrameTable::from_platform` decides all of
-//! it: the glue only hands it what boot read.
+//! the IOMMUs' registers made hv's. hv-mm's verified `platform::needed` and
+//! `FrameTable::from_platform` decide all of it: the glue only hands them what boot read.
 //!
 //! Once the boot steps that read the table are done with it, it moves into run time's frames,
 //! with the pool that the root deposits frames into for hv's metadata, which the partition table
 //! takes over.
 
-use core::sync::atomic::{Ordering, fence};
-
 use hv_abi::boot::PAGE_SIZE;
 use hv_boot::info::Layout;
 use hv_boot::regions::Region;
-use hv_intrinsics::cpu;
+use hv_intrinsics::{cpu, msr};
 use hv_mm::frames::{self, PoolSize};
+use hv_mm::table::build::Range;
 use hv_mm::table::iommu::{Reserved, Unit};
-use hv_mm::table::{FrameTable, Owner};
+use hv_mm::table::{FrameTable, Owner, platform};
 use hv_paging::hv::DIRECT_BASE;
 use hv_paging::mem::DirectMem;
 
@@ -47,16 +46,17 @@ pub fn ones() {
     // SAFETY: the frame is hv's for good, the boot pool's last, which `virt` maps, and which
     // nothing else uses: the heap never hands it out.
     unsafe { core::ptr::write_bytes(base, 0xff, PAGE_SIZE as usize) };
-    // MFENCE: on AMD's processors, CLFLUSH can take effect while older stores still wait in the
-    // store buffer, which would cache the line again after the flush (APM Vol. 3, CLFLUSH).
-    fence(Ordering::SeqCst);
+    // MFENCE: on AMD's processors without CLFLUSHOPT, CLFLUSH can take effect while older stores
+    // still wait in the store buffer, which would cache the line again after the flush (APM Vol. 3,
+    // CLFLUSH). Not `fence(SeqCst)`: its locked instruction doesn't order CLFLUSH there.
+    msr::fence();
     for offset in (0..PAGE_SIZE).step_by(line as usize) {
         // SAFETY: the offset lies within the frame, which `virt` maps, and CPUID reports
         // `clflush`.
         unsafe { cpu::clflush(base as u64 + offset) };
     }
     // MFENCE: the lines are in memory before anything maps the frame.
-    fence(Ordering::SeqCst);
+    msr::fence();
     info!("frame of all ones: {pa:#x}");
 }
 
@@ -72,14 +72,32 @@ pub fn table(
     units: &[Unit],
     ones: Option<u64>,
 ) -> FrameTable {
-    // The table covers the frames below MAXPHYADDR (CPUID 80000008H:EAX[7:0]) that the root's EPT
-    // can reach, and no more (`root::ept_width`): the root's identity maps cover every frame that
-    // the root may reach (`hv_partition`'s `root_identity`).
+    // The table covers the frames below MAXPHYADDR (CPUID 80000008H:EAX[7:0]) that the root's
+    // identity tables can reach, its EPT (`root::ept_width`) or under SVM its NPT
+    // (`root::npt_width`), and no more: the tables cover every frame that the root may reach
+    // (`hv_partition`'s `root_identity`). So the table ends below the addresses that TME-MK's key
+    // IDs make, at which hv's frames would pass for MMIO.
     let cpuid = validation::address_sizes();
-    let address_sizes = match root::ept_width() {
-        Some(width) => (cpuid & !0xff) | (cpuid & 0xff).min(width),
-        None => cpuid,
+    let bits = cpuid & 0xff;
+    let address_sizes = match root::ept_width().or_else(root::npt_width) {
+        Some(width) if width < bits => {
+            info!(
+                "frame table: the root's page tables map {width} of the CPU's {bits} address bits"
+            );
+            (cpuid & !0xff) | width
+        }
+        _ => cpuid,
     };
+    let limit = platform::frame_limit(address_sizes);
+    let (regions, spare) = regions.split_at(platform::needed(regions, limit));
+    let range = |region: &Region| Range {
+        start: region.start,
+        pages: region.pages,
+    };
+    for region in spare {
+        let (range, kind) = (range(region), region.kind);
+        info!("frame table: left out {range} ({kind:?}), which reaches past its end");
+    }
     match FrameTable::from_platform(regions, layout, address_sizes, reserved, units, ones) {
         Ok(table) => {
             info!(
@@ -89,7 +107,13 @@ pub fn table(
             );
             table
         }
-        Err(refusal) => stop::fatal(|| error!("hv refuses to start: {refusal}")),
+        Err(refusal) => stop::fatal(|| {
+            if let Some(last) = regions.last().filter(|r| r.start + r.pages > limit) {
+                let (range, kind) = (range(last), last.kind);
+                error!("frame table: memory at {range} ({kind:?}) reaches past its end");
+            }
+            error!("hv refuses to start: {refusal}")
+        }),
     }
 }
 

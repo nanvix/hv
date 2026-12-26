@@ -5,19 +5,18 @@
 //! couldn't resume: hv drops a write to a PM1 control register that sets SLP_EN with a sleep type
 //! other than \_S5_'s, soft off, and lets every other access through (docs/PLAN.md section 4.3,
 //! `root-vmx`). Natively, such a request would suspend the machine, so only runs under hv make one.
-//! The case runs last: if a request suspends the machine, the run's timeout reports it.
+//! The case runs last: if a request suspends the machine, the run's timeout reports it. A child's
+//! run ends with the request for \_S5_, which its VMM takes ([`power_off`]).
 
 use crate::acpi::{self, Acpi};
+use crate::boot::Info;
 use crate::harness::Harness;
 use crate::x86;
 
-/// The FADT's PM1a_CNT_BLK and PM1_CNT_LEN, and, from ACPI 2.0, X_PM1a_CNT_BLK, a generic address:
-/// its address space, and its address, where 1 is system I/O.
+/// The FADT's PM1a_CNT_BLK and PM1_CNT_LEN, and, from ACPI 2.0, X_PM1a_CNT_BLK.
 const PM1A_CNT_BLK: usize = 64;
 const PM1_CNT_LEN: usize = 89;
 const X_PM1A_CNT_BLK: usize = 172;
-const GAS_SIZE: usize = 12;
-const SYSTEM_IO: u8 = 1;
 /// PM1 control's SLP_TYP field, bits 12:10, and SLP_EN, bit 13.
 const SLP_TYP_SHIFT: u32 = 10;
 const SLP_TYP: u16 = 7 << SLP_TYP_SHIFT;
@@ -62,12 +61,12 @@ impl Pm1 {
     /// it, if the DSDT has one that differs from \_S5_'s, which hv lets through.
     fn new(acpi: &Acpi) -> Option<Self> {
         let fadt = acpi.find(b"FACP")?;
-        let port = u16::try_from(pm1a_control(fadt)?).ok()?;
+        let port = acpi::fixed_port(fadt, PM1A_CNT_BLK, X_PM1A_CNT_BLK)?;
         let wide = *fadt.get(PM1_CNT_LEN)? >= 2;
         let dsdt = acpi.dsdt()?;
         let s3 = acpi::sleep_type(dsdt, b"_S3_")?;
         let s5 = acpi::sleep_type(dsdt, b"_S5_");
-        (port != 0 && port != u16::MAX && wide && s5 != Some(s3)).then_some(Self {
+        (port != u16::MAX && wide && s5 != Some(s3)).then_some(Self {
             port,
             s3: s3.into(),
         })
@@ -113,18 +112,17 @@ impl Pm1 {
     }
 }
 
-/// PM1a control's address in `fadt`: X_PM1a_CNT_BLK's if it's set, as OSPM prefers it, provided it
-/// lies in I/O space, and else PM1a_CNT_BLK's.
-fn pm1a_control(fadt: &[u8]) -> Option<u64> {
-    let le = |bytes: &[u8]| {
-        bytes
-            .iter()
-            .rev()
-            .fold(0, |value, &byte| value << 8 | u64::from(byte))
-    };
-    let extended = fadt.get(X_PM1A_CNT_BLK..X_PM1A_CNT_BLK + GAS_SIZE);
-    match extended.map(|gas| (gas[0], le(&gas[4..]))) {
-        Some((space, address)) if address != 0 => (space == SYSTEM_IO).then_some(address),
-        _ => fadt.get(PM1A_CNT_BLK..PM1A_CNT_BLK + 4).map(le),
+/// Powers the machine off, by a request for \_S5_ through PM1a control. Returns if the FADT names no
+/// such port, the DSDT no such state, or the platform doesn't take the request.
+pub fn power_off(boot: &Info) {
+    // SAFETY: the RSDP leads to tables in RAM.
+    let acpi = unsafe { Acpi::new(acpi::rsdp(boot.rsdp)) };
+    let request = acpi.ok().and_then(|acpi| {
+        let port = acpi::fixed_port(acpi.find(b"FACP")?, PM1A_CNT_BLK, X_PM1A_CNT_BLK)?;
+        Some((port, acpi::sleep_type(acpi.dsdt()?, b"_S5_")?))
+    });
+    if let Some((port, s5)) = request {
+        // SAFETY: the request ends the machine, with its memory.
+        unsafe { x86::outw(port, u16::from(s5) << SLP_TYP_SHIFT | SLP_EN) };
     }
 }

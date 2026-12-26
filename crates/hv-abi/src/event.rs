@@ -8,8 +8,9 @@
 //! hv injects a VP's pending events at its entries, one per entry: an NMI first, then the fixed
 //! interrupt with the highest vector, each once the VP can take it, and it opens the interrupt or
 //! NMI window when the VP can't yet. A pending event survives exits until hv injects it. In a
-//! stage B partition, the VP's fixed interrupts are its local APIC's, which hv keeps
-//! (docs/abi.md, "Stage B").
+//! stage A partition, a fixed interrupt also waits while the VP's CR8 is at or above its class, its
+//! vector's high 4 bits. In a stage B partition, the VP's fixed interrupts are its local APIC's,
+//! which hv keeps (docs/abi.md, "Stage B").
 
 use super::hypercall::CallCode;
 use super::partition::PartitionId;
@@ -28,9 +29,9 @@ impl CallCode {
     /// whatever the VP's state; asserting an event that is already pending changes nothing. If
     /// the VP is running, the event waits for its next entry. In a stage B partition, a fixed
     /// interrupt goes into the VP's local APIC, edge-triggered, which drops it while
-    /// software-disabled, and hv kicks a running VP to end its run. Fails with
-    /// `INVALID_PARAMETER` (reserved bits, an unknown type, a fixed vector below 16 or above 255,
-    /// or an NMI with a vector), `INVALID_PARTITION_ID` (not a child), or `INVALID_VP_INDEX`.
+    /// software-disabled, and hv kicks a running VP, so that its next entry comes at once. Fails
+    /// with `INVALID_PARAMETER` (reserved bits, an unknown type, a fixed vector below 16 or above
+    /// 255, or an NMI with a vector), `INVALID_PARTITION_ID` (not a child), or `INVALID_VP_INDEX`.
     pub const ASSERT_INTERRUPT: Self = Self(0x0302);
     /// [`AssertVirtualInterruptInput`] to a [`WakeSet`](super::vp::WakeSet), in a stage B
     /// partition: the interrupt that an IOAPIC route or an MSI delivers, as TLFS

@@ -12,6 +12,7 @@ use core::cell::UnsafeCell;
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::memory::Access;
 
+use crate::child::{fast, status};
 use crate::harness::Harness;
 use crate::hypercall::{self, Frames, WORDS};
 
@@ -85,7 +86,9 @@ pub fn run(h: &mut Harness) {
         hypercall::create(0).is_ok_and(|child| {
             let mapped = map(child, MAPPED.frame(0)) == (Status::SUCCESS, 1);
             let unmapped = unmap(child) == (Status::SUCCESS, 1);
-            delete(child) == Status::SUCCESS && mapped && unmapped
+            status(fast(CallCode::DELETE_PARTITION, child, 0)) == Status::SUCCESS
+                && mapped
+                && unmapped
         }),
     );
     let mut back = [false; COUNT];
@@ -131,11 +134,4 @@ fn unmap(child: u64) -> (Status, u16) {
     };
     // SAFETY: UnmapGpaPages names none of the root's pages.
     hypercall::outcome(unsafe { hypercall::paged(control, [child, 0, 0]) })
-}
-
-/// DeletePartition of `child`.
-fn delete(child: u64) -> Status {
-    let control = Control::fast(CallCode::DELETE_PARTITION);
-    // SAFETY: DeletePartition touches none of the root's memory.
-    hypercall::outcome(unsafe { hypercall::call(control, child, 0) }).0
 }

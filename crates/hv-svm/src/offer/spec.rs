@@ -28,7 +28,8 @@ pub open spec fn forced() -> Intercepts {
 }
 
 /// The exits that the backend allows: every one of hv-virt's, each intercept that SVM has, but
-/// #TS's (`EXCEPTIONS`).
+/// #TS's (`EXCEPTIONS`). Exception vectors 2 and 9 are among them, though SVM has no intercept for
+/// either (`intercepts::RESERVED_VECTORS`): asking for them changes nothing.
 pub open spec fn available() -> Intercepts {
     Intercepts {
         external_interrupt: true,

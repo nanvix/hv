@@ -1,20 +1,41 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Access, Input, run};
+use std::fs;
+use std::path::Path;
 
-/// A write of `value`, `size` bytes at `offset`, or a read if `value` is `None`.
-fn access(offset: u16, size: u8, value: Option<u32>) -> Access {
-    Access {
-        write: value.is_some(),
-        offset,
-        // `run` takes the size modulo 3, as an index into 1, 2, and 4.
-        size: match size {
-            1 => 0,
-            2 => 1,
-            _ => 2,
-        },
-        value: value.unwrap_or(0),
+use arbitrary::{Arbitrary, Unstructured};
+
+use super::seeds::access;
+use super::{Input, run, seeds};
+
+#[test]
+fn every_seed_decodes_into_its_input() {
+    for (name, input) in seeds() {
+        let bytes = input.to_bytes();
+        let decoded = Input::arbitrary_take_rest(Unstructured::new(&bytes)).unwrap();
+        assert_eq!(decoded, input, "{name}");
+    }
+}
+
+#[test]
+fn the_seed_corpus_is_up_to_date() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/hvctl-config");
+    for (name, input) in seeds() {
+        let file = fs::read(dir.join(name)).ok();
+        assert_eq!(
+            file,
+            Some(input.to_bytes()),
+            "corpus/hvctl-config/{name} is stale: `cargo run --manifest-path fuzz/Cargo.toml \
+             --no-default-features --example seeds` writes it"
+        );
+    }
+}
+
+#[test]
+fn every_seed_runs() {
+    for (_, input) in seeds() {
+        run(input);
     }
 }
 

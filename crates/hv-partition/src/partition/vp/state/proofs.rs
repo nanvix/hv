@@ -3,15 +3,14 @@
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{
-    APIC_BLOB, APIC_IRR0, checked, derived, folded_name, irr_word, kept, set_irr, written_vector,
+    APIC_IRR0, checked, derived, folded_name, irr_word, kept, set_irr, written_vector,
 };
 use hv_spec::abi::decode::vp::{known_register, xmm, xsave_ids, xsave_regs, xsave_size};
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::encode::xsave_state;
-use hv_spec::abi::{reg, reg_value, xsave};
+use hv_spec::abi::{held, latched, reg, reg_value, xsave};
 use hv_spec::hypercall::vp::{
-    clears_latches, idle_child_vp, own_regs, page_registers, page_regs_valid, set_state,
-    tsc_register, unlatched, values_valid,
+    idle_child_vp, own_regs, page_registers, page_regs_valid, set_state, tsc_register, values_valid,
 };
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::prim::{RegId, Regs, VpRef};
@@ -89,8 +88,8 @@ pub(super) proof fn lemma_state_size(vp: Vp)
 
 /// GetVpState's output, registers `regs` of VP `vp` restricted to its XSAVE state's, gives the
 /// state that `regs` give, and holds no TSC and none of the hypercall page's registers. A stage B
-/// VP's reads derive none of them (`abi::apic::derived`), so the output is the same in either
-/// stage.
+/// VP's reads derive none of them (`abi::apic::derived`), nor do a stage A VP's
+/// (`abi::held::read`), so the output is the same in either stage.
 pub(super) proof fn lemma_state_out(vp: Vp, d: Regs)
     ensures
         ({
@@ -102,6 +101,7 @@ pub(super) proof fn lemma_state_out(vp: Vp, d: Regs)
         }),
         !xsave_ids(vp).contains(tsc_register()),
         xsave_ids(vp).disjoint(page_registers()),
+        xsave_ids(vp).disjoint(held::names()),
 {
     reveal(xsave_state);
     reveal(xsave_ids);
@@ -121,11 +121,15 @@ pub(super) proof fn lemma_state_out(vp: Vp, d: Regs)
     assert(reg_value(out, xsave::XSAVE_REST) == reg_value(regs, xsave::XSAVE_REST));
     assert(xsave::area(e, out) =~= xsave::area(e, regs));
     assert(regs.union_prefer_right(derived(vp)).restrict(ids) =~= out);
+    assert forall|n: RegId| #[trigger] ids.contains(n) implies !held::names().contains(n) by {
+        assert(xmm(0) <= n < xmm(16) || n == xsave::XSAVE_REST);
+    }
 }
 
 /// The registers that XSAVE state `state` gives VP `vp`, which can take it: its XMM registers,
-/// XMM0 to XMM15, and `XSAVE_REST`, none of them the TSC, one of the hypercall page's registers,
-/// or a name that stage B's decoding folds (`abi::apic::folded_name`).
+/// XMM0 to XMM15, and `XSAVE_REST`, none of them the TSC, one of the hypercall page's registers or
+/// of the held events' (`abi::held::names`), or a name that stage B's decoding folds
+/// (`abi::apic::folded_name`).
 pub(super) proof fn lemma_xsave_regs(vp: Vp, state: Seq<u8>)
     requires
         xsave_regs(vp, state) is Some,
@@ -140,12 +144,13 @@ pub(super) proof fn lemma_xsave_regs(vp: Vp, state: Seq<u8>)
         !xsave_regs(vp, state)->Some_0.contains_key(TSC as nat),
         xsave_regs(vp, state)->Some_0.dom().disjoint(page_registers()),
         forall|n: RegId| #[trigger]
-            xsave_regs(vp, state)->Some_0.contains_key(n) ==> !folded_name(n),
+            xsave_regs(vp, state)->Some_0.contains_key(n) ==> !folded_name(n)
+                && !held::names().contains(n),
 {
     reveal(xsave_regs);
     let x = xsave_regs(vp, state)->Some_0;
     assert forall|n: RegId| #[trigger] x.contains_key(n) implies !page_registers().contains(n)
-        && !folded_name(n) by {
+        && !folded_name(n) && !held::names().contains(n) by {
         assert(xmm(0) <= n < xmm(16) || n == xsave::XSAVE_REST);
     }
 }
@@ -162,6 +167,8 @@ pub(super) proof fn lemma_xsave_regs_cpuid(a: Vp, b: Vp, state: Seq<u8>)
 }
 
 /// Decoded XMM pairs and distinct dirty page fields are valid inputs to the register write loops.
+/// The XMM pairs don't set the pending interruption, so they keep a stage B VP's PIC origin
+/// (`ports::spec::origin_kept`).
 pub(super) proof fn lemma_xsave_lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>)
     requires
         forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
@@ -174,23 +181,30 @@ pub(super) proof fn lemma_xsave_lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Se
     ensures
         lists::<V>(pairs, dirty),
         lists::<V>(Seq::empty(), dirty),
+        !regs_of(pairs).contains_key(reg(name::PENDING_INTERRUPTION)),
 {
     assert(known_register(INTERRUPT_STATE as nat));
     assert forall|k: int| #![trigger dirty[k]] 0 <= k < dirty.len() implies V::known(
         dirty[k].0 as nat,
-    ) && dirty[k].0 != TSC && dirty[k].0 != INTERRUPT_STATE by {
+    ) && dirty[k].0 != TSC && dirty[k].0 != INTERRUPT_STATE && dirty[k].0
+        != name::PENDING_INTERRUPTION.0 by {
         assert(dirty_name(dirty[k].0 as nat));
         assert(known_register(dirty[k].0 as nat));
     }
     assert forall|k: int| 0 <= k < pairs.len() implies V::known(#[trigger] pairs[k].0 as nat) by {
         assert(known_register(pairs[k].0 as nat));
     }
+    assert forall|j: int| #![trigger pairs[j]] 0 <= j < pairs.len() implies pairs[j].0 as nat
+        != reg(name::PENDING_INTERRUPTION) by {
+        assert(pairs[j].0 as nat == xmm(j as nat));
+    }
+    super::super::proofs::lemma_regs_of_absent(pairs, reg(name::PENDING_INTERRUPTION));
 }
 
 /// The registers that a call takes from a register page whose dirty fields are `dirty`, which
 /// name the page's fields (`page::dirty_name`), have 32-bit names, none of them the TSC, one of the
-/// hypercall page's registers, or a name that stage B's decoding folds
-/// (`abi::apic::folded_name`), IA32_APIC_BASE and `InitialApicId` among them.
+/// hypercall page's registers or of the held events' (`abi::held::names`), or a name that stage B's
+/// decoding folds (`abi::apic::folded_name`), IA32_APIC_BASE and `InitialApicId` among them.
 pub(super) proof fn lemma_taken_names<V: Vps>(dirty: Seq<(u32, u128)>, vp: Vp)
     requires
         forall|k: int|
@@ -203,15 +217,17 @@ pub(super) proof fn lemma_taken_names<V: Vps>(dirty: Seq<(u32, u128)>, vp: Vp)
             taken::<V>(regs_of(dirty), vp).contains_key(n) ==> n < 0x1_0000_0000 && n != TSC as nat
                 && !page_registers().contains(n) && n != reg(name::APIC_BASE) && n != reg(
                 name::INITIAL_APIC_ID,
-            ) && !folded_name(n),
+            ) && !folded_name(n) && !held::names().contains(n),
 {
     V::lemma_known_pages();
     V::lemma_known_only();
+    held::proofs::lemma_apart();
     assert(!known_register(reg(name::APIC_BASE)) && !known_register(reg(name::INITIAL_APIC_ID)));
     assert forall|n: RegId| #[trigger] taken::<V>(regs_of(dirty), vp).contains_key(n) implies n
         < 0x1_0000_0000 && n != TSC as nat && !page_registers().contains(n) && n != reg(
         name::APIC_BASE,
-    ) && n != reg(name::INITIAL_APIC_ID) && !folded_name(n) by {
+    ) && n != reg(name::INITIAL_APIC_ID) && !folded_name(n) && !held::names().contains(n) by {
+        assert(known_register(INTERRUPT_STATE as nat));
         if n != INTERRUPT_STATE as nat {
             let k = super::super::proofs::lemma_regs_of_present(dirty, n);
             assert(dirty[k].0 != TSC && V::known(dirty[k].0 as nat) && dirty_name(
@@ -292,16 +308,18 @@ pub(super) proof fn lemma_state_written(regs: Regs, t: Regs, x: Regs, xregs: Reg
     ));
 }
 
-/// SetVpState of registers `regs`, which hold no TSC, none of the hypercall page's registers, and
-/// no name that stage B's decoding folds (`abi::apic::folded_name`), on VP `v`, which is `vp` in
+/// SetVpState of registers `regs`, which hold no TSC, none of the hypercall page's registers or of
+/// the held events' (`abi::held::names`), and no name that stage B's decoding folds
+/// (`abi::apic::folded_name`), on VP `v`, which is `vp` in
 /// `pre` but for its registers, activity, and pending events, keeps the VP's activity, its pending
 /// events, and its partition's page, in either stage: a stage B VP stores all of `regs`
-/// (`abi::apic::kept`), which neither write its IRR's words nor drop its latches.
+/// (`abi::apic::kept`), which name neither its IRR's words nor its latches.
 pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
     requires
         !regs.contains_key(tsc_register()),
         regs.dom().disjoint(page_registers()),
-        forall|n: RegId| #[trigger] regs.contains_key(n) ==> !folded_name(n),
+        forall|n: RegId| #[trigger]
+            regs.contains_key(n) ==> !folded_name(n) && !held::names().contains(n),
     ensures
         set_state(pre.with_vp(v, vp), v, regs, vp.activity, 0) == pre.with_vp(
             v,
@@ -314,9 +332,9 @@ pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
     if pre.partitions[v.partition].apic {
         broadcast use vstd::set::Set::lemma_map_by_contains;
 
-        reveal(unlatched);
-        assert(folded_name(reg(name::INTERNAL_ACTIVITY_STATE)) && folded_name(APIC_BLOB));
-        assert(!clears_latches(regs));
+        reveal(latched::write);
+        assert(folded_name(reg(name::INTERNAL_ACTIVITY_STATE)));
+        assert(folded_name(reg(name::LATCHED_INIT_SIPI)));
         assert forall|w: nat| !#[trigger] written_vector(regs, w) by {
             if w == 2 || 16 <= w < 256 {
                 assert(irr_word(APIC_IRR0 + w / 32));
@@ -324,6 +342,8 @@ pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
         }
         assert(set_irr(vp.events, regs) =~= vp.events);
         assert(kept(regs) =~= regs);
+    } else {
+        assert(regs.dom().disjoint(held::names()));
     }
     assert(own_regs(regs) == regs);
     assert(regs.remove(tsc_register()) =~= regs);

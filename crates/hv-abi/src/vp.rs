@@ -103,15 +103,15 @@ pub struct CreateVpInput {
 pub struct DispatchOutcome(pub u64);
 
 impl DispatchOutcome {
-    /// The run ended with nothing for the VMM: a physical interrupt arrived, or hv reached one of
-    /// the bounds that keep a child from holding a CPU in hv. It reflected an exception whose exit
-    /// interrupted another event's delivery, which stays pending for the next dispatch, or it
-    /// handled 64 exits in a row itself. hvdrv takes any pending interrupt, and dispatches again
-    /// unless it has reasons to return to the VMM. In a stage B partition, the run page's wake
-    /// set names the VPs that hvdrv wakes first. There a run also ends this way as soon as the
-    /// VP's IPI gives a halted VP an event, so that hvdrv wakes that VP, and whenever the VP's
-    /// timer deadline is below the run page's armed one, before an entry or as the VP moves it,
-    /// so that hvdrv re-arms its timer.
+    /// The run ended with nothing for the VMM: for example, a physical interrupt arrived, or hv
+    /// reached one of the bounds that keep a child from holding a CPU in hv. It reflected an
+    /// exception whose exit interrupted another event's delivery, which stays pending for the next
+    /// dispatch, it handled 64 exits in a row itself, or it came to a second NMI's exit in a row.
+    /// hvdrv takes any pending interrupt, and dispatches again unless it has reasons to return to
+    /// the VMM. In a stage B partition, the run page's wake set names the VPs that hvdrv wakes
+    /// first. There a run also ends this way as soon as the VP's IPI gives a halted VP an event, so
+    /// that hvdrv wakes that VP, and whenever the VP's timer deadline is below the run page's armed
+    /// one, before an entry or as the VP moves it, so that hvdrv re-arms its timer.
     pub const INTERRUPTED: Self = Self(0);
     /// An exit needs the VMM: its message is in the control page.
     pub const EXIT: Self = Self(1);
@@ -213,11 +213,12 @@ pub struct InterruptControllerState {
     pub apic_lvt_cmci: u32,
     /// The errors that the APIC detected since the last ESR write, which the next one latches.
     pub apic_error_status: u32,
-    /// Zero while hv's APIC has only the TSC-deadline timer mode.
+    /// The initial count of the timer's one-shot and periodic modes, and zero in the others.
     pub apic_initial_count: u32,
-    /// Zero while hv's APIC has only the TSC-deadline timer mode.
+    /// What's left of the timer's count: zero for a stopped one. `SET_VP_STATE` starts the count
+    /// again with that much to go.
     pub apic_counter_value: u32,
-    /// Zero while hv's APIC has only the TSC-deadline timer mode.
+    /// The timer's divide configuration.
     pub apic_divide_configuration: u32,
     /// Zero.
     pub apic_remote_read: u32,

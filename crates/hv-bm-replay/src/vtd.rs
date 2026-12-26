@@ -29,6 +29,11 @@ mod tests;
 /// GSTS_REG.QIES (bit 26): the unit's queued invalidation is on.
 const QIES: u32 = 1 << 26;
 
+/// PMEN_REG.EPM (bit 31), which enables the unit's protected memory regions, and PRS (bit 0), which
+/// follows it.
+const EPM: u32 = 1 << 31;
+const PRS: u32 = 1;
+
 /// The most frames of tables, 256 MiB of them, that the replay builds on its host for the identity
 /// domain, which a record could otherwise make far larger.
 const BUDGET: u64 = 0x1_0000;
@@ -255,12 +260,13 @@ fn within(
 }
 
 /// The takeover's check: hv takes the units over from the last to the first, each with
-/// `unit::check` on its capabilities, then turns firmware's invalidation queue off if it's on.
+/// `unit::check` on its capabilities, then waits for a change of the unit's protected memory
+/// regions that firmware left pending, and turns firmware's invalidation queue off if it's on.
 /// The record holds the units' state from before ExitBootServices, whose handlers may change it,
-/// so a queue that's on leaves the check unknown, with what hv logs if the queue stays on, unless
-/// a unit that hv checks after it fails: hv then refuses either way. Where the record can't place
-/// the domain's bound (`placed`), a narrow unit may stop hv at `vtd-units` first. Whether the
-/// units finish hv's commands in time, only the hardware decides.
+/// so a pending change or a queue that's on leaves the check unknown, with what hv logs if it
+/// stays so, unless a unit that hv checks after it fails: hv then refuses either way. Where the
+/// record can't place the domain's bound (`placed`), a narrow unit may stop hv at `vtd-units`
+/// first. Whether the units finish hv's commands in time, only the hardware decides.
 pub(super) fn takeover(record: &Record<'_>, units: &[(Caps, VtdUnit)], placed: bool) -> Checked {
     let queues: Vec<VtdQueue> = (record.entries(Tag::VTD_QUEUES))
         .map(|entries| entries.collect())
@@ -272,7 +278,8 @@ pub(super) fn takeover(record: &Record<'_>, units: &[(Caps, VtdUnit)], placed: b
     } else {
         ""
     };
-    // What hv finds of the first queue that firmware left on, if any.
+    // What hv finds of the first unit whose state only the hardware settles, if any: a pending
+    // change of its protected memory regions, or firmware's queue, which is on.
     let mut on = None;
     for (index, (caps, unit)) in units.iter().enumerate().rev() {
         if let Err(error) = unit::check(caps) {
@@ -285,6 +292,13 @@ pub(super) fn takeover(record: &Record<'_>, units: &[(Caps, VtdUnit)], placed: b
                     Some(format!("{why}; at the latest, hv logs \"{line}\"{first}")),
                 ),
             });
+        }
+        if on.is_none() && (unit.pmen & EPM != 0) != (unit.pmen & PRS != 0) {
+            let line = Refusal::Start(Error::Unit(index, unit::Error::Timeout));
+            on = Some(format!(
+                "firmware left a change of unit {index}'s protected memory regions pending: if it \
+                 stays so, hv logs \"{line}\""
+            ));
         }
         if on.is_none() && unit.gsts & QIES != 0 {
             on = Some(queue(&queues, index, unit.base));

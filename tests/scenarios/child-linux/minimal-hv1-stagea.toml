@@ -1,0 +1,22 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-linux-hv1-stagea and svm-child-linux-hv1-stagea scenarios' partition
+# (tests/scenarios/child-linux-hv1-stagea.toml; docs/hvctl.md): minimal-hv1.toml's child, on two VPs
+# with OpenVMM's HV#1 interface, in stage A even where hv offers stage B. With the interface, Linux
+# runs its APICs in x2APIC mode, so OpenVMM's own local APICs take the child's accesses as MSR
+# exits, and the synthetic timers' interrupts too. Its marker needs both CPUs online, before and
+# after init took the second one offline and online again, and minimal-hv1.toml's checks of the
+# interface.
+name = "minimal-hv1-stagea"
+vmm = "openvmm"
+vcpus = 2
+memory_mib = 256
+args = ["--hypervisor", "hv:stage=a", "--hv"]
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/child/vmlinuz"
+initrd = "/run/hv-esp/child/initramfs.img"
+# As in minimal-hv1.toml.
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.hotplug hv_minimal.hv1 hv_minimal.poweroff no_timer_check"

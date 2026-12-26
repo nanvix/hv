@@ -3,9 +3,10 @@
 
 //! What DMA does through a unit that translates with hv's root and context tables, which send
 //! every requester to the root's identity domain, as hv-hwspec's `dma_outcome` models a unit
-//! that reads its tables from memory (§3.7, §3.9, §3.15). A root device reaches exactly the
-//! addresses of the frames that the domain maps, each at itself; translated requests and every
-//! other address are blocked, and the interrupt range never reaches memory.
+//! that reads its tables from memory (§3.7, §3.9, §3.15; Table 30). A root device reaches exactly
+//! the addresses of the frames that the domain maps, each at itself; requests with PASID,
+//! translated requests, and every other address are blocked, and the interrupt range never
+//! reaches memory.
 
 use vstd::prelude::*;
 
@@ -27,6 +28,10 @@ use crate::tables::Tables;
 use hv_hwspec::addr::PhysMem;
 #[cfg(verus_only)]
 use hv_hwspec::bits::bit;
+#[cfg(verus_only)]
+use hv_hwspec::iotlb::proofs::no_cache;
+#[cfg(verus_only)]
+use hv_hwspec::vtd::proofs::lemma_pasid_blocked;
 #[cfg(verus_only)]
 use hv_hwspec::vtd::{
     DmaOutcome, DmaRequest, VtdCaps, dma_outcome, in_interrupt_range, input_width,
@@ -51,7 +56,9 @@ pub open spec fn width(caps: VtdCaps) -> u64 {
 /// What request `req` does through the identity domain that maps the frames `mapped`, on a
 /// unit that translates addresses below 2^`width`.
 pub open spec fn outcome(mapped: Set<nat>, width: u64, req: DmaRequest) -> DmaOutcome {
-    if !req.translated && in_interrupt_range(req.addr) {
+    if req.pasid {
+        DmaOutcome::Blocked
+    } else if !req.translated && in_interrupt_range(req.addr) {
         DmaOutcome::InterruptRange
     } else if !req.translated && req.addr >> width == 0 && mapped.contains(
         req.addr as nat / 0x1000,
@@ -65,7 +72,8 @@ pub open spec fn outcome(mapped: Set<nat>, width: u64, req: DmaRequest) -> DmaOu
 /// A unit with capabilities `caps` that translates with `tables`, whose context entries
 /// reference `domain`, reading both from physical memory `pm`, does with every request what
 /// `outcome` says. The tables and the domain's pages must lie below `limit`, at most 2^HAW, and
-/// the unit must support 4-level tables and the domain's page sizes.
+/// the unit must support 4-level tables and the domain's page sizes. A request with PASID is
+/// blocked, since the root table is in legacy mode (hwspec's `lemma_pasid_blocked`).
 pub proof fn lemma_outcome<M: TableMem, N: TableMem, A: FrameAlloc>(
     pm: PhysMem,
     caps: VtdCaps,
@@ -99,7 +107,9 @@ pub proof fn lemma_outcome<M: TableMem, N: TableMem, A: FrameAlloc>(
         requires
             slptp % 0x1000 == 0,
     ;
-    if !(!req.translated && in_interrupt_range(req.addr)) {
+    if req.pasid {
+        lemma_pasid_blocked(pm, caps, tables.spec_root(), no_cache(), req, ROOT_DID, 0);
+    } else if !(!req.translated && in_interrupt_range(req.addr)) {
         tables.lemma_requesters(pm, caps, limit, req.source_id);
         let haw = caps.haw;
         assert(slptp >> haw == 0) by (bit_vector)

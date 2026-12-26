@@ -69,6 +69,11 @@ fn record<'a>(acpi: &'a Value, file: &str) -> &'a Value {
     tables.iter().find(|t| t["file"] == file).unwrap()
 }
 
+/// A WSMT with the protection flags `flags`.
+pub fn wsmt(flags: u32) -> Vec<u8> {
+    sdt(b"WSMT", &flags.to_le_bytes())
+}
+
 /// Every table goes to acpi/ as Linux gave it, the dynamic ones included, and acpi.json has the
 /// fields that hv's checks read, as hv-acpi decodes them.
 #[test]
@@ -77,10 +82,15 @@ fn records_every_table_and_what_hv_reads() {
     let mut tables = machine(&dir, "q35-iommu");
     let root = dir.join("root");
     file(&root, &format!("{TABLES}/FACS"), facs(1));
+    // Linux numbers the tables where the firmware lists two.
+    file(&root, &format!("{TABLES}/WSMT1"), wsmt(7));
+    file(&root, &format!("{TABLES}/WSMT2"), wsmt(3));
     file(&root, &format!("{TABLES}/dynamic/SSDT1"), ssdt());
     file(&root, &format!("{TABLES}/data/BERT"), [0; 8]);
     collect(&ctx(&dir)).unwrap();
     tables.push(("FACS".to_owned(), facs(1)));
+    tables.push(("WSMT1".to_owned(), wsmt(7)));
+    tables.push(("WSMT2".to_owned(), wsmt(3)));
     tables.push(("dynamic/SSDT1".to_owned(), ssdt()));
     for (name, bytes) in &tables {
         let recorded = fs::read(dir.join(format!("out/acpi/{name}.bin"))).unwrap();
@@ -100,6 +110,8 @@ fn records_every_table_and_what_hv_reads() {
         "HPET",
         "MCFG",
         "WAET",
+        "WSMT1",
+        "WSMT2",
         "dynamic/SSDT1",
     ];
     assert_eq!(files, listed);
@@ -120,6 +132,7 @@ fn records_every_table_and_what_hv_reads() {
     assert_eq!(fadt["sleep_control_reg"], Value::Null);
     let facs = json!({"length": 64, "flags": "0x1", "s4bios_f": true});
     assert_eq!(acpi["facs"], facs);
+    assert_eq!(acpi["wsmt"], json!([{"flags": "0x7"}, {"flags": "0x3"}]));
     let processor = |id: u32| json!({"x2apic": false, "uid": id, "apic_id": id, "enabled": true, "online_capable": false});
     let processors: Vec<_> = (0..4).map(processor).collect();
     assert_eq!(acpi["madt"]["processors"], json!(processors));
@@ -191,6 +204,20 @@ fn fails_where_linux_lists_no_tables() {
 /// FACS.
 pub const TABLES_REGION: (u64, u64, &str) = (0x7fb7_4000, 0x7fb7_f000, "ACPI Tables");
 pub const NVS_REGION: (u64, u64, &str) = (0x7fbd_d000, 0x7fbe_0000, "ACPI Non-volatile Storage");
+
+/// Where q35's MADT lies there, and where `vouch` puts a WSMT.
+pub const MADT: u64 = 0x7fb7_8000;
+pub const WSMT: u64 = 0x7fb7_b000;
+
+/// Lists one more table in q35's XSDT under `dir`, after `firmware`: a WSMT with every flag that hv
+/// needs, which QEMU's firmware doesn't have. The MADT that the XSDT lists is at `madt`.
+pub fn vouch(dir: &Path, madt: u64) {
+    let xsdt = fs::read(fixtures("q35").join("XSDT.dat")).unwrap();
+    let mut entries = [&xsdt[36..], &WSMT.to_le_bytes()].concat();
+    entries[8..16].copy_from_slice(&madt.to_le_bytes());
+    poke(dir, WSMT, &wsmt(7));
+    poke(dir, 0x7fb7_d0e8, &sdt(b"XSDT", &entries));
+}
 
 /// QEMU's `config` under `dir/root`, beyond the tables that Linux lists: UEFI's configuration table
 /// with the RSDP, a memory map with RAM, `regions`, and MMIO, and physical memory with every

@@ -8,6 +8,8 @@
 #[path = "../../crates/hv-abi/src/lib.rs"]
 mod hv_abi;
 
+mod beat;
+mod cores;
 #[allow(dead_code)]
 mod cpu;
 #[allow(dead_code)]

@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! A stage B VP's `APIC` state, in hv-vlapic's terms: what GetVpState reports of the APIC side
-//! (hv-vlapic's `registers::state::spec::state_allows`), and what SetVpState makes of it, as
+//! (hv-vlapic's `registers::state::spec::state_allows`, and hv-spec's
+//! `abi::apic::state::timer_words` for the timer's count), and what SetVpState makes of it, as
 //! hv-vlapic's `Vlapic::set_state` takes the state, with the events and the latches that the side
 //! keeps beside the vLAPIC.
 
@@ -12,19 +13,26 @@ use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::timer::deadline_after;
 use hv_hwspec::msr::apic_mode;
 use hv_spec::abi::apic::nmi_pending;
+use hv_spec::abi::apic::state::{
+    TimerWords, restored, timer_of, timer_valid, timer_words, with_timer,
+};
 use hv_spec::state::{Event, IrqSource};
 use hv_vlapic::registers::state::spec::{loaded, state_allows, state_valid};
 
 use crate::apic::history::LocalView;
 use crate::apic::regs::spec::unlatched;
+use crate::apic::timer::spec::clock_of;
 
 verus! {
 
-/// `s` is the `APIC` state of APIC side `l`, as GetVpState reports it: its vLAPIC's registers as
-/// its mode reads them, a globally disabled vLAPIC's as xAPIC mode does, with IRR bit 2 for its
-/// pending NMI.
-pub open spec fn reported(l: LocalView, s: Seq<u32>) -> bool {
-    state_allows(l.apic, apic_mode(l.base) is X2Apic, nmi_pending(l.events), s)
+/// `s` is the `APIC` state of APIC side `l` when the root's TSC reads `tsc`, as GetVpState reports
+/// it: its vLAPIC's registers as its mode reads them, a globally disabled vLAPIC's as xAPIC mode
+/// does, with IRR bit 2 for its pending NMI, and the timer's registers, which the vLAPIC leaves at
+/// 0, as the side's count and the timer's clock have them then.
+pub open spec fn reported(l: LocalView, s: Seq<u32>, tsc: u64) -> bool {
+    exists|w: Seq<u32>| #[trigger]
+        state_allows(l.apic, apic_mode(l.base) is X2Apic, nmi_pending(l.events), w) && s
+            == with_timer(w, timer_words(l.apic, l.count, clock_of(l.rate, tsc)))
 }
 
 /// IRR bit 2 of `APIC` state `s`, the VP's pending NMI.
@@ -50,21 +58,34 @@ pub open spec fn state_events(events: Set<Event>, a: Apic, nmi: bool) -> Set<Eve
     }
 }
 
-/// What SetVpState of `APIC` state `s` makes of APIC side `l`, as hv-vlapic's `Vlapic::set_state`
-/// takes it, or `None` if the side refuses it. An enabled vLAPIC takes a state that it can hold in
-/// its mode (`state_valid`) and loads it (`loaded`), which disarms the timer if the timer's mode
-/// changes; a globally disabled one, which holds the state that INIT left, takes only the state
-/// that it reports, with IRR bit 2 either way, and keeps its registers. Either way, IRR bit 2
-/// assigns the pending NMI, and the events follow the IRR (`state_events`).
-pub open spec fn set(l: LocalView, s: Seq<u32>) -> Option<LocalView> {
+/// `APIC` state `s` with 0 for the timer's registers, as the vLAPIC's registers have them
+/// (hv-vlapic's `registers::state`), since the count is the side's own.
+pub open spec fn untimed(s: Seq<u32>) -> Seq<u32> {
+    with_timer(s, TimerWords { initial: 0, current: 0, divide: 0 })
+}
+
+/// What SetVpState of `APIC` state `s` makes of APIC side `l` when the root's TSC reads `tsc`,
+/// as hv-vlapic's `Vlapic::set_state` and `Counter::restore` take it, or `None` if the side refuses
+/// it. An enabled vLAPIC takes a state that it can hold in its mode (`state_valid`), with the
+/// timer's registers as a count can have them (`timer_valid`), and loads it (`loaded`), which
+/// disarms the timer if its mode changes. The count goes on with what the state's had left,
+/// by the timer's clock (`restored`), with no floor to wait for. A globally disabled vLAPIC, which
+/// holds the state that INIT left, takes only the state that it reports, with IRR bit 2 either way,
+/// and keeps its registers and its count. Either way, IRR bit 2 assigns the pending NMI, and the
+/// events follow the IRR (`state_events`).
+pub open spec fn set(l: LocalView, s: Seq<u32>, tsc: u64) -> Option<LocalView> {
     let mode = apic_mode(l.base);
-    let taken = if mode is XApic || mode is X2Apic {
-        state_valid(l.apic, mode is X2Apic, s)
+    let on = mode is XApic || mode is X2Apic;
+    let now = clock_of(l.rate, tsc);
+    let taken = if on {
+        &&& state_valid(l.apic, mode is X2Apic, untimed(s))
+        &&& timer_valid(timer_of(s), s[32])
     } else {
-        state_allows(l.apic, false, nmi_of(s), s)
+        &&& state_allows(l.apic, false, nmi_of(s), untimed(s))
+        &&& timer_of(s) == timer_words(l.apic, l.count, now)
     };
     if taken {
-        let apic = if mode is XApic || mode is X2Apic {
+        let apic = if on {
             loaded(l.apic, mode is X2Apic, s)
         } else {
             l.apic
@@ -73,6 +94,16 @@ pub open spec fn set(l: LocalView, s: Seq<u32>) -> Option<LocalView> {
             LocalView {
                 apic,
                 deadline: deadline_after(l.apic, apic, l.deadline),
+                count: if on {
+                    restored(timer_of(s), now)
+                } else {
+                    l.count
+                },
+                held: if on {
+                    0
+                } else {
+                    l.held
+                },
                 events: state_events(l.events, apic, nmi_of(s)),
                 ..l
             },

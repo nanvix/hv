@@ -2,30 +2,76 @@
 // Licensed under the MIT License.
 
 //! The APIC bus that a dispatch checked, for its run (`HeldBus`), in a module of its own, so that
-//! only `HeldBus::new`, which takes the claim on the bus's slot, builds one.
+//! only `HeldBus::new`, which takes the claim on the bus's slot, builds one, and nothing but its
+//! methods reads the bus.
 
 use vstd::prelude::*;
+use vstd::rwlock::RwLock;
 
+use hv_abi_verus::vp::WakeSet;
 use hv_shootdown::partition::Kick;
+use hv_virt::event::Injection;
 
-use super::ApicBus;
-use crate::directory::Records;
+use super::{ApicBus, Events};
+use crate::apic::history::LocalHistory;
+use crate::apic::{LocalCell, LocalPred};
+use crate::directory::events::Entry;
+use crate::directory::events::protocol::EventProtocol;
+#[cfg(verus_keep_ghost)]
+use crate::directory::events::protocol::Seal;
+#[cfg(verus_keep_ghost)]
+use crate::directory::events::spec::{
+    covers, gave, has, reports, shows, standing, took, vector_of,
+};
+use crate::directory::ipi::Trace;
+#[cfg(verus_keep_ghost)]
+use crate::directory::ipi::spec::reported;
 use crate::directory::slot::Claim;
+use crate::directory::{Records, VP_WORDS};
 
 verus! {
 
+/// What a dispatch and its run hold of the held slot between their holds of it (`HeldBus::of_side`):
+/// the last entry of the history of the slot's APIC side that a hold of the side found or wrote,
+/// if any (`side`), and the seal of the slot's event words (`words`), which the dispatch took from
+/// its claim, unsealed (`Slot::take_unsealed`), for the reads and writes of the words
+/// (`HeldBus::snapshot`, `take`, `give`), and puts back before it parks the VP. The run passes
+/// both on as one value.
+pub tracked struct Last {
+    pub side: Option<LocalHistory::history>,
+    pub words: EventProtocol::seal,
+}
+
 /// The APIC bus of a dispatch that holds the bus's slot (`ApicBus::holds`) and checked the bus well
-/// formed (`ApicBus::wf`), for the run that it starts while it holds the slot: the run's steps take
-/// the bus from it (`bus`), with no proof of their own that it's well formed. It doesn't borrow the
-/// claim, from which the dispatch takes the VP's record for the run, so it mustn't outlive it.
+/// formed (`ApicBus::wf`), for the holds of the VP's APIC side and the ICR sends of the dispatch
+/// and of the run that it starts. They take from it only the held slot's side (`local`), with the
+/// seal that the dispatch took from its claim, unsealed (`seal`), the slot's event words
+/// (`snapshot`, `take`, `give`), the VP's index (`vp`) and its partition (`partition`), its stale
+/// mark (`take_stale`, `is_stale`), its remote TLB flushes (`flush`,
+/// `finish_flush`), and sends within the bus's partition (`send_ipi`), with no proof of their own
+/// that it's well formed, and never the bus itself, whose fields are private: so verified code
+/// can't point them at another slot's side, or another partition. It borrows the claim's seal, the
+/// side's only one, rather than the claim, from which the dispatch takes the VP's record for the
+/// run, so the one that `dispatch` builds can't outlive the claim. The slot parks the VP only with
+/// the seal back in the claim (`Slot::park`), and parking one shut without it needs the side's mark
+/// (`Slot::park_shut`), which `dispatch` never gets: `Slot::create` gives it to its caller, and its
+/// only production caller is the VP port's CreateVp.
 pub struct HeldBus<'b, 'a, R, M: Records<R>, K: Kick> {
     bus: &'b ApicBus<'a, R, M, K>,
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    seal: Tracked<&'b LocalHistory::sealed>,
 }
 
 impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
     #[verifier::type_invariant]
     spec fn inv(self) -> bool {
-        self.bus.wf()
+        &&& self.bus.wf()
+        &&& self.seal@.instance_id() == self.bus.directory().history_id(
+            self.bus.partition() as nat,
+            self.bus.vp() as nat,
+        )
+        &&& !self.seal@.value()
     }
 
     /// The bus.
@@ -33,27 +79,263 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         *self.bus
     }
 
-    /// Bus `bus`, which is well formed, for the dispatch that holds its slot, with claim `claim`.
-    pub fn new(bus: &'b ApicBus<'a, R, M, K>, Ghost(claim): Ghost<Claim<R, M>>) -> (h: Self)
+    /// The protocol instance of the held slot's event words.
+    pub open spec fn events_id(self) -> vstd::tokens::InstanceId {
+        self@.directory().events_id(self@.partition() as nat, self@.vp() as nat)
+    }
+
+    /// `l` is of the held slot: its entry, if any, is of the history of the slot's APIC side
+    /// (`local`'s), one that a hold of the side by the dispatch, or by its run, found or wrote; and
+    /// its seal is the one of the slot's event words, unsealed.
+    pub open spec fn of_side(self, l: Last) -> bool {
+        &&& l.side matches Some(x) ==> x.instance_id() == self@.directory().history_id(
+            self@.partition() as nat,
+            self@.vp() as nat,
+        )
+        &&& l.words.instance_id() == self.events_id()
+        &&& l.words.value() is Open
+    }
+
+    /// Bus `bus`, which is well formed, for the dispatch that holds its slot, with claim `claim`,
+    /// and the seal of the slot's APIC side, unsealed, which the dispatch took from the claim.
+    pub fn new(
+        bus: &'b ApicBus<'a, R, M, K>,
+        Ghost(claim): Ghost<Claim<R, M>>,
+        seal: Tracked<&'b LocalHistory::sealed>,
+    ) -> (h: Self)
         requires
             bus.wf(),
             bus.holds(claim),
+            seal@.instance_id() == bus.directory().history_id(
+                bus.partition() as nat,
+                bus.vp() as nat,
+            ),
+            !seal@.value(),
         ensures
             h@ == *bus,
     {
-        HeldBus { bus }
+        HeldBus { bus, seal }
     }
 
-    /// The bus, which is well formed.
-    pub fn bus(&self) -> (b: &'b ApicBus<'a, R, M, K>)
+    /// The APIC side of the held slot, the bus's VP's, and its history.
+    pub fn local(&self) -> (r: (
+        &'a RwLock<LocalCell, LocalPred>,
+        Tracked<&'a LocalHistory::Instance>,
+    ))
         ensures
-            *b == self@,
-            b.wf(),
+            r.0.pred().inst == r.1@.id(),
+            r.1@.id() == self@.directory().history_id(self@.partition() as nat, self@.vp() as nat),
     {
         proof {
             use_type_invariant(self);
         }
-        self.bus
+        self.bus.local()
+    }
+
+    /// The seal of the held slot's APIC side, unsealed, for the dispatch's writes of the side.
+    pub fn seal(&self) -> (r: Tracked<&'b LocalHistory::sealed>)
+        ensures
+            r@.instance_id() == self@.directory().history_id(
+                self@.partition() as nat,
+                self@.vp() as nat,
+            ),
+            !r@.value(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.seal
+    }
+
+    /// The events asserted for the bus's VP, read with the seal of its slot's event words that
+    /// `last` holds, and the history's entry for the time they were so, with every event of an
+    /// earlier entry, `prev`, from which no write cleared bits (`Slot::snapshot`).
+    // Plain builds erase `last`, which only ghost code reads.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn snapshot(&self, prev: Tracked<Option<Entry>>, last: &Tracked<Last>) -> (r: (
+        Events,
+        Tracked<Entry>,
+    ))
+        requires
+            prev@ matches Some(p) ==> p.instance_id() == self.events_id(),
+            self.of_side(last@),
+        ensures
+            r.1@.instance_id() == self.events_id(),
+            standing(r.1@.value()),
+            r.1@.value().clears == last@.words.value()->clears,
+            reports(r.1@.value().words, r.0.nmi, r.0.interrupt),
+            shows(r.1@.value(), r.0.nmi, r.0.interrupt),
+            prev@ matches Some(p) ==> standing(p.value()) && p.value().clears
+                == last@.words.value()->clears ==> p.value().events.subset_of(r.1@.value().events),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.slot().0.snapshot(prev, Tracked(&last.borrow().words))
+    }
+
+    /// A second look at the events asserted for the bus's VP, after `prev`, the entry that a take
+    /// left, with the seal that `last` holds, and the entry for its last read (`Slot::reread`).
+    // Plain builds erase `last`, which only ghost code reads.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn reread(&self, prev: Tracked<Entry>, last: &Tracked<Last>) -> (r: (
+        Events,
+        Tracked<Entry>,
+    ))
+        requires
+            prev@.instance_id() == self.events_id(),
+            self.of_side(last@),
+        ensures
+            r.1@.instance_id() == self.events_id(),
+            standing(r.1@.value()),
+            r.1@.value().clears == last@.words.value()->clears,
+            has(r.1@.value(), r.0.nmi, r.0.interrupt),
+            standing(prev@.value()) && prev@.value().clears == last@.words.value()->clears
+                ==> covers(prev@.value(), r.0.nmi, r.0.interrupt) && prev@.value().events.subset_of(
+                r.1@.value().events,
+            ),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.slot().0.reread(prev, Tracked(&last.borrow().words))
+    }
+
+    /// Takes `e`, an NMI or an external interrupt, from the bus's VP's events, with the seal that
+    /// `last` holds, after `planned`, the entry that `snapshot` returned (`Slot::take`). Returns the
+    /// entries that it found and left.
+    // Plain builds erase `last`, which only ghost code reads.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn take(&self, e: Injection, planned: Tracked<Entry>, last: &mut Tracked<Last>) -> (r:
+        Tracked<(Entry, Entry)>)
+        requires
+            e is Nmi || e is Interrupt,
+            planned@.instance_id() == self.events_id(),
+            standing(planned@.value()),
+            self.of_side(old(last)@),
+        ensures
+            self.of_side(final(last)@),
+            final(last)@.side == old(last)@.side,
+            final(last)@.words.value() == (Seal::Open {
+                clears: old(last)@.words.value()->clears + 1,
+            }),
+            r@.0.instance_id() == self.events_id(),
+            took(r@.0, r@.1, vector_of(e)),
+            r@.1.value().clears == final(last)@.words.value()->clears,
+            planned@.value().clears == old(last)@.words.value()->clears
+                ==> planned@.value().events.subset_of(r@.0.value().events),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.slot().0.take(e, planned, Tracked(&mut last.borrow_mut().words))
+    }
+
+    /// Asserts `e`, an NMI or an external interrupt, for the bus's VP, with the seal that `last`
+    /// holds (`Slot::give`). Returns the entries that it found, with every event of an earlier
+    /// entry, `prev`, if any, from which no write cleared bits, and left.
+    // Plain builds erase `last`, which only ghost code reads.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn give(&self, e: Injection, prev: Tracked<Option<Entry>>, last: &Tracked<Last>) -> (r:
+        Tracked<(Entry, Entry)>)
+        requires
+            e is Nmi || e is Interrupt,
+            prev@ matches Some(p) ==> p.instance_id() == self.events_id(),
+            self.of_side(last@),
+        ensures
+            r@.0.instance_id() == self.events_id(),
+            gave(r@.0, r@.1, vector_of(e)),
+            r@.1.value().clears == last@.words.value()->clears,
+            prev@ matches Some(p) ==> standing(p.value()) && p.value().clears
+                == last@.words.value()->clears ==> p.value().events.subset_of(r@.0.value().events),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.slot().0.give(e, prev, Tracked(&last.borrow().words))
+    }
+
+    /// The bus's VP's index in its partition.
+    pub fn vp(&self) -> (r: u8)
+        ensures
+            r == self@.vp(),
+    {
+        self.bus.index()
+    }
+
+    /// The bus's partition, for the check before each of the VP's entries (`child::Host::refresh`).
+    pub fn partition(&self) -> (r: u64)
+        ensures
+            r == self@.partition(),
+    {
+        self.bus.child()
+    }
+
+    /// Reads and clears the bus's VP's stale mark (`Directory::take_stale`): true if a remote TLB
+    /// flush marked it since its last take.
+    pub fn take_stale(&self) -> bool {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.take_stale()
+    }
+
+    /// Whether the bus's VP has a stale mark (`Directory::is_stale`), which stays.
+    pub fn is_stale(&self) -> bool {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.is_stale()
+    }
+
+    /// Flushes the VPs of `targets` in the bus's partition, for the bus's VP (`Directory::flush`):
+    /// marks them stale, and kicks each other target that another CPU runs out of that run. The
+    /// VP ends its flush with `finish_flush`.
+    pub fn flush(&self, targets: &[u64; VP_WORDS]) {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.flush(targets)
+    }
+
+    /// Ends the bus's VP's flush (`Directory::finish_flush`): true if the VP drops its
+    /// translations before it resumes.
+    pub fn finish_flush(&self) -> bool {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.finish_flush()
+    }
+
+    /// Sends `icr`, a completed ICR of the bus's VP, of its x2APIC interface if `x2apic` and of its
+    /// xAPIC page otherwise, to the VPs of the bus's partition (`Directory::send_ipi`): the
+    /// receivers that it woke, if any, and the send's trace. `last` takes the last entry of the VP's
+    /// side that the send's holds found or wrote, if it held the side: the scan reads every VP's,
+    /// and a delivery that names the sender writes its own.
+    // Plain builds erase `last`, which only ghost code reads.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn send_ipi(&self, icr: u64, x2apic: bool, last: &mut Tracked<Last>) -> (r: (
+        Option<WakeSet>,
+        Ghost<Trace>,
+    ))
+        requires
+            self.of_side(old(last)@),
+        ensures
+            self@.directory().sent(self@.partition(), self@.vp(), icr, x2apic, reported(r.0), r.1@),
+            r.0 is Some <==> reported(r.0).contains(true),
+            self.of_side(final(last)@),
+            final(last)@.words == old(last)@.words,
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let (wake, trace, Tracked(own)) = self.bus.send_ipi(icr, x2apic);
+        proof {
+            if own is Some {
+                last.borrow_mut().side = own;
+            }
+        }
+        (wake, trace)
     }
 }
 

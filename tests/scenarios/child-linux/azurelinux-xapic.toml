@@ -1,0 +1,23 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-azurelinux-xapic and svm-child-azurelinux-xapic scenarios' partition
+# (tests/scenarios/child-azurelinux-xapic.toml; docs/hvctl.md): child-azurelinux's Azure Linux child
+# (azurelinux.toml), with `--x2apic off` in place of the `--x2apic on` that hvctl gives a UEFI child.
+# So its APICs, which hv keeps in stage B, start in xAPIC mode and stay there, and its firmware
+# and its kernel reach them through the xAPIC page.
+name = "azurelinux-xapic"
+vmm = "openvmm"
+vcpus = 2
+memory_mib = 1024
+args = ["--x2apic", "off"]
+
+[boot]
+mode = "uefi"
+firmware = "/usr/share/openvmm/MSVM.fd"
+
+[[disk]]
+path = "/dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvchild"
+
+[[nic]]
+backend = "consomme"

@@ -24,7 +24,7 @@ pub(crate) enum Names {
 pub(crate) const VP_OFFSET: usize = 8;
 
 /// The calls, in `uapi::HVCALLS`' order.
-const CALLS: [(CallCode, Names); 12] = [
+const CALLS: [(CallCode, Names); 13] = [
     (CallCode::GET_PARTITION_PROPERTY, Names::PartitionOrRoot),
     (CallCode::SET_PARTITION_PROPERTY, Names::Partition),
     (CallCode::GET_VP_REGISTERS, Names::IdleVp),
@@ -32,6 +32,8 @@ const CALLS: [(CallCode, Names); 12] = [
     (CallCode::TRANSLATE_GVA, Names::IdleVp),
     // hv asserts an interrupt for a VP in any state, a running one included.
     (CallCode::ASSERT_INTERRUPT, Names::Partition),
+    // As above, for the VPs that the destination names among the partition's.
+    (CallCode::ASSERT_VIRTUAL_INTERRUPT, Names::Partition),
     (CallCode::GET_SUPPORTED_CPUID, Names::Nothing),
     (CallCode::SET_VP_CPUID, Names::IdleVp),
     (CallCode::SET_MSR_POLICY, Names::Partition),

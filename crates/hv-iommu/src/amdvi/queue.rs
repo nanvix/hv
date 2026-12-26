@@ -41,14 +41,13 @@ pub enum Error {
     Halted,
     /// It didn't run, or didn't finish, within [`POLLS`] polls.
     Timeout,
-    /// Its COMPLETION_WAITs' data is used up, after 2^32 - 2 requests.
-    Exhausted,
     /// It takes no more requests, since an earlier one failed (`Queue::spent`).
     Spent,
 }
 
 /// An IOMMU's command buffer: its frame in `mem`, the word to which its COMPLETION_WAITs store, the
-/// entry after the last command handed to the IOMMU, and the data of the next COMPLETION_WAIT.
+/// entry after the last command handed to the IOMMU, and the data of the next COMPLETION_WAIT, which
+/// starts at 1 again, once it reaches 2^32 - 1, with the word zeroed.
 pub struct Queue<M: TableMem> {
     mem: M,
     frame: u64,
@@ -59,8 +58,8 @@ pub struct Queue<M: TableMem> {
 
 impl<M: TableMem> Queue<M> {
     /// The command buffer is the IOMMU's, which runs it and has fetched every command handed to it,
-    /// no COMPLETION_WAIT handed to it stored the next one's data or more, and they store to a word
-    /// that a COMPLETION_WAIT can name.
+    /// every COMPLETION_WAIT handed to it has finished, none since the word was last zeroed stored
+    /// the next one's data or more, and they store to a word that a COMPLETION_WAIT can name.
     pub closed spec fn wf(&self, hw: Hw) -> bool {
         &&& holds_queue(&self.mem, self.frame)
         &&& running(hw) && ring(hw) == self.frame
@@ -69,13 +68,14 @@ impl<M: TableMem> Queue<M> {
         &&& self.store.spec_addr() & 7 == 0
         &&& self.store.spec_addr() < 0x10_0000_0000_0000
         &&& 1 <= self.next
-        &&& fresh(hw.submitted, self.store.spec_addr(), self.next as u64)
+        &&& settled(hw, self.store.spec_addr())
+        &&& fresh(hw.submitted, self.store.spec_from(), self.store.spec_addr(), self.next as u64)
     }
 
-    /// The COMPLETION_WAITs' data is used up, or an error may have left commands that the IOMMU
-    /// may still fetch: the command buffer takes no more requests.
+    /// An error may have left commands that the IOMMU may still fetch: the command buffer takes no
+    /// more requests.
     pub closed spec fn spent(&self) -> bool {
-        self.next == 0 || self.next == u32::MAX
+        self.next == 0
     }
 }
 
@@ -161,14 +161,23 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
     if queue.next == 0 {
         return Err(Error::Spent);
     }
-    if queue.next == u32::MAX {
-        return Err(Error::Exhausted);
-    }
-    let data = queue.next;
+    let clear = queue.next == u32::MAX;
+    let data = if clear {
+        // The data is used up, and every COMPLETION_WAIT to the word has finished (`settled`),
+        // so none stores to it again: `submit` zeroes it, and the data starts at 1 again.
+        1
+    } else {
+        queue.next
+    };
     let wait = command::completion_wait(queue.store.addr(), data as u64);
     let ghost addr = queue.store.spec_addr();
     let ghost d = data as u64;
     let ghost pre = old(regs).hw().submitted;
+    let ghost from = if clear {
+        pre.len() as int
+    } else {
+        queue.store.spec_from()
+    };
     let first = queue.tail;
     let mut i: usize = 0;
     while i < cmds.len()
@@ -176,7 +185,7 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             holds_queue(&queue.mem, queue.frame),
             queue.frame == old(queue).frame,
             queue.store == old(queue).store,
-            queue.next == data,
+            queue.next == old(queue).next,
             queue.tail == first,
             first < SLOTS,
             i <= cmds.len() < SLOTS - 1,
@@ -198,12 +207,12 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
     let tail = advance(first, cmds.len() as u64 + 1);
     proof {
         let now = queue.mem.contents()[queue.frame];
-        proofs::lemma_queued(written, now, first, last, cmds@, wait, addr, d, pre);
+        proofs::lemma_queued(written, now, first, last, cmds@, wait, from, addr, d, pre);
     }
     // SAFETY: the queue's memory holds the command buffer's frame, and writes only entries that the
     // IOMMU has fetched (`fetched`). The only COMPLETION_WAIT stores to the queue's word, which
     // `start`'s caller set up for these registers' COMPLETION_WAITs alone.
-    unsafe { regs.submit(&queue.mem, tail, &queue.store) };
+    unsafe { regs.submit(&queue.mem, tail, &mut queue.store, clear) };
     proof {
         assert(regs.hw().submitted.take(pre.len() as int) =~= pre);
     }
@@ -219,8 +228,8 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             running(regs.hw()),
             ring(regs.hw()) == queue.frame,
             holds_queue(&queue.mem, queue.frame),
-            queue.store == old(queue).store,
             addr == queue.store.spec_addr(),
+            from == queue.store.spec_from(),
             addr & 7 == 0,
             addr < 0x10_0000_0000_0000,
             queue.tail < SLOTS,
@@ -228,20 +237,22 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             1 <= data < u32::MAX,
             d == data as u64,
             decode(wait) == Some(Cmd::Wait { addr, data: d }),
-            fresh(pre, addr, d),
-            fresh(regs.hw().submitted, addr, (d + 1) as u64),
+            settled(old(regs).hw(), addr),
+            fresh(pre, from, addr, d),
+            fresh(regs.hw().submitted, from, addr, (d + 1) as u64),
             forall|i: int| 0 <= i < cmds.len() ==> spec::invalidation(#[trigger] cmds[i]),
         decreases POLLS - polls,
     {
         proof {
-            assert(fresh(regs.hw().submitted, addr, 0x1_0000_0000));
+            assert(fresh(regs.hw().submitted, from, addr, 0x1_0000_0000));
         }
         // SAFETY: `start`'s caller set the store up for the COMPLETION_WAITs handed to the IOMMU
         // through these registers alone (the caller's contract), and nothing else writes it.
         let value = unsafe { regs.wait_store(&queue.store) };
         if value == data as u64 {
             proof {
-                proofs::lemma_waited(pre, cmds@, wait, regs.hw(), addr, d);
+                proofs::lemma_waited(pre, cmds@, wait, regs.hw(), from, addr, d);
+                proofs::lemma_settled(old(regs).hw(), regs.hw(), cmds@, wait, addr);
                 assert(regs.hw().submitted.take(pre.len() + cmds.len()) =~= pre + cmds@);
                 assert(regs.hw().submitted.last() == wait);
             }

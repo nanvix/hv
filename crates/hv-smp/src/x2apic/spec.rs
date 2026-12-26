@@ -53,6 +53,16 @@ pub open spec fn shorthand(bits: u64) -> Shorthand {
 }
 
 impl Icr {
+    /// A valid value that sends an INIT to every processor but the sender: asserted, edge-triggered,
+    /// and with vector 0.
+    pub open spec fn is_init_to_others(self) -> bool {
+        &&& self.0 & ICR_RESERVED == 0
+        &&& mode_of(self.0) == 5
+        &&& shorthand_of(self.0) == 3
+        &&& vector_of(self.0) == 0
+        &&& self.0 & 0xc000 == 0x4000
+    }
+
     /// A valid value that sends to the processor whose x2APIC ID is `destination`, and to no other:
     /// a physical destination other than the broadcast one, and no shorthand.
     pub open spec fn is_physical(self, destination: u32) -> bool {

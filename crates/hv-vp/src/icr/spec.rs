@@ -61,6 +61,14 @@ pub open spec fn init_deassert(icr: u64) -> bool {
     &&& bit(icr, 15)
 }
 
+/// Whether hv does nothing for the IPI of ICR value `icr`: its delivery mode is reserved, or it's an
+/// SMI, for which the firmware's handler could change the registers of a CPU that runs hv
+/// (docs/threat-model.md), or an INIT level de-assert.
+pub open spec fn dropped(icr: u64) -> bool {
+    icr_delivery_mode(icr) is None || icr_delivery_mode(icr) == Some(DeliveryMode::Smi)
+        || init_deassert(icr)
+}
+
 /// The ICR value with which hv sends the IPI of ICR value `icr` to x2APIC ID `id` alone: the same
 /// vector, delivery mode, level, and trigger mode (bits 15:14 and 10:0), in physical destination
 /// mode (bit 11 clear), without a shorthand, and with destination `id`.
@@ -96,11 +104,11 @@ pub open spec fn deliveries(cpus: Seq<Option<u32>>, sender: u32, icr: u64, n: na
 }
 
 /// What hv does when the root vCPU of CPU `sender` writes `icr` to its ICR: nothing if WRMSR
-/// refuses the value (a reserved bit is set, so the root gets #GP), if the delivery mode is
-/// reserved, or for an INIT level de-assert; otherwise a delivery to every root vCPU that the IPI
-/// addresses. So no CPU without a root vCPU ever gets the root's IPIs.
+/// refuses the value (a reserved bit is set, so the root gets #GP), or if hv drops the IPI
+/// (`dropped`); otherwise a delivery to every root vCPU that the IPI addresses. So no CPU without a
+/// root vCPU ever gets the root's IPIs.
 pub open spec fn effects(cpus: Seq<Option<u32>>, sender: nat, icr: u64) -> Seq<Effect> {
-    if icr_reserved_clear(icr) && icr_delivery_mode(icr) is Some && !init_deassert(icr) {
+    if icr_reserved_clear(icr) && !dropped(icr) {
         deliveries(cpus, cpus[sender as int]->0, icr, cpus.len())
     } else {
         Seq::empty()
@@ -112,15 +120,15 @@ pub open spec fn root_id(cpus: Seq<Option<u32>>, id: u32) -> bool {
     exists|i: int| 0 <= i < cpus.len() && cpus[i] == Some(id)
 }
 
-/// The delivery modes that hv sends to the physical ICR: fixed IPIs, SMIs, and NMIs. INIT and
-/// SIPI are hv-level signals instead.
+/// The delivery modes that hv sends to the physical ICR: fixed IPIs and NMIs. INIT and SIPI are
+/// hv-level signals instead, and hv drops an SMI (`dropped`).
 pub open spec fn forwarded(mode: DeliveryMode) -> bool {
-    mode is Fixed || mode is Smi || mode is Nmi
+    mode is Fixed || mode is Nmi
 }
 
 /// Whether hv may do `e` for the IPI of ICR value `icr`: signal INIT for an INIT, signal a SIPI
 /// with its vector for a SIPI, or send a physical IPI with its delivery mode and vector and no
-/// reserved bit set for a fixed IPI, an SMI, or an NMI.
+/// reserved bit set for a fixed IPI or an NMI.
 pub open spec fn of_kind(icr: u64, e: Effect) -> bool {
     match e {
         Effect::Init { .. } => icr_delivery_mode(icr) == Some(DeliveryMode::Init),

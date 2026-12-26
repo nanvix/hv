@@ -1,9 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_mm::frames::spec::used;
+use hv_hypercall::handler::spec as stats;
+use hv_mm::frames::spec::{self as mm, used};
 use hv_spec::prim::*;
-use hv_spec::state::FrameState;
+use hv_spec::state::{FrameState, State};
 use vstd::prelude::*;
 
 use super::super::spec::{counted, counted_child};
@@ -12,6 +13,37 @@ use crate::ports::MAX_GFN;
 use crate::ports::spec::{large_pages, large_range, pool_of, retabled};
 
 verus! {
+
+/// The classes of `s`'s frames that Stats reports (hv-hypercall's `handler::spec`) are hv-mm's
+/// classes of the same frames, which the frame table counts.
+pub(in crate::partition) open spec fn classes(s: State) -> bool {
+    let m = s.frames;
+    &&& forall|st: FrameState| #[trigger] stats::owned(s, st) == mm::owned(m, st)
+    &&& stats::owned(s, FrameState::HvPool { user: None }) == mm::free(m)
+    &&& forall|p: PartitionId| #[trigger]
+        stats::owned(s, FrameState::HvPool { user: Some(p) }) == pool_of(m, p)
+    &&& stats::pool(s) == mm::pool(m)
+    &&& stats::used(s) == mm::used(m)
+    &&& stats::shared(s) == mm::shared(m)
+}
+
+pub(in crate::partition) proof fn lemma_classes(s: State)
+    ensures
+        classes(s),
+{
+    let m = s.frames;
+    assert forall|st: FrameState| #[trigger] stats::owned(s, st) == mm::owned(m, st) by {
+        assert(stats::owned(s, st) =~= mm::owned(m, st));
+    }
+    assert(stats::owned(s, FrameState::HvPool { user: None }) =~= mm::free(m));
+    assert forall|p: PartitionId| #[trigger]
+        stats::owned(s, FrameState::HvPool { user: Some(p) }) == pool_of(m, p) by {
+        assert(stats::owned(s, FrameState::HvPool { user: Some(p) }) =~= pool_of(m, p));
+    }
+    assert(stats::pool(s) =~= mm::pool(m));
+    assert(stats::used(s) =~= mm::used(m));
+    assert(stats::shared(s) =~= mm::shared(m));
+}
 
 /// A child of a well-formed table has its address space's counts.
 pub(in crate::partition) proof fn lemma_counted_slot<

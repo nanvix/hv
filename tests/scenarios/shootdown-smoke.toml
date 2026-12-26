@@ -5,9 +5,11 @@
 # APs enter the root's partition, as a root exit leaves them, and wait in hv on a lock that the
 # bootstrap processor holds, as on the partition table's. The bootstrap processor bumps the root's
 # EPT generation and waits for every CPU that runs the root: the waiting APs ack from their NMI
-# handlers, and it serves itself. Then it creates a partition and retires it, and the purge round
-# reaches every CPU, the parked SMT siblings included. QEMU gives the guest four cores of two
-# threads each. INVEPT needs VT-x, so it runs only on WHPX.
+# handlers, and it serves itself. Each of those CPUs' processors takes INVEPT of the root's context
+# alone, as their flushes of the root ask. Then it creates a partition and retires it, and the
+# purge round reaches every CPU, the parked SMT siblings included. QEMU gives the guest four cores
+# of two threads each. INVEPT needs VT-x, so it runs under WHPX or KVM on an Intel host, as on the
+# KVM lane's Intel jobs, and not under TCG.
 timeout-secs = 120
 debug-exit = 0x10
 vmx = true
@@ -24,5 +26,6 @@ hv-features = ["test-shootdown"]
 com1 = [
     "hv: 8 of 8 CPUs online",
     "hv: shootdown: the root's unmap acked, with 3 APs waiting in hv",
+    "hv: shootdown: 4 of 4 CPUs took INVEPT of the root's context alone",
     "hv: shootdown: every CPU purged its TLB for a retirement",
 ]

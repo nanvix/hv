@@ -193,6 +193,26 @@ pub fn vmxon() -> Result<(), Exception> {
     unsafe { guarded!("vmxon qword ptr [{region}]", region = in(reg) &region) }.map_or(Ok(()), Err)
 }
 
+/// An ENCLS leaf that SGX doesn't define. Where ENCLS neither raises #UD nor exits, such a leaf
+/// raises #GP(0) before it reads any other operand. Its field is private to this module, so these
+/// constants are its only values.
+#[derive(Clone, Copy)]
+pub struct UndefinedEnclsLeaf(u32);
+
+impl UndefinedEnclsLeaf {
+    /// Leaf 62.
+    pub const SIXTY_TWO: Self = Self(62);
+    /// Leaf FFFF_FFFFh.
+    pub const ALL_ONES: Self = Self(0xffff_ffff);
+}
+
+/// Executes ENCLS with `leaf` in EAX.
+pub fn encls(leaf: UndefinedEnclsLeaf) -> Result<(), Exception> {
+    // SAFETY: `leaf` is one of `UndefinedEnclsLeaf`'s constants, which SGX doesn't define, so
+    // ENCLS touches no memory, and an exception resumes after it.
+    unsafe { guarded!("encls", inout("eax") leaf.0 => _) }.map_or(Ok(()), Err)
+}
+
 /// Executes the hypercall instruction, VMCALL, or VMMCALL where [`x86::vmmcall`] says so, with
 /// `rcx`, `rdx`, and `r8` in RCX, RDX, and R8, and returns RAX, RCX, RDX, and R8 after it. Under hv,
 /// the root's hypercall instruction makes a hypercall (`hypercall`).

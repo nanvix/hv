@@ -56,6 +56,10 @@ impl<const SVM: bool> ControlBlock for Block<SVM> {
         }
     }
 
+    fn syscall_in_block() -> bool {
+        SVM
+    }
+
     fn reg(&self, r: Reg) -> u64 {
         self.regs.iter().find(|e| e.0 == r).map_or(0, |e| e.1)
     }
@@ -104,6 +108,10 @@ impl<const SVM: bool> ControlBlock for Block<SVM> {
     fn set_timer(&mut self, _: Option<u64>) {}
 
     fn nested_root(&self) -> u64 {
+        0
+    }
+
+    fn vp_tag(&self) -> u64 {
         0
     }
 

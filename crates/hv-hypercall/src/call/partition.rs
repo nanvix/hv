@@ -8,7 +8,6 @@ use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::{Status, status};
 use hv_abi_verus::partition::call_code;
-#[cfg(verus_only)]
 use hv_abi_verus::partition::create_partition_input::{FLAG_APIC, FLAGS_RESERVED};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{
@@ -46,6 +45,7 @@ pub fn run<H: PartitionCalls>(
     ensures
         final(h).refines(r.2@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         forall|i: Inputs|
             i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> {
                 &&& crate::call::spec::simple_ran(
@@ -94,6 +94,7 @@ fn create<H: PartitionCalls>(
     ensures
         final(h).refines(r.2@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         forall|i: Inputs|
             i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> {
                 &&& crate::call::spec::simple_ran(
@@ -120,26 +121,10 @@ fn create<H: PartitionCalls>(
     }
     let none = Ghost(Output::None);
     let flags = page::read_u64(input, 0);
-    if flags != 0 {
-        proof {
-            // hv runs no stage B partition yet, so stage B's flag is a reserved one too.
-            h.lemma_stage_a(pre@);
-            assert(FLAG_APIC == 1 && FLAGS_RESERVED == !1u64) by (compute_only);
-            assert(flags & !1u64 != 0 || flags & 1 != 0) by (bit_vector)
-                requires
-                    flags != 0,
-            ;
-        }
+    if flags & FLAGS_RESERVED != 0 {
         return (status::INVALID_PARAMETER, 0, pre, none);
     }
-    proof {
-        assert(FLAG_APIC == 1 && FLAGS_RESERVED == !1u64) by (compute_only);
-        assert(flags & !1u64 == 0 && flags & 1 == 0) by (bit_vector)
-            requires
-                flags == 0,
-        ;
-    }
-    let (r, post) = h.create_partition(pre);
+    let (r, post) = h.create_partition(pre, flags & FLAG_APIC != 0);
     match r {
         Ok(id) => {
             page::write_u64(output, 0, id);
@@ -173,6 +158,7 @@ fn lifecycle<H: PartitionCalls>(
     ensures
         final(h).refines(r.2@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         forall|i: Inputs|
             i.rcx == rcx && i.rdx == rdx && i.page == input ==> {
                 &&& crate::call::spec::simple_ran(
@@ -224,6 +210,7 @@ fn property<H: PartitionCalls>(
     ensures
         final(h).refines(r.2@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         forall|i: Inputs|
             i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> {
                 &&& crate::call::spec::simple_ran(

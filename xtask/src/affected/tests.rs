@@ -17,6 +17,7 @@ fn workspace() -> Vec<Package> {
         os: None,
         verified: false,
         rlimit: None,
+        above_margin: Default::default(),
         lint_features: Vec::new(),
         verus_sync: false,
         dependencies: dependencies.iter().map(|&d| d.to_owned()).collect(),
@@ -68,6 +69,14 @@ fn a_change_in_fuzz_affects_the_fuzz_targets_alone() {
         affected(&["fuzz/Cargo.toml", "crates/hv-acpi/src/lib.rs"]),
         names(&["fuzz", "hv-acpi"])
     );
+}
+
+#[test]
+fn a_scenarios_manifest_affects_xtask_alone() {
+    let manifest = affected(&["tests/scenarios/root-smoke.toml", "docs/testing.md"]);
+    assert_eq!(manifest, names(&["xtask"]));
+    let driver = affected(&["tests/scenarios/child-linux/driver.sh"]);
+    assert_eq!(driver, names(&[]));
 }
 
 #[test]

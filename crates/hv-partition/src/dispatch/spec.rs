@@ -9,18 +9,20 @@ use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
 use hv_spec::abi::decode::{Inputs, decode, generic_failure, le_u32, le_u128};
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::explain::in_use;
-use hv_spec::env::runs_settle;
 use hv_spec::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid};
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, page_regs_valid, pkru_saved, values_valid};
+use hv_spec::hypercall::vp::{
+    cpuid_allowed_in, max_vps, page_regs_valid, pkru_saved, values_valid,
+};
 use hv_spec::hypercall::{Call, Output, Rep, StatsScope};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES, VpRef};
 use hv_spec::state::{CpuidKey, State};
+use hv_spec::system::lock::{runs_lag, runs_settle};
 use vstd::prelude::*;
 
 use crate::partition::spec::{map_refused, root_ram};
-use crate::partition::{Error, Reason, TSC_OFFSET};
+use crate::partition::{APIC_FREQUENCY, Error, Reason, TSC_OFFSET};
 
 verus! {
 
@@ -31,6 +33,8 @@ pub open spec fn status(e: Error) -> Status {
         Error::Invalid(Reason::Partition) => code::INVALID_PARTITION_ID,
         Error::Invalid(Reason::State) => code::INVALID_PARTITION_STATE,
         Error::Invalid(Reason::Property) => code::UNKNOWN_PROPERTY,
+        Error::Invalid(Reason::Value) => code::PROPERTY_VALUE_OUT_OF_RANGE,
+        Error::Invalid(Reason::Feature) => code::FEATURE_UNAVAILABLE,
         Error::Invalid(Reason::Parameter) => code::INVALID_PARAMETER,
         Error::Invalid(Reason::InUse) => code::OBJECT_IN_USE,
         Error::Invalid(Reason::Access) => code::ACCESS_DENIED,
@@ -95,7 +99,11 @@ pub open spec fn idle_refused(s: State, v: VpRef, reason: Reason) -> bool {
 /// What `reason` says about `s` when the table refuses call `call`.
 pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
     match call {
-        Call::CreatePartition { .. } => reason == Reason::NoResources && !has_room(s),
+        Call::CreatePartition { apic } => match reason {
+            Reason::NoResources => !has_room(s),
+            Reason::Parameter => apic && !s.platform.apic,
+            _ => false,
+        },
         Call::DeletePartition { partition } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::InUse => s.is_child(partition),
@@ -106,18 +114,25 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
             Reason::Property => s.partitions.contains_key(partition),
             _ => false,
         },
-        Call::SetProperty { partition, prop, value: _ } => match reason {
+        Call::SetProperty { partition, prop, value } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
-            Reason::Property => in_setup(s, partition) && prop != TSC_OFFSET as nat,
+            Reason::Property => in_setup(s, partition) && prop != TSC_OFFSET as nat && prop
+                != APIC_FREQUENCY as nat,
+            Reason::Feature => in_setup(s, partition) && prop == APIC_FREQUENCY as nat
+                && !s.partitions[partition].apic,
+            Reason::InUse => in_setup(s, partition) && prop == APIC_FREQUENCY as nat
+                && !s.partitions[partition].vps.is_empty(),
+            Reason::Value => in_setup(s, partition) && prop == APIC_FREQUENCY as nat && value
+                >= s.platform.tsc_frequency,
             _ => false,
         },
         Call::FinalizePartition { partition } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
-            Reason::Parameter => in_setup(s, partition) && !hv_spec::abi::apic::ids_unique(
-                s.partitions[partition],
-            ),
+            Reason::Parameter => in_setup(s, partition) && !(
+            hv_spec::hypercall::fast_path::needs_met(s.partitions[partition])
+                && hv_spec::abi::apic::ids_unique(s.partitions[partition])),
             _ => false,
         },
         Call::SetMsrPolicy { partition, msrs } => match reason {
@@ -158,11 +173,20 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
             Reason::State => s.is_child(v.partition)
                 && s.partitions[v.partition].phase is Finalized,
             Reason::VpIndex => in_setup(s, v.partition) && !s.has_vp(v),
-            Reason::Cpuid => exists|key: CpuidKey| #[trigger]
-                entries.contains_key(key) && !cpuid_allowed(key, entries[key]) && key.leaf != 0xd,
-            Reason::CpuidXsave => (exists|key: CpuidKey| #[trigger]
-                entries.contains_key(key) && !cpuid_allowed(key, entries[key]) && key.leaf == 0xd)
-                || (s.has_vp(v) && !pkru_saved(s.vp(v).cpuid.union_prefer_right(entries))),
+            Reason::Cpuid => s.is_child(v.partition) && exists|key: CpuidKey| #[trigger]
+                entries.contains_key(key) && !cpuid_allowed_in(
+                    s.partitions[v.partition].apic,
+                    key,
+                    entries[key],
+                ) && key.leaf != 0xd,
+            Reason::CpuidXsave => (s.is_child(v.partition) && exists|key: CpuidKey| #[trigger]
+                entries.contains_key(key) && !cpuid_allowed_in(
+                    s.partitions[v.partition].apic,
+                    key,
+                    entries[key],
+                ) && key.leaf == 0xd) || (s.has_vp(v) && !pkru_saved(
+                s.vp(v).cpuid.union_prefer_right(entries),
+            )),
             _ => false,
         },
         Call::DeleteVp { vp: v } => idle_refused(s, v, reason),
@@ -258,7 +282,7 @@ pub open spec fn vp_ran(
 ) -> bool {
     &&& r.1 <= PAGE_SIZE
     &&& runs_settle(pre, r.4@, cpu)
-    &&& r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu)
+    &&& r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu)
     &&& exists|i: Inputs|
         {
             &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8

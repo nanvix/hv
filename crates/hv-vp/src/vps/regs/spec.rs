@@ -8,9 +8,10 @@ use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::cr8_from_tpr;
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::TSC;
-use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
+use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u64, le_u128};
+use hv_spec::abi::registers::pending_external;
 use hv_spec::abi::xsave::{XSAVE_REST, mxcsr_byte, mxcsr_init, rest};
 use hv_spec::abi::{reg, reg_value};
 use hv_spec::prim::{RegId, Regs};
@@ -18,6 +19,8 @@ use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
+// hv-virt's backends report the delivery that an exit cut short with this encoding too.
+pub use hv_virt::event::spec::{event_bits, interruption, pending_bits};
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 
@@ -27,9 +30,10 @@ use crate::apic::history::LocalView;
 use crate::apic::regs::fold::lemma_side_class;
 use crate::apic::regs::setup::lemma_names;
 use crate::apic::regs::spec::{side_name, side_regs, tpr_class};
-use crate::exits::OWNED_CR4;
+use crate::exits::HIDDEN_CR4;
 use crate::record::Record;
-use crate::record::spec::determined;
+use crate::record::spec::{child_exits, determined};
+use crate::switch::alike::redo_wf;
 
 verus! {
 
@@ -48,14 +52,13 @@ pub open spec fn reset_vp(run_page: [u64; 2]) -> Vp {
 }
 
 /// The view of a new VP, VP `index` of its partition, with run page `run_page`: `reset_vp`'s, and
-/// in a stage B partition (`apic`), the defaults of its APIC's base and ID too, as hv-spec's
-/// CreateVp gives them (`abi::apic::defaults`).
-pub open spec fn new_vp(run_page: [u64; 2], apic: bool, index: nat) -> Vp {
+/// in a stage B partition (`apic`, the rate of its timer's clock), the defaults of its APIC's base
+/// and ID and that clock too, as hv-spec's CreateVp gives them (`abi::apic::defaults`).
+pub open spec fn new_vp(run_page: [u64; 2], apic: Option<u64>, index: nat) -> Vp {
     Vp {
-        regs: if apic {
-            hv_spec::abi::apic::defaults(index)
-        } else {
-            Map::empty()
+        regs: match apic {
+            Some(rate) => hv_spec::abi::apic::defaults(index, rate as nat),
+            None => Map::empty(),
         },
         ..reset_vp(run_page)
     }
@@ -390,44 +393,6 @@ pub open spec fn xmm_bits(area: Seq<u8>, k: int) -> u128 {
     }
 }
 
-/// The TLFS pending interruption of type `kind`, with `vector` and instruction length `insn_len`,
-/// and no error code.
-pub open spec fn event_bits(kind: u64, vector: u8, insn_len: u8) -> u64 {
-    1u64 | (kind << 1u64) | (((insn_len & 0xf) as u64) << 5u64) | ((vector as u64) << 16u64)
-}
-
-/// The TLFS pending interruption of type `kind`, with `vector`, error code `error_code`, and
-/// instruction length `insn_len`.
-pub open spec fn pending_bits(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8) -> u64 {
-    match error_code {
-        Some(code) => event_bits(kind, vector, insn_len) | 0x10u64 | ((code as u64) << 32u64),
-        None => event_bits(kind, vector, insn_len),
-    }
-}
-
-/// The TLFS pending-interruption value of delivery `redo`, which the VP's next entry makes first:
-/// a software exception is privileged (type 5) for vector 1, INT1, as VMX encodes it.
-pub open spec fn interruption(redo: Option<Injection>) -> u64 {
-    match redo {
-        None => 0,
-        Some(Injection::Interrupt { vector }) => pending_bits(0, vector, None, 0),
-        Some(Injection::Nmi) => pending_bits(2, 2, None, 0),
-        Some(Injection::Exception { vector, error_code }) => pending_bits(3, vector, error_code, 0),
-        Some(Injection::Software { vector, insn_len, exception }) => pending_bits(
-            if !exception {
-                4
-            } else if vector == 1 {
-                5
-            } else {
-                6
-            },
-            vector,
-            None,
-            insn_len,
-        ),
-    }
-}
-
 /// The delivery that TLFS pending-interruption value `v` asks for (`regs::pending_of`).
 pub open spec fn delivery(v: u64) -> Option<Injection> {
     let kind = (v >> 1u64) & 7;
@@ -536,13 +501,13 @@ pub open spec fn value<B: ControlBlock>(rec: Record<B>, n: nat) -> int {
 }
 
 /// Place `l` can hold `value` as it is: a 64-bit place holds 64 bits, a control-block register
-/// what it fits, CR4 none of the bits that hv owns, a table register no bits below its limit,
+/// what it fits, CR4 none of the bits that hv refuses, a table register no bits below its limit,
 /// CR8 four bits, the interruption state two, the pending interruption what a delivery gives
 /// (`pending_wf`), and the registers that v0 holds at zero only zero.
 pub open spec fn fits(l: Loc, value: int) -> bool {
     match l {
         Loc::Cr0 | Loc::Msr(_) | Loc::Mtrr(_) | Loc::Xcr0 => 0 <= value < 0x1_0000_0000_0000_0000,
-        Loc::Cr4 => 0 <= value < 0x1_0000_0000_0000_0000 && value as u64 & OWNED_CR4 == 0,
+        Loc::Cr4 => 0 <= value < 0x1_0000_0000_0000_0000 && value as u64 & HIDDEN_CR4 == 0,
         Loc::Block(r) => 0 <= value < 0x1_0000_0000_0000_0000 && r.fits(value as u64),
         Loc::Segment(_) | Loc::Xmm(_) | Loc::Event => 0 <= value
             < 0x1_0000_0000_0000_0000_0000_0000_0000_0000,
@@ -557,14 +522,16 @@ pub open spec fn fits(l: Loc, value: int) -> bool {
 
 /// The record's parts that a register write keeps: its stage and the APIC side that it holds in
 /// setup, where its control block stands, its intercepts and activity, hv's ownership of the
-/// child's CR0 and CR4 bits, CR8's range, its areas, and the bytes of its XSAVE area that no XMM
-/// register holds, but SSE's bit of XSTATE_BV, which only turns on, and MXCSR's, which keep the
-/// value that XSAVE_REST reads; the control block's VP tag and other controls (the root of the
-/// nested tables, the guest timer, and whether its filter is usable), its planned injection, the
-/// block's being canonical where it is, and a guest state that the record's view determines
-/// (`record::spec::determined`), which a write of CR0 or CR4 keeps too; and the control block's
-/// registers that no register name reaches, IA32_DEBUGCTL and the ones that don't exist. So a
-/// register write keeps a checkable record checkable (`inputs::lemma_kept_idle`).
+/// child's CR0 and CR4 bits and how the child exits (`record::spec::child_exits`), CR8's range,
+/// a delivery to redo that reads back from its pending interruption (`switch::alike::redo_wf`),
+/// its areas and its VP tag (`Record::keeps_areas`), and the
+/// bytes of its XSAVE area that no XMM register holds, but SSE's bit of XSTATE_BV, which only turns
+/// on, and MXCSR's, which keep the value that XSAVE_REST reads; the control block's other controls
+/// (the root of the nested tables, the guest timer, and whether its filter is usable), its planned
+/// injection, the block's being canonical where it is, and a guest state that the record's view
+/// determines (`record::spec::determined`), which a write of CR0 or CR4 keeps too; and the control
+/// block's registers that no register name reaches, IA32_DEBUGCTL and the ones that don't exist. So
+/// a register write keeps a checkable record checkable (`inputs::lemma_kept_idle`).
 pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     let (g, h) = (old.block.guest(), new.block.guest());
     &&& new.apic == old.apic
@@ -573,7 +540,9 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& h.activity == g.activity
     &&& h.intercepts == g.intercepts
     &&& g.child_owned() ==> h.child_owned()
+    &&& child_exits(g) ==> child_exits(h)
     &&& old.cr8 < 16 ==> new.cr8 < 16
+    &&& redo_wf(old.redo) ==> redo_wf(new.redo)
     &&& new.run_page == old.run_page
     &&& new.last_cpu == old.last_cpu
     &&& new.limits == old.limits
@@ -586,7 +555,6 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& area(new)[512] & 0xfd == area(old)[512] & 0xfd
     &&& forall|k: int|
         24 <= k < 28 ==> #[trigger] mxcsr_loaded(area(new), k) == mxcsr_loaded(area(old), k)
-    &&& h.vp_tag == g.vp_tag
     &&& h.nested_root == g.nested_root
     &&& h.timer == g.timer
     &&& forall|c: Caps| #[trigger] new.block.filter_ok(c) == old.block.filter_ok(c)
@@ -625,9 +593,25 @@ pub open spec fn written<B: ControlBlock>(
 }
 
 /// The names of the registers that a record holds: every register of v0's but the TSC, whose
-/// value is its partition's, and the XSAVE state but its XMM registers (`xsave::XSAVE_REST`).
+/// value is its partition's, the XSAVE state but its XMM registers (`xsave::XSAVE_REST`), and the
+/// pending interruption's PIC origin (`origin`).
 pub open spec fn names() -> Set<RegId> {
-    Set::<nat>::range(0, 0x9_0000).filter(|n: nat| known_register(n) && n != TSC).insert(XSAVE_REST)
+    Set::<nat>::range(0, 0x9_0000).filter(|n: nat| known_register(n) && n != TSC).insert(
+        XSAVE_REST,
+    ).insert(name::PENDING_INTERRUPTION_ORIGIN.0 as nat)
+}
+
+/// The PIC origin of record `rec`'s pending interruption (hv-abi's `PENDING_INTERRUPTION_ORIGIN`):
+/// 1 for a stage B VP whose delivery to redo is an external interrupt from vector 16, which the
+/// record marks the PIC's, as the VP's run takes the PIC's vector (`child::pic_of`), and 0
+/// otherwise. It reads the delivery as the pending interruption's value, which the record's
+/// writes of other places keep (`moved`).
+pub open spec fn origin<B: ControlBlock>(rec: Record<B>) -> int {
+    if rec.apic && rec.redo_pic && pending_external(at(rec, Loc::Pending)) {
+        1
+    } else {
+        0
+    }
 }
 
 /// The registers that record `rec`, whose XSAVE area holds components `features`, holds.
@@ -637,6 +621,8 @@ pub open spec fn held<B: ControlBlock>(rec: Record<B>, features: u64) -> Regs {
         |n: RegId|
             if n == XSAVE_REST {
                 rest(features, area(rec)) as int
+            } else if n == name::PENDING_INTERRUPTION_ORIGIN.0 {
+                origin(rec)
             } else {
                 value(rec, n)
             },
@@ -644,14 +630,16 @@ pub open spec fn held<B: ControlBlock>(rec: Record<B>, features: u64) -> Regs {
 }
 
 /// Record `rec`, whose XSAVE area holds components `features`, holds registers `regs`: each
-/// register of v0's but the TSC, and the rest of the XSAVE state, reads from it as `regs` has it,
-/// or as its reset value if `regs` doesn't hold it. A stage B VP's IA32_TSC_DEADLINE is its APIC
-/// side's, which its record doesn't hold (`refreshed_b`).
+/// register of v0's but the TSC, the rest of the XSAVE state, and the pending interruption's PIC
+/// origin, reads from it as `regs` has it, or as its reset value if `regs` doesn't hold it. A
+/// stage B VP's IA32_TSC_DEADLINE is its APIC side's, which its record doesn't hold
+/// (`refreshed_b`).
 pub open spec fn holds<B: ControlBlock>(rec: Record<B>, features: u64, regs: Regs) -> bool {
     &&& forall|n: nat| #[trigger]
         known_register(n) && n != TSC && !(rec.apic && n == name::TSC_DEADLINE.0) ==> value(rec, n)
             == reg_value(regs, n)
     &&& rest(features, area(rec)) == reg_value(regs, XSAVE_REST)
+    &&& origin(rec) == reg_value(regs, name::PENDING_INTERRUPTION_ORIGIN.0 as nat)
 }
 
 /// VP `vp`'s registers and activity are those of record `rec`, whose XSAVE area holds components
@@ -678,9 +666,8 @@ pub closed spec fn refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record
 /// View `vp` of a stage B VP whose record is `rec` and whose APIC side is `side`, refreshed from
 /// both, as hv-vp's model of the VP has them (`Record::view_b`), but for the PIC's event, which the
 /// VP's run page holds, and a shutdown, which only the record holds: the record's registers, with
-/// the vLAPIC's in place of the APIC's names and its x2APIC ID as `InitialApicId`
-/// (`abi::apic::written_regs`); the side's activity, or Shutdown if the record's is; and the
-/// side's pending events.
+/// the side's in place of the APIC's names (`side_regs`); the side's activity, or Shutdown if the
+/// record's is; and the side's pending events.
 pub closed spec fn refreshed_b<B: ControlBlock>(
     vp: Vp,
     features: u64,
@@ -688,10 +675,7 @@ pub closed spec fn refreshed_b<B: ControlBlock>(
     side: LocalView,
 ) -> Vp {
     Vp {
-        regs: written_regs(held(rec, features), side.apic, side.base, side.deadline).insert(
-            reg(name::INITIAL_APIC_ID),
-            side.apic.x2apic_id as int,
-        ),
+        regs: side_regs(held(rec, features), side),
         activity: if rec.block.guest().activity@ is Shutdown {
             Activity::Shutdown
         } else {
@@ -874,11 +858,11 @@ pub proof fn lemma_refreshed_side<B: ControlBlock>(
     }
 }
 
-/// A new VP's view agrees with a record whenever `reset_vp`'s does: the APIC's base and ID that a
-/// stage B one holds besides are none of the registers that a record holds (`holds`).
+/// A new VP's view agrees with a record whenever `reset_vp`'s does: the APIC's names that a stage B
+/// one holds besides are none of the registers that a record holds (`holds`).
 pub proof fn lemma_agrees_new_vp<B: ControlBlock>(
     run_page: [u64; 2],
-    apic: bool,
+    apic: Option<u64>,
     index: nat,
     features: u64,
     rec: Record<B>,

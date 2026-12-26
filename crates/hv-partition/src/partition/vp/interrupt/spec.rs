@@ -8,11 +8,13 @@ use hv_spec::abi::explain::vp_explains;
 use hv_spec::hypercall::interrupt::proofs::flags;
 use hv_spec::hypercall::{InterruptRequest, Output, effect, output, valid};
 use hv_spec::prim::PartitionId;
-use hv_spec::state::State;
+use hv_spec::state::{Partition, State};
 use vstd::prelude::*;
 
 use super::{AddressSpace, Iommu, Partitions, RootEpt, SetupDelivery, Shootdown, input::Start};
-use crate::ports::interrupt::spec::bits;
+use crate::ports::Vps;
+use crate::ports::interrupt::finalized::{Scanned, refreshed, scanned};
+use crate::ports::interrupt::spec::{bits, framed};
 use crate::ports::interrupt::{FinalizedInterrupts, Outcome, Request};
 use crate::ports::vps::MAX_VPS;
 
@@ -25,14 +27,37 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: FinalizedInterrupts
     I,
     V,
 > {
-    pub open(super) spec fn observed_interrupt(
+    /// The VP port's scan of child `p` for request `q`, `s`, with outcome `out`, in hv-spec's
+    /// terms: a run of the finalized call over the child's VPs as their views show them
+    /// (`ports::interrupt::finalized::scanned`).
+    pub open(super) spec fn scanned_interrupt(
         &self,
         p: u16,
         q: Request,
-        t: V::Trace,
+        s: Scanned,
         out: Outcome,
     ) -> bool {
-        self.vps.observed(p, q, t, out)
+        scanned(self.vps.vps(p as nat), p as nat, q, s, out)
+    }
+
+    /// The table `self` is `old`, which refined `pre`, once the VP port's scan of child `p`, `s`,
+    /// refreshed the views of the VPs that it held (`ports::interrupt::finalized::refreshed`): only
+    /// the child's views changed (`ports::interrupt::spec::framed`), so the table refines `pre` with
+    /// the child's new views.
+    pub open(super) spec fn refreshed_interrupt(
+        &self,
+        old: Self,
+        pre: State,
+        p: u16,
+        s: Scanned,
+    ) -> bool {
+        let n = p as nat;
+        &&& *self == (Self { vps: self.vps, ..old })
+        &&& framed(&old.vps, &self.vps, n)
+        &&& refreshed(old.vps.vps(n), self.vps.vps(n), n, s)
+        &&& self.refines(
+            pre.with_partition(n, Partition { vps: self.vps.vps(n), ..pre.partitions[n] }),
+        )
     }
 }
 
@@ -74,7 +99,7 @@ pub open spec fn setup_ran(
     }
 }
 
-/// Only setup has a single post-state and call output. The finalized arm returns its trace.
+/// Only setup has a single post-state and call output. The finalized arm returns its scan.
 pub open spec fn started<T>(pre: State, page: Seq<u8>, start: Start<T>) -> bool {
     match (virtual_interrupt(page), start) {
         (None, Start::Refused(st)) => st == status::INVALID_PARAMETER,

@@ -38,7 +38,7 @@ fn a_halted_side_becomes_active_and_any_other_keeps_its_activity() {
         l.nmi = true;
         l.dirty = false;
         let lock = lock(Some(l));
-        unhalt(&lock, Tracked::assume_new());
+        unhalt(&lock, Tracked::assume_new(), Tracked::assume_new());
         read(&lock, |l| {
             assert_eq!(l.activity, left);
             assert!(l.nmi, "the rest of the side stays");
@@ -50,7 +50,7 @@ fn a_halted_side_becomes_active_and_any_other_keeps_its_activity() {
 #[test]
 fn a_slot_without_an_apic_side_keeps_none() {
     let lock = lock(None);
-    unhalt(&lock, Tracked::assume_new());
+    unhalt(&lock, Tracked::assume_new(), Tracked::assume_new());
     let handle = lock.acquire_read();
     assert!(handle.borrow().local.is_none());
     handle.release_read();

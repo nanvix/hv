@@ -241,6 +241,13 @@ pub open spec fn io_step(
                 } else {
                     done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
                 },
+                // hv's glue makes the access (`Platform::smi`): an IN gets its value. What else the
+                // firmware's SMI handler leaves in registers, the root doesn't get.
+                hv_partition::root::io::Outcome::Smi => if write {
+                    done(g, len)
+                } else {
+                    done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
+                },
                 hv_partition::root::io::Outcome::Gp => (faulted(g), gp(g)),
             }
         }
@@ -281,6 +288,15 @@ pub open spec fn cr_state(g: Guest) -> CrState {
         efer: g.reg(Reg::Efer),
         cs_l: g.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
         tr_16bit: tr == 1 || tr == 3,
+    }
+}
+
+/// hv enters the root VP again with nothing to raise in it: the instruction completed.
+pub open spec fn resumes(n: Next) -> bool {
+    match n {
+        Next::Enter { raise } => raise is None,
+        Next::Flush => true,
+        _ => false,
     }
 }
 

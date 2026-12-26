@@ -8,13 +8,13 @@ use vstd::prelude::*;
 
 use vstd::std_specs::bits::{axiom_u64_leading_zeros, u64_leading_zeros};
 
-use hv_spec::state::Event;
+use hv_spec::state::{Event, IrqSource};
 use hv_virt::event::spec::highest;
 
-use super::protocol::{Words, grown, none, within};
+use super::protocol::{Words, grown, none, ordered, within};
 use super::spec::{
-    ALL, after, asserted, cleared, collected, count, kept, low, ones, place, quiet, standing,
-    vectors,
+    ALL, after, asserted, cleared, collected, count, covers, has, kept, low, ones, place, quiet,
+    standing, storable, stored, vectors, with_stored,
 };
 use super::{Entry, NMI, WORDS};
 
@@ -233,33 +233,36 @@ pub proof fn lemma_grown_trans(a: Seq<u64>, b: Seq<u64>, c: Seq<u64>)
     }
 }
 
-/// An entry is after itself.
-pub proof fn lemma_after_refl(a: Entry)
-    requires
-        a.value().words.len() == WORDS,
-    ensures
-        after(a, a),
-{
-    lemma_grown_refl(a.value().words);
-}
-
-/// `after` is transitive, and with no clearing write between the outer entries, there was none
-/// between either pair.
+/// Coming after is transitive.
 pub proof fn lemma_after_trans(a: Entry, b: Entry, c: Entry)
     requires
         after(a, b),
         after(b, c),
     ensures
         after(a, c),
-        quiet(a, c) ==> quiet(a, b) && quiet(b, c),
 {
     if quiet(a, c) {
         lemma_grown_trans(a.value().words, b.value().words, c.value().words);
     }
 }
 
-/// Reads of the words in order, each at an entry after the one before, found the values that
-/// `collected` describes.
+/// Event words within each other are the same.
+pub proof fn lemma_grown_same(a: Seq<u64>, b: Seq<u64>)
+    requires
+        grown(a, b),
+        grown(b, a),
+    ensures
+        a == b,
+{
+    assert forall|i: int| 0 <= i < WORDS implies #[trigger] a[i] == b[i] by {
+        assert(within(a[i], b[i]) && within(b[i], a[i]));
+        lemma_within_order(a[i], b[i], a[i]);
+    }
+    assert(a =~= b);
+}
+
+/// Reads of the words in order, each at an entry after the one before, with no write that clears
+/// bits between them, found the values that `collected` describes.
 pub proof fn lemma_collected(
     e0: Entry,
     e1: Entry,
@@ -270,10 +273,10 @@ pub proof fn lemma_collected(
 )
     requires
         values.len() == WORDS,
-        after(e0, e1),
-        after(e1, e2),
-        after(e2, e3),
-        after(e3, e4),
+        after(e0, e1) && quiet(e0, e1),
+        after(e1, e2) && quiet(e1, e2),
+        after(e2, e3) && quiet(e2, e3),
+        after(e3, e4) && quiet(e3, e4),
         e0.value().words.len() == WORDS && e0.value().words[0] == values[0],
         e1.value().words.len() == WORDS && e1.value().words[1] == values[1],
         e2.value().words.len() == WORDS && e2.value().words[2] == values[2],
@@ -282,27 +285,20 @@ pub proof fn lemma_collected(
     ensures
         collected(values, e0, e4),
 {
-    lemma_after_trans(e0, e1, e2);
-    lemma_after_trans(e0, e2, e3);
-    lemma_after_trans(e0, e3, e4);
-    lemma_after_trans(e1, e2, e3);
-    lemma_after_trans(e1, e3, e4);
-    lemma_after_trans(e2, e3, e4);
-    if quiet(e0, e4) {
-        lemma_after_refl(e0);
-        lemma_after_refl(e4);
-        let (w0, w4) = (e0.value().words, e4.value().words);
-        assert(within(w0[0], values[0]) && within(values[0], w4[0]));
-        assert(within(w0[1], values[1]) && within(values[1], w4[1]));
-        assert(within(w0[2], values[2]) && within(values[2], w4[2]));
-        assert(within(w0[3], values[3]) && within(values[3], w4[3]));
-        assert(within(w0[4], values[4]) && within(values[4], w4[4]));
-        assert forall|i: int| 0 <= i < WORDS implies within(w0[i], #[trigger] values[i]) && within(
-            values[i],
-            w4[i],
-        ) by {
-            assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4);
-        }
+    let (w0, w1, w2) = (e0.value().words, e1.value().words, e2.value().words);
+    let (w3, w4) = (e3.value().words, e4.value().words);
+    lemma_grown_refl(w0);
+    lemma_grown_trans(w0, w1, w2);
+    lemma_grown_trans(w0, w2, w3);
+    lemma_grown_trans(w0, w3, w4);
+    lemma_grown_trans(w2, w3, w4);
+    lemma_grown_trans(w1, w2, w4);
+    lemma_grown_refl(w4);
+    assert forall|i: int| 0 <= i < WORDS implies within(#[trigger] w0[i], values[i]) && within(
+        #[trigger] values[i],
+        w4[i],
+    ) by {
+        assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4);
     }
 }
 
@@ -392,6 +388,142 @@ pub proof fn lemma_has_kept(a: Set<Event>, b: Set<Event>, i: int, bits: u64, v: 
     }
 }
 
+/// Clearing the place of vector `v` clears no other vector's.
+proof fn lemma_cleared_place(v: nat, u: nat)
+    requires
+        v < 256,
+        u < 256,
+    ensures
+        cleared(place(v).0, place(v).1, u) <==> u == v,
+{
+    let (s, t) = ((v % 64) as u64, (u % 64) as u64);
+    assert(s < 64 && t < 64 ==> ((1u64 << t) & (1u64 << s) != 0 <==> s == t)) by (bit_vector);
+    assert(1u64 & 1u64 != 0) by (bit_vector);
+}
+
+/// Of the words `w`, clearing the place of vector `v` drops the VMM's event with that vector, and no
+/// other.
+pub proof fn lemma_took(w: Words, v: nat)
+    requires
+        standing(w),
+        v < 256,
+    ensures
+        kept(w.events, place(v).0, place(v).1) == w.events.remove(
+            Event { source: IrqSource::Vmm, vector: v },
+        ),
+{
+    let e = Event { source: IrqSource::Vmm, vector: v };
+    assert forall|f: Event| w.events.contains(f) implies cleared(
+        place(v).0,
+        place(v).1,
+        #[trigger] f.vector,
+    ) == (f == e) by {
+        lemma_cleared_place(v, f.vector);
+    }
+    assert(kept(w.events, place(v).0, place(v).1) =~= w.events.remove(e));
+}
+
+/// Where bits only joined the words `a`, which gave `b`, `b` still holds every event of `a`'s.
+pub proof fn lemma_events_grown(a: Words, b: Words)
+    requires
+        standing(a),
+        standing(b),
+        grown(a.words, b.words),
+    ensures
+        a.events.subset_of(b.events),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    assert forall|e: Event| #[trigger] a.events.contains(e) implies b.events.contains(e) by {
+        let v = e.vector;
+        if v == 2 {
+            let (x, y) = (a.words[NMI as int], b.words[NMI as int]);
+            assert(within(x, y));
+            assert(x & !y == 0 && x != 0 ==> y != 0) by (bit_vector);
+        } else {
+            assert(vectors(a.words).contains(v));
+            let i = (1 + v / 64) as int;
+            let (x, y, t) = (a.words[i], b.words[i], (v % 64) as u64);
+            assert(within(x, y));
+            assert(t < 64 && x & !y == 0 && (x >> t) & 1 == 1 ==> (y >> t) & 1 == 1)
+                by (bit_vector);
+            assert(asserted(b.words, v));
+            assert(vectors(b.words).contains(v));
+        }
+        let f = choose|f: Event| #[trigger] b.events.contains(f) && f.vector == v;
+        assert(b.events.contains(f) && f.vector == v);
+        assert(f == e);
+    }
+}
+
+/// A read that found `values`, which hold the words of `a` (`grown`), shows every event of `a`'s
+/// (`covers`).
+pub proof fn lemma_covers(a: Words, values: Seq<u64>, interrupt: Option<u8>)
+    requires
+        standing(a),
+        grown(a.words, values),
+        highest(vectors(values), interrupt),
+    ensures
+        covers(a, values[NMI as int] != 0, interrupt),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    assert forall|e: Event| #[trigger] a.events.contains(e) implies if e.vector == 2 {
+        values[NMI as int] != 0
+    } else {
+        interrupt matches Some(x) && e.vector <= x as nat
+    } by {
+        let v = e.vector;
+        if v == 2 {
+            let (x, y) = (a.words[NMI as int], values[NMI as int]);
+            assert(within(x, y));
+            assert(x & !y == 0 && x != 0 ==> y != 0) by (bit_vector);
+        } else {
+            assert(vectors(a.words).contains(v));
+            let i = (1 + v / 64) as int;
+            let (x, y, t) = (a.words[i], values[i], (v % 64) as u64);
+            assert(within(x, y));
+            assert(t < 64 && x & !y == 0 && (x >> t) & 1 == 1 ==> (y >> t) & 1 == 1)
+                by (bit_vector);
+            assert(asserted(values, v));
+            assert(vectors(values).contains(v));
+        }
+    }
+}
+
+/// The words `b`, which hold what a read found, `values` (`grown`), have the events that it shows
+/// (`has`).
+pub proof fn lemma_has(values: Seq<u64>, b: Words, interrupt: Option<u8>)
+    requires
+        standing(b),
+        grown(values, b.words),
+        highest(vectors(values), interrupt),
+    ensures
+        has(b, values[NMI as int] != 0, interrupt),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    if values[NMI as int] != 0 {
+        let (x, y) = (values[NMI as int], b.words[NMI as int]);
+        assert(within(x, y));
+        assert(x & !y == 0 && x != 0 ==> y != 0) by (bit_vector);
+        let f = choose|f: Event| #[trigger] b.events.contains(f) && f.vector == 2;
+        assert(f == Event { source: IrqSource::Vmm, vector: 2 });
+    }
+    if let Some(w) = interrupt {
+        let v = w as nat;
+        assert(vectors(values).contains(v));
+        let i = (1 + v / 64) as int;
+        let (x, y, t) = (values[i], b.words[i], (v % 64) as u64);
+        assert(within(x, y));
+        assert(t < 64 && x & !y == 0 && (x >> t) & 1 == 1 ==> (y >> t) & 1 == 1) by (bit_vector);
+        assert(asserted(b.words, v));
+        assert(vectors(b.words).contains(v));
+        let f = choose|f: Event| #[trigger] b.events.contains(f) && f.vector == v;
+        assert(f == Event { source: IrqSource::Vmm, vector: v });
+    }
+}
+
 /// The words before any write stand for no event.
 pub proof fn lemma_standing_none()
     ensures
@@ -404,6 +536,7 @@ pub proof fn lemma_standing_none()
 pub proof fn lemma_standing_set(a: Words, b: Words, i: int, bits: u64, e: Event)
     requires
         standing(a),
+        e.source is Vmm,
         e.vector < 256,
         place(e.vector) == (i, bits),
         b.words == a.words.update(i, a.words[i] | bits),
@@ -465,6 +598,133 @@ pub proof fn lemma_standing_unset(a: Words, b: Words, i: int, bits: u64)
             }
             assert(vectors(a.words).contains(v) == asserted(a.words, v));
             assert(vectors(b.words).contains(v) == asserted(b.words, v));
+        }
+    }
+}
+
+/// With word `i` made to hold `v`, an event with vector `n` is among the words' events exactly if
+/// `v` has its place there, or its place is in another word and one was before.
+proof fn lemma_has_stored(a: Words, i: int, v: u64, n: nat)
+    ensures
+        (exists|f: Event| #[trigger] with_stored(a, i, v).events.contains(f) && f.vector == n) == (
+        if place(n).0 == i {
+            n < 256 && place(n).1 & v != 0
+        } else {
+            exists|f: Event| #[trigger] a.events.contains(f) && f.vector == n
+        }),
+{
+    broadcast use {vstd::set::Set::lemma_map_by_contains, vstd::set_lib::range_set_properties};
+
+    let after = with_stored(a, i, v).events;
+    if exists|f: Event| #[trigger] after.contains(f) && f.vector == n {
+        let f = choose|f: Event| #[trigger] after.contains(f) && f.vector == n;
+        if !stored(i, v).contains(f) {
+            assert(a.events.contains(f));
+        }
+    }
+    if place(n).0 == i {
+        if n < 256 && place(n).1 & v != 0 {
+            assert(stored(i, v).contains(Event { source: IrqSource::Vmm, vector: n }));
+            assert(after.contains(Event { source: IrqSource::Vmm, vector: n }));
+        }
+    } else if exists|f: Event| #[trigger] a.events.contains(f) && f.vector == n {
+        let f = choose|f: Event| #[trigger] a.events.contains(f) && f.vector == n;
+        assert(after.contains(f));
+    }
+}
+
+/// Making word `i` hold no bit leaves the events with places in the other words, and no others.
+pub proof fn lemma_cleared(w: Words, i: int)
+    ensures
+        forall|f: Event| #[trigger]
+            with_stored(w, i, 0).events.contains(f) <==> w.events.contains(f) && place(f.vector).0
+                != i,
+{
+    broadcast use {vstd::set::Set::lemma_map_by_contains, vstd::set_lib::range_set_properties};
+
+    assert forall|n: nat| #[trigger] place(n).1 & 0 == 0 by {
+        let bits = place(n).1;
+        assert(bits & 0 == 0) by (bit_vector);
+    }
+    assert(stored(i, 0) =~= Set::<Event>::empty());
+}
+
+/// Making word `i` hold `v`, whose places' events replace the word's, keeps the words standing for
+/// the events.
+pub proof fn lemma_standing_store(a: Words, b: Words, i: int, v: u64)
+    requires
+        standing(a),
+        0 <= i < WORDS,
+        storable(i, v),
+        b == with_stored(a, i, v),
+    ensures
+        standing(b),
+{
+    broadcast use {vstd::set::Set::lemma_map_by_contains, vstd::set_lib::range_set_properties};
+
+    lemma_has_stored(a, i, v, 2);
+    assert(v <= 1 ==> (1u64 & v != 0 <==> v != 0)) by (bit_vector);
+    assert forall|n: nat| #[trigger]
+        vectors(b.words).contains(n) == (n != 2 && exists|f: Event| #[trigger]
+            b.events.contains(f) && f.vector == n) by {
+        lemma_has_stored(a, i, v, n);
+        // `a`'s words stand for its events at `n`.
+        assert(vectors(a.words).contains(n) == (n != 2 && exists|f: Event| #[trigger]
+            a.events.contains(f) && f.vector == n));
+        if n < 256 {
+            let s = (n % 64) as u64;
+            if (1 + n / 64) as int == i {
+                lemma_bit_unset(v, v, s);
+                assert(v & 4 == 0 ==> (v >> 2) & 1 != 1) by (bit_vector);
+            }
+            assert(vectors(a.words).contains(n) == asserted(a.words, n));
+            assert(vectors(b.words).contains(n) == asserted(b.words, n));
+        }
+    }
+}
+
+/// Words that gain bits grow.
+pub proof fn lemma_grown_set(a: Seq<u64>, i: int, bits: u64)
+    requires
+        a.len() == WORDS,
+        0 <= i < WORDS,
+    ensures
+        grown(a, a.update(i, a[i] | bits)),
+{
+    assert forall|j: int| 0 <= j < WORDS implies within(
+        #[trigger] a[j],
+        a.update(i, a[i] | bits)[j],
+    ) by {
+        lemma_within(a[j], a[j], bits);
+    }
+}
+
+/// History `h` until time `time` stays `ordered` in `next`, which has the next write's words too:
+/// the write only adds bits, or it's one that clears bits.
+pub proof fn lemma_recorded(h: Map<nat, Words>, next: Map<nat, Words>, time: nat)
+    requires
+        ordered(h, time),
+        forall|t: nat| #![trigger h[t]] #![trigger next[t]] t <= time ==> next[t] == h[t],
+        next[time + 1].words.len() == WORDS,
+        h[time].clears <= next[time + 1].clears,
+        h[time].clears == next[time + 1].clears ==> grown(h[time].words, next[time + 1].words),
+    ensures
+        ordered(next, time + 1),
+{
+    assert forall|t1: nat, t2: nat| #![trigger next[t1], next[t2]] t1 <= t2 <= time + 1 implies {
+        &&& next[t1].clears <= next[t2].clears
+        &&& next[t1].clears == next[t2].clears ==> grown(next[t1].words, next[t2].words)
+    } by {
+        if t2 <= time {
+            assert(next[t1] == h[t1] && next[t2] == h[t2]);
+        } else if t1 == t2 {
+            lemma_grown_refl(next[t2].words);
+        } else {
+            assert(next[t1] == h[t1] && next[time] == h[time]);
+            assert(h[t1].clears <= h[time].clears);
+            if next[t1].clears == next[t2].clears {
+                lemma_grown_trans(h[t1].words, h[time].words, next[t2].words);
+            }
         }
     }
 }

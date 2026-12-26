@@ -1,0 +1,28 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv's stop while its CPUs wait for the firmware's SMI handler (#3123). The payloads of svm-root-smi
+# give the handler a command, and hv's test-smi-stop hook raises #UD on CPU 3, which hv holds for it,
+# a millisecond before the command. hv's exception handler, which needs its registers, runs only once
+# the SMI is over, and then hv stops with the failure status.
+timeout-secs = 120
+debug-exit = 0x11
+svm = true
+smp = 4
+hv-features = ["test-smi-stop"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/root-smi/hv.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = [
+    "hv: SVM enabled on 4 of 4 CPUs",
+    "hv: starting the root",
+    "hv: test-smi-stop: the exception's handler runs once the SMI is over",
+    "hv: error: fatal error; hv stops",
+    "hv: error: exception 6 (#UD), error code 0x0, at 0xffffffff8",
+    "hv: the other CPUs stopped: 3 of 3",
+]

@@ -6,17 +6,19 @@
 //! removes a child that maps no guest page and has no VP. The calls fail for a partition that isn't
 //! a child, in the wrong phase, and for a property that v0 doesn't have. A child's EPT root comes
 //! from hv's pool, so a create fails with INSUFFICIENT_MEMORY until the root deposits a page, which
-//! it withdraws again once the child is gone. The case first takes every page from hv's pool, so
-//! that the pool starts empty. Last, it fills hv's partition table up to the cap that discovery
-//! reports: one more child fails with NO_RESOURCES, even with a page in the pool, until a deletion
-//! frees a slot.
+//! it withdraws again once the child is gone. So does a stage B child's create, since hv runs stage
+//! B, while a reserved flag fails the call with INVALID_PARAMETER. The case first takes every page
+//! from hv's pool, so that the pool starts empty. Last, it fills hv's partition table up to the cap
+//! that discovery reports: one more child fails with NO_RESOURCES, even with a page in the pool,
+//! until a deletion frees a slot.
 
 use hv_abi::discovery::LEAF_LIMITS;
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::memory::WITHDRAW_MAX_REPS;
-use hv_abi::partition::{PartitionId, Property};
+use hv_abi::partition::{CreatePartitionInput, PartitionId, Property};
 
 use crate::catch::Exception;
+use crate::child::status;
 use crate::harness::Harness;
 use crate::hypercall::{self, Frames, Regs};
 use crate::x86;
@@ -32,11 +34,14 @@ static ROOTS: Frames<{ CHILDREN + 1 }> = Frames::new();
 
 /// A property that v0 doesn't have.
 const UNKNOWN: Property = Property(2);
+/// A flag that CreatePartition reserves: the one above stage B's.
+const RESERVED: u64 = CreatePartitionInput::FLAG_APIC << 1;
 /// A partition ID above the most partitions that hv can hold, 16,384.
 const NOBODY: u64 = 0xffff_ffff;
 /// A TSC offset for the child.
 const OFFSET: u64 = 0x1234_5678_9abc_def0;
-/// What the case puts in R8 for a fast call that has no second input.
+/// What the case puts in R8 for a fast call that has no second input, and for DispatchVp, whose VP
+/// index it's then: one that no partition has.
 const MARK: u64 = 0x5a5a_5a5a_5a5a_5a5a;
 
 pub fn run(h: &mut Harness) {
@@ -52,8 +57,16 @@ pub fn run(h: &mut Harness) {
         hypercall::create(0) == Err(Status::INSUFFICIENT_MEMORY),
     );
     h.check(
-        "CreatePartition with a flag set fails with INVALID_PARAMETER",
-        hypercall::create(1) == Err(Status::INVALID_PARAMETER),
+        "CreatePartition with the stage B flag fails with INSUFFICIENT_MEMORY too, since hv runs \
+         stage B",
+        hypercall::create(CreatePartitionInput::FLAG_APIC) == Err(Status::INSUFFICIENT_MEMORY),
+    );
+    h.check(
+        "CreatePartition with a reserved flag set fails with INVALID_PARAMETER, with the stage B \
+         flag or without",
+        hypercall::create(RESERVED) == Err(Status::INVALID_PARAMETER)
+            && hypercall::create(RESERVED | CreatePartitionInput::FLAG_APIC)
+                == Err(Status::INVALID_PARAMETER),
     );
     let frame = TABLE.frame(0);
     // SAFETY: the payload never touches `TABLE`.
@@ -224,6 +237,12 @@ fn child_calls(h: &mut Harness, child: u64) {
         set(child, Property::TSC_OFFSET, 0) == Status::INVALID_PARTITION_STATE
             && get(child, Property::TSC_OFFSET, 0) == Ok(OFFSET),
     );
+    let refused = fast(CallCode::DISPATCH_VP, child);
+    h.check(
+        "a DispatchVp that fails leaves RDX and R8 as they were",
+        status(refused) == Status::INVALID_VP_INDEX
+            && refused.is_ok_and(|regs| regs.rdx == child && regs.r8 == MARK),
+    );
     h.check(
         "DeletePartition on the root fails with INVALID_PARTITION_ID",
         status(fast(CallCode::DELETE_PARTITION, root)) == Status::INVALID_PARTITION_ID,
@@ -242,11 +261,6 @@ fn child_calls(h: &mut Harness, child: u64) {
         status(fast(CallCode::DELETE_PARTITION, child)) == Status::INVALID_PARTITION_ID
             && get(child, Property::TSC_OFFSET, 0) == Err(Status::INVALID_PARTITION_ID),
     );
-}
-
-/// A call's status, or [`hypercall::RAISED`].
-fn status(regs: Result<Regs, Exception>) -> Status {
-    hypercall::outcome(regs).0
 }
 
 /// GetPartitionProperty of `property` of `partition`, with `reserved` in the input's reserved
@@ -271,6 +285,7 @@ fn set(partition: u64, property: Property, value: u64) -> Status {
 
 /// The fast call `code` on `partition`, with [`MARK`] in R8.
 fn fast(code: CallCode, partition: u64) -> Result<Regs, Exception> {
-    // SAFETY: the fast partition calls touch none of the root's memory.
+    // SAFETY: the fast partition calls touch none of the root's memory, nor does a DispatchVp that
+    // fails for its VP index.
     unsafe { hypercall::call(Control::fast(code), partition, MARK) }
 }

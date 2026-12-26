@@ -11,7 +11,10 @@
 //! - defines its constants again, as verified constants with the same names, because Verus
 //!   can't evaluate hv-abi's. A compile-time assertion checks each one against hv-abi. An
 //!   associated constant becomes a constant in a module named after its type, for example
-//!   `boot::memory_type::CONVENTIONAL` for `MemoryType::CONVENTIONAL`.
+//!   `boot::memory_type::CONVENTIONAL` for `MemoryType::CONVENTIONAL`;
+//! - defines its functions whose output verified code models again, as verified functions whose
+//!   postconditions give the model, and a compile-time assertion checks each against hv-abi's for
+//!   every input that hv uses (`tlfs::hypercall_code`).
 //!
 //! Verus accepts one specification per type in a build, so the specifications live here, in one
 //! crate that every verified user of hv-abi depends on. hv-abi's methods have no specifications:

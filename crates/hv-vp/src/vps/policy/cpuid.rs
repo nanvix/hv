@@ -58,9 +58,10 @@ pub fn supported<B: ControlBlock, M: Blocks<B>>(leaf: u32, subleaf: u32) -> (r: 
     }
 }
 
-/// Whether hv accepts CPUID entry `entry` in a child VP's CPUID table (SetVpCpuid): every entry
-/// in the hypervisor range, whose leaves are the VMM's, and elsewhere only the features and XSAVE
-/// layout that hv can virtualize.
+/// Whether hv accepts CPUID entry `entry` in a child VP's CPUID table (SetVpCpuid), whatever the
+/// partition's stage: every entry in the hypervisor range, whose leaves are the VMM's, and
+/// elsewhere only the features and XSAVE layout that hv can virtualize, its own local APIC's
+/// among them, which SetVpCpuid then refuses in a stage A partition.
 pub fn allowed<B: ControlBlock, M: Blocks<B>>(entry: CpuidEntry) -> (r: bool)
     ensures
         r == cpuid_allowed(entry@.0, entry@.1),
@@ -133,7 +134,8 @@ fn support(leaf: u32, subleaf: u32, host: [u32; 4]) -> (r: [u32; 4])
 }
 
 /// Whether CPUID entry `entry`, outside the hypervisor range, sets only what hv can virtualize,
-/// where that is `cpu` for its leaf and subleaf (hv-spec's `abi::features_supported`).
+/// where that is `cpu` for its leaf and subleaf, and the features of hv's own local APIC, which
+/// no CPU reports (hv-spec's `abi::features_supported`).
 fn admits(entry: CpuidEntry, cpu: [u32; 4]) -> (r: bool)
     requires
         ({
@@ -179,12 +181,14 @@ fn admits(entry: CpuidEntry, cpu: [u32; 4]) -> (r: bool)
             0
         };
         let bits = feature_bits(entry.leaf, subleaf);
+        let apic = apic_features(entry.leaf);
         proof {
             lemma_widths(r[0]);
             lemma_widths(cpu[0]);
         }
-        let features = r[0] & bits[0] & !cpu[0] == 0 && r[1] & bits[1] & !cpu[1] == 0 && r[2]
-            & bits[2] & !cpu[2] == 0 && r[3] & bits[3] & !cpu[3] == 0;
+        let features = r[0] & bits[0] & !(cpu[0] | apic[0]) == 0 && r[1] & bits[1] & !(cpu[1]
+            | apic[1]) == 0 && r[2] & bits[2] & !(cpu[2] | apic[2]) == 0 && r[3] & bits[3] & !(
+        cpu[3] | apic[3]) == 0;
         let widths = entry.leaf != 0x8000_0008 || r[0] & 0xff <= cpu[0] & 0xff && (r[0] >> 8) & 0xff
             <= (cpu[0] >> 8) & 0xff;
         features && widths
@@ -234,6 +238,19 @@ fn offered(leaf: u32, subleaf: u32) -> (r: [u32; 4])
         LEAF_8000_0007_OFFERED
     } else if leaf == 0x8000_0008 {
         LEAF_8000_0008_OFFERED
+    } else {
+        [0, 0, 0, 0]
+    }
+}
+
+/// The feature bits of CPUID leaf `leaf` of hv's own local APIC (hv-spec's `abi::apic_features`):
+/// hv-abi's `LEAF_1_APIC`, for leaf 1, which a table may set on every host.
+fn apic_features(leaf: u32) -> (r: [u32; 4])
+    ensures
+        r == abi::apic_features(leaf as nat),
+{
+    if leaf == 1 {
+        hv_abi_verus::policy::LEAF_1_APIC
     } else {
         [0, 0, 0, 0]
     }

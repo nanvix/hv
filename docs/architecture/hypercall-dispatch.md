@@ -27,9 +27,10 @@ flowchart TB
 
 - **The glue** is the only unverified step on the path, part of hv's wiring in the [trusted base](../TRUSTED.md).
   It reads the control word, the page addresses, and the caller's privilege level, gives the dispatcher the CPU's
-  own input and output buffers, and applies the result: a status and the reps completed, with a fast call's outputs
-  and RIP past the VMCALL; a new rep start index, with RIP left at the VMCALL, so that the root executes it again;
-  or an invalid-opcode fault.
+  own input and output buffers, and applies the result: a status and the reps completed, with DispatchVp's outcome
+  and RIP past the VMCALL, which completes it as the processor completes an instruction
+  ([hypercall interface](hypercall-interface.md#calling-convention)); a new rep start index, with RIP left at the
+  VMCALL, so that the root executes it again; or an invalid-opcode fault.
 - **The lock:** the glue takes hv's lock at the dispatcher's first use of the partition table and releases it when
   the VMCALL execution ends, after its shootdown and drain. A page check uses the table, since the table knows which
   frames are the root's RAM, so every call with pages takes the lock, `LogRead` and `Stats` included, and they read
@@ -65,7 +66,9 @@ flowchart TB
   collects run-time DMA faults whenever the root asks for stats or reads the log). It takes them through the
   partition table's root identity domain, under the same hold of the lock, which the table's refinement survives,
   and at most 64 a call: a device that keeps faulting refills the records as hv clears them, and the rest wait for
-  the next call. The next read of the log returns them.
+  the next call. Each one that it takes is a fault that a unit recorded, or an event at the head of an IOMMU's log,
+  and taking it clears that record, or moves the head past that entry, and no other. The next read of the log returns
+  them.
 - **`DispatchVp`:** the dispatcher checks its control word, as any call's, but leaves the call itself to the glue,
   which hands it to the world switch without the lock. The world switch reads its arguments, and completes the
   VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).
@@ -85,7 +88,7 @@ flowchart TD
     CP --> DV{"Decode and validate the inputs"}
     DV -- "fail" --> ST
     DV -- "pass" --> HD["the call class's handler:<br/>typed arguments, state preconditions, the work"]
-    HD --> OUT["write the outputs once: to the output page,<br/>after re-checking its frame, or to RDX and R8"]
+    HD --> OUT["write the outputs once, to the output page,<br/>after re-checking its frame"]
     OUT --> RET["status and reps completed in RAX"]
 ```
 
@@ -101,14 +104,15 @@ flowchart TD
   own pages, such as its run page. The diagnostics calls, `LogRead` and `Stats`, are the dispatcher's own.
   `AssertInterrupt` names one VP. The dispatcher uses the state returned by the table for that receiver's
   model step, including its fixed-vector receipt; it writes no output bytes. Stage A and setup use the
-  table's entry state. Finalized stage B still needs to supply that state from the addressed APIC hold.
+  table's entry state. Finalized stage B supplies the receiver's state and receipt from the same APIC hold.
   For `AssertVirtualInterrupt`, the input-page reader and both VP delivery paths share one request type.
   The table checks the request and its child before touching a receiver. In setup it writes the
   delivery's 32 wake bytes to the dispatcher's output buffer, leaving the rest alone. Refusals write
   nothing. For a finalized child the table keeps membership stable, and its own state unchanged, while the VP
   port runs the [ordered receiver scan](vlapic.md). That port owns the kicks and counts an empty destination once.
-  The table returns the scan's outcome and hold trace internally, not a single post-state or a successful
-  ABI reply. The output buffer stays untouched and `0303h` stays disabled pending the finalized return.
+  The table writes the scan's 32 wake bytes to the output buffer too, and returns success with the scan's
+  holds, not a single post-state: the dispatcher returns them, and hv-hypercall's `lemma_t7` makes the call
+  T7's sequence, one `InterruptVisit` per hold, then the root's return.
 - **One write out:** at the end of the execution, hv writes the call's outputs once. A simple call writes all of
   them, such as the new partition's ID or the log records; a rep call writes only the output elements of the reps
   that this execution completed, so an earlier execution's elements stay. For an output page, hv re-checks the
@@ -140,7 +144,10 @@ While every slot is taken, `CreatePartition` fails with `NO_RESOURCES`, which no
   views. So they don't depend on the EPT's format, VT-d's registers, or how the CPUs' invalidations interleave, and
   the SVM backend's nested page tables can stand behind the same port later.
 - **A thin trusted glue:** only the register access, the lock's hold, and the copies are trusted. Whether a frame is
-  the root's, whether a call is valid, and what it does are all decided in verified code.
+  the root's, whether a call is valid, and what it does are all decided in verified code. The dispatcher's contract
+  names the copies too: the input page that it decodes is what the glue read of the frame that RDX names, and the
+  glue's ghost log of its copies to the root grows by the call's output alone, at the frame that R8 names, so the
+  glue's word covers only that each copy reads or reaches the frame that it names.
 
 ## Open points
 

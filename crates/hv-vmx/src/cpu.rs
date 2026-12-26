@@ -15,11 +15,20 @@ use hv_intrinsics::vmx::{self, VmFail};
 use hv_virt::caps as virt;
 use vstd::prelude::*;
 
-use crate::caps::{Caps, Controls, Missing, Raw, discover};
+use crate::caps::{
+    Caps, Controls, FREEZE_LBRS_ON_PMI, FREEZE_WHILE_SMM, Missing, Raw, discover, listed_freezes,
+};
 use crate::offer;
-use crate::run::SoftSwitch;
+use crate::processor::refused::Refused;
+use crate::run::{CpuRegFile, SoftSwitch};
 use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
+
+pub mod cached;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
+use cached::Cached;
 
 verus! {
 
@@ -36,7 +45,11 @@ const IA32_SYSENTER_ESP: u32 = 0x175;
 
 const IA32_SYSENTER_EIP: u32 = 0x176;
 
+const IA32_DEBUGCTL: u32 = 0x1d9;
+
 const IA32_PAT: u32 = 0x277;
+
+const IA32_PERF_CAPABILITIES: u32 = 0x345;
 
 const IA32_TME_ACTIVATE: u32 = 0x982;
 
@@ -72,10 +85,20 @@ pub enum BhbClear {
 }
 
 impl BhbClear {
-    /// The sequence's outer and inner loop counts, both positive: hv's NMI entry reads 0 as no
-    /// clear, and each inner run ends after its count.
+    /// The sequence's outer and inner loop counts, as Intel's guidance gives them.
+    pub open spec fn spec_loops(self) -> (u32, u32) {
+        match self {
+            BhbClear::Short => (5, 5),
+            BhbClear::Long => (12, 7),
+        }
+    }
+
+    /// The sequence's outer and inner loop counts, as `spec_loops` says, both positive: hv's NMI
+    /// entry reads 0 as no clear, and each inner run ends after its count.
+    #[verifier::when_used_as_spec(spec_loops)]
     pub fn loops(self) -> (r: (u32, u32))
         ensures
+            r == self.loops(),
             r.0 > 0,
             r.1 > 0,
     {
@@ -136,7 +159,8 @@ unsafe fn read_msr_if(exists: bool, msr: u32) -> u64 {
 }
 
 /// Reads what capability discovery needs on this processor, each MSR only where CPUID or another
-/// capability MSR enumerates it.
+/// capability MSR enumerates it. It writes nothing, so it leaves out what only a try tells
+/// (`Raw::debugctl_freezes`).
 pub fn read_raw() -> Raw {
     let max_leaf = cpuid(0, 0).eax;
     let max_extended = cpuid(0x8000_0000, 0).eax;
@@ -203,15 +227,72 @@ pub fn read_raw() -> Raw {
             cr0_fixed1: read_msr_if(vmx, 0x487),
             cr4_fixed0: read_msr_if(vmx, 0x488),
             cr4_fixed1: read_msr_if(vmx, 0x489),
+            debugctl_freezes: 0,
         }
     }
 }
 
-/// Discovers this processor's VMX capabilities and readies it for VMXON (`vmxon`): locks
-/// IA32_FEATURE_CONTROL with VMX enabled outside SMX if firmware left it unlocked, and sets CR0.NE
-/// and CR4.VMXE.
-pub fn prepare() -> Result<Caps, Unusable> {
-    let caps = match discover(&read_raw()) {
+/// `bit`, one IA32_DEBUGCTL bit or none, if this processor takes a write of it alone and then reads
+/// it back, and 0 otherwise. The register holds 0 afterwards, as after every VM exit (§30.5.1).
+///
+/// # Safety
+///
+/// The processor runs on hv's IDT, whose #GP handler resumes at the fixups (`msr::try_write`), and
+/// `bit` is one of `caps::DEBUGCTL_FREEZES`, or 0.
+unsafe fn try_debugctl(bit: u64) -> u64 {
+    // SAFETY: as the caller guarantees, a #GP resumes at the fixups, and the freezes only stop
+    // branch records and performance counters, neither of which hv runs on. 0 turns off every
+    // facility that the register controls. Reading it has no side effect.
+    let (taken, held) = unsafe {
+        let taken = msr::try_write(IA32_DEBUGCTL, bit);
+        let held = msr::try_read(IA32_DEBUGCTL);
+        let _ = msr::try_write(IA32_DEBUGCTL, 0);
+        (taken, held)
+    };
+    match held {
+        Some(value) if taken && value == bit => bit,
+        _ => 0,
+    }
+}
+
+/// The freezes of IA32_DEBUGCTL that this processor takes (`caps::DEBUGCTL_FREEZES`), of those that
+/// it says it has (`caps::listed_freezes`), whose CPUID.01H:ECX is `cpuid_1_ecx`.
+///
+/// # Safety
+///
+/// The processor runs on hv's IDT, whose #GP handler resumes at the fixups (`msr::try_write`).
+unsafe fn try_freezes(cpuid_1_ecx: u32) -> u64 {
+    let leaf_a_eax = if cpuid(0, 0).eax >= 0xa {
+        cpuid(0xa, 0).eax
+    } else {
+        0
+    };
+    // CPUID.01H:ECX[15] enumerates IA32_PERF_CAPABILITIES, which a hypervisor may refuse even so.
+    let capabilities = if cpuid_1_ecx & 0x8000 != 0 {
+        // SAFETY: as the caller guarantees, a #GP resumes at the fixups, and the MSR reads without
+        // side effects.
+        let read = unsafe { msr::try_read(IA32_PERF_CAPABILITIES) };
+        read.unwrap_or(0)
+    } else {
+        0
+    };
+    let listed = listed_freezes(leaf_a_eax, capabilities);
+    // SAFETY: as the caller guarantees, and each is one of the freezes or 0.
+    unsafe { try_debugctl(listed & FREEZE_LBRS_ON_PMI) | try_debugctl(listed & FREEZE_WHILE_SMM) }
+}
+
+/// Discovers this processor's VMX capabilities, trying the freezes of IA32_DEBUGCTL that it says it
+/// has, and readies it for VMXON (`vmxon`): locks IA32_FEATURE_CONTROL with VMX enabled outside SMX
+/// if firmware left it unlocked, and sets CR0.NE and CR4.VMXE.
+///
+/// # Safety
+///
+/// The processor runs on hv's IDT, whose #GP handler resumes at the fixups (`msr::try_write`).
+pub unsafe fn prepare() -> Result<Caps, Unusable> {
+    let raw = read_raw();
+    // SAFETY: as the caller guarantees.
+    let debugctl_freezes = unsafe { try_freezes(raw.cpuid_1_ecx) };
+    let caps = match discover(&Raw { debugctl_freezes, ..raw }) {
         Ok(caps) => caps,
         Err(missing) => return Err(Unusable::Missing(missing)),
     };
@@ -285,28 +366,63 @@ pub struct Cpu {
     pub(crate) shared: virt::Caps,
     /// The physical address of the current VMCS.
     pub(crate) current: Option<u64>,
-    /// The EPT roots under which the processor may cache translations (`Processor::cached`).
-    pub(crate) tags: Ghost<Set<u64>>,
+    /// The EPT roots and the VPIDs under which the processor may cache translations
+    /// (`Processor::cached`, `Processor::linear`).
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    pub(crate) cached: Tracked<Cached>,
     /// The processor's gate (`set_gate`), if it has one.
     pub(crate) gate: Option<&'static AtomicU32>,
     /// The mitigations around the processor's guest runs (`set_mitigations`).
     pub(crate) mitigations: Mitigations,
+    /// WRMSR's record of `set_mitigations`' last write of IA32_SPEC_CTRL here, which gave the MSR
+    /// the value that `mitigations` has for it, if there's one.
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    pub(crate) written: Tracked<Option<msr::Written>>,
     /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
-    pub(crate) soft: SoftSwitch,
+    pub(crate) soft: SoftSwitch<CpuRegFile>,
+    /// The exit with which the processor's last entry ended unsupported, if an exit reached it
+    /// (`refused`).
+    pub(crate) refused: Option<Refused>,
 }
 
 impl Cpu {
     /// Every `Cpu` keeps `processor::spec::cpu_ok`: hv's requirements, capabilities for hv-virt
     /// within its own offer (`share`), and host state that passes the VM-entry checks (`enter`,
-    /// `rehost`).
+    /// `rehost`). And hv wrote the IA32_SPEC_CTRL that its mitigations have, if any, to the MSR
+    /// (`set_mitigations`).
     #[verifier::type_invariant]
     pub open(crate) spec fn inv(&self) -> bool {
-        crate::processor::spec::cpu_ok(
+        &&& crate::processor::spec::cpu_ok(
             self.caps@,
+            self.caps.spec_keyid_bits(),
             self.caps.spec_hypervisor(),
             self.shared,
             self.host,
         )
+        &&& spec::wrote(self.written@, self.mitigations.spec_ctrl)
+    }
+
+    /// WRMSR's record of `set_mitigations`' last write of IA32_SPEC_CTRL on the processor, in
+    /// specifications.
+    pub open(crate) spec fn spec_written(&self) -> Option<msr::Written> {
+        self.written@
+    }
+
+    /// The mitigations around the processor's guest runs, in specifications.
+    pub open(crate) spec fn spec_mitigations(&self) -> Mitigations {
+        self.mitigations
+    }
+
+    /// The guests' runs on the processor so far, in specifications.
+    pub open(crate) spec fn spec_runs(&self) -> Seq<crate::run::Run> {
+        self.soft.runs()
+    }
+
+    /// The host state that the processor's VMCSs return to, in specifications.
+    pub open(crate) spec fn spec_host(&self) -> VmcsHost {
+        self.host
     }
 
     /// The processor's VMX capabilities.
@@ -324,6 +440,13 @@ impl Cpu {
         self.index
     }
 
+    /// What the processor kept of the exit with which its last entry (`Processor::enter`) ended
+    /// unsupported: `None` if that entry ended otherwise, or if no exit reached the processor,
+    /// since the shadow failed the entry checks. hv logs the root's as it stops.
+    pub fn refused(&self) -> Option<Refused> {
+        self.refused
+    }
+
     /// The host state that the processor's VMCSs return to, and its IA32_SYSENTER_CS.
     pub fn host(&self) -> (VmcsHost, u32) {
         (copy_host(&self.host), self.host_sysenter_cs)
@@ -332,7 +455,11 @@ impl Cpu {
     /// Takes the processor's host state again (`host_state`), with `tables`: hv calls this when
     /// it changes CR3 or its descriptor tables. A host state that fails the VM-entry checks would
     /// have every exit return into it, so the processor stops there instead.
-    pub fn rehost(&mut self, tables: &HostTables) {
+    pub fn rehost(&mut self, tables: &HostTables)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            crate::processor::spec::soft_held(*old(self), *final(self)),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -345,9 +472,20 @@ impl Cpu {
     }
 
     /// Narrows the capabilities that hv-virt sees to `shared`, the ones that every CPU shares
-    /// (`offer::meet`), before any guest runs here. They meet the processor's own offer, which
-    /// leaves the ones that every CPU shares as they are.
-    pub fn share(&mut self, shared: virt::Caps) {
+    /// (`offer::meet`), and the IA32_DEBUGCTL bits that a guest may run with to those in
+    /// `debugctl`, the ones that every CPU takes (`Caps::narrow_debugctl`), before any guest runs
+    /// here. They meet the processor's own, which leaves the ones that every CPU shares as they
+    /// are. With the narrowed bits, CPUs that `Caps::same_entry_caps` finds alike have the same
+    /// entry capabilities (`caps::proofs::lemma_narrowed`), as hv-virt requires of them.
+    pub fn share(&mut self, shared: virt::Caps, debugctl: u64)
+        ensures
+            final(self).spec_entry_caps() == crate::caps::spec::narrowed(
+                old(self).spec_entry_caps(),
+                debugctl,
+            ),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            crate::processor::spec::soft_held(*old(self), *final(self)),
+    {
         proof {
             use_type_invariant(&*self);
             use_type_invariant(&self.caps);
@@ -360,13 +498,28 @@ impl Cpu {
             }
         }
         self.shared = met;
+        proof {
+            crate::processor::proofs::lemma_narrowed_cpu(
+                self.caps@,
+                self.caps.spec_keyid_bits(),
+                self.caps.spec_hypervisor(),
+                self.shared,
+                self.host,
+                debugctl,
+            );
+        }
+        self.caps.narrow_debugctl(debugctl);
     }
 
     /// Makes `gate` the processor's gate: from then on, `Processor`'s entries enter a guest only
     /// while it holds 0 (`vmx::vmlaunch`). hv's work for the processor that must come before the
     /// next entry sets it, and the entry's restartable window checks it last, so that hv takes
     /// that work first.
-    pub fn set_gate(&mut self, gate: &'static AtomicU32) {
+    pub fn set_gate(&mut self, gate: &'static AtomicU32)
+        ensures
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            crate::processor::spec::soft_held(*old(self), *final(self)),
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -374,7 +527,10 @@ impl Cpu {
     }
 
     /// The mitigations around the processor's guest runs.
-    pub fn mitigations(&self) -> Mitigations {
+    pub fn mitigations(&self) -> (m: Mitigations)
+        ensures
+            m == self.spec_mitigations(),
+    {
         self.mitigations
     }
 
@@ -391,23 +547,40 @@ impl Cpu {
     /// the VM exit and the write of hv's back, finds the guest's value. So hv's NMI handler loads
     /// hv's before it runs anything else (smp-bringup's `nmi::protect_spec_ctrl`, #668), or no NMI
     /// arrives while this processor runs guests.
-    pub unsafe fn set_mitigations(&mut self, m: Mitigations) {
+    pub unsafe fn set_mitigations(&mut self, m: Mitigations)
+        ensures
+            final(self).spec_mitigations() == m,
+            spec::wrote(final(self).spec_written(), m.spec_ctrl),
+            final(self).spec_host() == old(self).spec_host(),
+            crate::processor::spec::soft_held(*old(self), *final(self)),
+    {
         proof {
             use_type_invariant(&*self);
         }
         if let Some(value) = m.spec_ctrl {
             // SAFETY: the caller guarantees that the MSR exists and accepts the value, which hv
             // runs with.
-            unsafe { msr::write(IA32_SPEC_CTRL, value) };
+            let Tracked(w) = unsafe { msr::write(IA32_SPEC_CTRL, value) };
+            // The old value goes before its record does.
+            self.mitigations.spec_ctrl = None;
+            self.written = Tracked(Some(w));
         }
         self.mitigations = m;
     }
 
     /// What the trampoline does around a run of a guest on this processor, beside switching its
     /// general-purpose registers (`vmx::Switch`): `child` tells whether the guest is a child's, and
-    /// `spec_ctrl` is the guest's IA32_SPEC_CTRL. A run with it needs only that the processor
-    /// supports what `set_mitigations` turned on.
-    pub fn switch(&self, child: bool, spec_ctrl: u64) -> vmx::Switch {
+    /// `spec_ctrl` is the guest's IA32_SPEC_CTRL. VERW checks hv's data segment, a writable one, for
+    /// speed. A run with it needs only that the processor supports what `set_mitigations` turned
+    /// on.
+    pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: vmx::Switch)
+        ensures
+            s == spec::switch(self.spec_mitigations(), self.spec_host().ds, child, spec_ctrl),
+            s.spec_ctrl ==> spec::wrote(self.spec_written(), Some(s.host_spec_ctrl)),
+    {
+        proof {
+            use_type_invariant(self);
+        }
         let m = self.mitigations;
         let (bhb_outer, bhb_inner) = match m.clear_bhb {
             Some(clear) => clear.loops(),
@@ -471,27 +644,35 @@ pub fn copy_host(h: &VmcsHost) -> (r: VmcsHost)
 /// # Safety
 ///
 /// hv runs on this processor at CPL 0 in 64-bit mode, outside VMX operation, with the descriptor
-/// tables in `tables` loaded and its GS base at its per-CPU data, and `pa` is the physical address
-/// of `region`, which nothing else uses while the processor is in VMX operation.
+/// tables in `tables` loaded, an IDT whose #GP handler resumes at the fixups (`msr::try_write`)
+/// among them, and its GS base at its per-CPU data, and `pa` is the physical address of `region`,
+/// which nothing else uses while the processor is in VMX operation. hv uses the `Cpu` on this
+/// processor alone, and once it enters a guest with it, nothing else of hv's enters one there, or
+/// writes CR2, DR0 to DR3, or DR6 there.
 pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTables) -> (r: Result<
     Cpu,
     Unusable,
 >)
     ensures
-        r is Ok ==> r->Ok_0.spec_current() is None && r->Ok_0.spec_cached() == Set::<u64>::empty(),
+        r is Ok ==> r->Ok_0.spec_current() is None && r->Ok_0.spec_cached() == Set::<u64>::empty()
+            && r->Ok_0.spec_linear() == Set::<u64>::empty(),
 {
-    let caps = prepare()?;
+    // SAFETY: as the caller guarantees.
+    let caps = unsafe { prepare()? };
     region.0[0] = caps.revision();
     // SAFETY: `prepare` succeeded, the region starts with the revision identifier, and the caller
     // guarantees that it's hv's.
     unsafe { enable(pa)? };
     // VMXON keeps what the processor cached from EPT paging structures in an earlier spell of VMX
     // operation, which the SDM's guidelines for INVEPT say to drop right after VMXON.
-    if let Err(failed) = vmx::invept(vmx::InveptType::AllContext, 0) {
-        // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
-        let _ = unsafe { vmx::vmxoff() };
-        return Err(Unusable::Invept(failed));
-    }
+    let cached = match cached::drop_all() {
+        Ok(cached) => cached,
+        Err(failed) => {
+            // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
+            let _ = unsafe { vmx::vmxoff() };
+            return Err(Unusable::Invept(failed));
+        },
+    };
     let shared = caps.offer();
     let host = host_state(tables);
     if !host_ok(&caps, &host) {
@@ -511,7 +692,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             host_sysenter_cs: host_sysenter_cs(),
             shared,
             current: None,
-            tags: Ghost(Set::empty()),
+            cached,
             gate: None,
             mitigations: Mitigations {
                 spec_ctrl: None,
@@ -520,7 +701,10 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
                 fill_rsb: false,
                 clear_bhb: None,
             },
-            soft: SoftSwitch::new(),
+            written: Tracked(None),
+            // SAFETY: as the caller guarantees of the `Cpu`, which holds this one.
+            soft: SoftSwitch::new(unsafe { CpuRegFile::new() }),
+            refused: None,
         },
     )
 }
@@ -537,7 +721,7 @@ fn host_ok(caps: &Caps, h: &VmcsHost) -> (ok: bool)
         external_interrupts: false,
         idle_exits: false,
         ia32e: false,
-        user_wait: false,
+        root_vp: false,
         eptp: 0,
         vpid: 0,
         io_bitmap_a: 0,

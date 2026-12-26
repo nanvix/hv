@@ -81,7 +81,7 @@ fn wraps_around_the_command_buffer() {
 }
 
 #[test]
-fn gives_up_on_a_stopped_or_stuck_command_buffer_and_on_used_up_data() {
+fn gives_up_on_a_stopped_or_stuck_command_buffer() {
     let sim = Sim::default();
     let word = Word::alloc();
     assert!(matches!(
@@ -110,12 +110,22 @@ fn gives_up_on_a_stopped_or_stuck_command_buffer_and_on_used_up_data() {
     assert_eq!(run(&mut regs, &mut queue, &[all()]), Err(Error::Timeout));
     assert_eq!(word.get(), 0);
     assert!(sim.fetched.borrow().is_empty());
+}
 
+#[test]
+fn restarts_the_data_once_it_is_used_up() {
     let sim = Sim::default();
     let word = Word::alloc();
     let (mut regs, queue) = bring_up(&sim, &word, true);
     let mut queue = queue.unwrap();
+    assert_eq!(run(&mut regs, &mut queue, &[all()]), Ok(()));
     queue.next = u32::MAX;
-    assert_eq!(run(&mut regs, &mut queue, &[all()]), Err(Error::Exhausted));
-    assert_eq!(sim.reg(CMD_TAIL), 0);
+    assert_eq!(run(&mut regs, &mut queue, &[all()]), Ok(()));
+    assert_eq!((word.get(), queue.next), (1, 2));
+    assert_eq!(sim.fetched.borrow()[3], completion_wait(word.addr(), 1));
+    // The word, zeroed first, doesn't pass the last request's data off as the stuck one's.
+    queue.next = u32::MAX;
+    sim.stuck.set(true);
+    assert_eq!(run(&mut regs, &mut queue, &[all()]), Err(Error::Timeout));
+    assert_eq!(word.get(), 0);
 }

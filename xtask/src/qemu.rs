@@ -1,7 +1,9 @@
 //! `cargo xtask qemu <scenario>`: boots a scenario in QEMU and checks its outcome (docs/PLAN.md
 //! sections 7.4 and 8.2).
 
+mod fixes;
 mod ladder;
+mod monitor;
 mod scenario;
 mod screen;
 
@@ -21,7 +23,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::dmar::{Dmar, RemappingStructure};
 use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, tco};
-use hvloader_core::record::{Cpu, IA32_MTRRCAP, lock_msrs, mtrr_msrs, vmx_msrs};
+use hvloader_core::record::{Cpu, IA32_MTRRCAP, lock_msrs, mtrr_msrs, vmx_msrs, vtd_bases};
 use hvloader_core::tco::{MIN_TICKS, TMR_TICKS};
 
 use self::scenario::{Bus, Exit, Iommu, Kernel, LocalDisk, Root, Scenario, Serial};
@@ -51,6 +53,14 @@ const TCG_STICK_ARGS: &str =
 const FIRMWARE_WATCHDOG: Duration = Duration::from_secs(30);
 /// Under KVM, how many times a run boots in all, where each boot but the last hung in the firmware.
 const FIRMWARE_TRIES: u32 = 3;
+
+/// The CPU flags with which a TCG run of hv lists the fixes against speculation that hv looks for on
+/// AMD's processors, the vendor of TCG's CPU: IBRS, IBPB, an LFENCE that always serializes, and that
+/// SRSO spares the CPU. TCG never speculates, so nothing is missing without them, and it drops hv's
+/// writes to IA32_SPEC_CTRL and IA32_PRED_CMD, which it doesn't emulate. `x-force-features` keeps
+/// it from hiding what it doesn't emulate, and `check=off` from warning of each flag on each vCPU.
+const TCG_FIXES: &str =
+    ",check=off,x-force-features=on,+ibrs,+ibpb,+lfence-always-serializing,+srso-no";
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -179,7 +189,11 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     );
     ensure!(
         kvm || scenario.kvm_cpu_flags.is_empty(),
-        "{name} hides CPU features from hv with kvm-cpu-flags, which only --accel kvm runs take"
+        "{name} changes the CPU that hv sees with kvm-cpu-flags, which only --accel kvm runs take"
+    );
+    ensure!(
+        kvm || !scenario.kvm_only,
+        "{name} needs something that only --accel kvm runs do (kvm-only)"
     );
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
@@ -226,6 +240,10 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         (Accel::Kvm, _, _) => ("kvm", "host"),
     };
     let mut cpu = cpu.to_owned();
+    // The kernels that QEMU boots by itself, such as the SVM probe's, look for none of them.
+    if matches!(args.accel, Accel::Tcg) && scenario.kernel.is_none() {
+        cpu.push_str(TCG_FIXES);
+    }
     for flag in &scenario.kvm_cpu_flags {
         cpu.push(',');
         cpu.push_str(flag);
@@ -268,14 +286,19 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     if !ladder {
         command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
     }
-    // A [screen] check has QEMU's monitor connect to xtask, which asks it for the dump.
+    // A [screen] check has QEMU's monitor connect to xtask, which asks it for the dump, and so does
+    // a [monitor] command.
     let mut screen = match &scenario.screen {
         Some(screen) => Some(screen::Check::start(screen, &dir)?),
         None => None,
     };
-    let monitor = screen
-        .as_ref()
-        .map_or("none", |(_, monitor)| monitor.as_str());
+    let mut pending = match &scenario.monitor {
+        Some(command) => Some(monitor::Pending::start(command, &dir)?),
+        None => None,
+    };
+    let monitor = (screen.as_ref().map(|(_, monitor)| monitor))
+        .or(pending.as_ref().map(|(_, monitor)| monitor))
+        .map_or("none", String::as_str);
     command.args(["-display", "none", "-monitor", monitor]);
     if !ladder {
         command.arg("-no-reboot");
@@ -318,6 +341,9 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
                     FirmwareHang
                 );
             }
+            if let Some((command, _)) = &mut pending {
+                command.poll()?;
+            }
             screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
         });
         match exited {
@@ -339,9 +365,16 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
+    let markers = scenario.serial.for_run(kvm);
+    if kvm {
+        for marker in &scenario.serial.kvm_skip {
+            println!("{name}: not checking {marker:?} under KVM ([serial] kvm-skip)");
+        }
+    }
     let outcome = outcome
-        .and_then(|()| check_markers(&logs, &scenario.serial))
-        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
+        .and_then(|()| check_markers(&logs, &markers))
+        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()))
+        .and_then(|()| (pending.as_ref()).map_or(Ok(()), |(command, _)| command.finish()));
     let outcome = match (outcome, extracted) {
         (Ok(()), extracted) => extracted
             .and_then(|()| {
@@ -419,35 +452,53 @@ fn check_results(
     Ok(())
 }
 
-/// Checks that `tag`'s section holds a reading of exactly the MSRs that `plan` reads through its
-/// `read`, which gives each one's value from the section: hvloader-core's own conditions, over the
-/// record's values.
+/// The spaces of the readings in the section on the processor's own VT-d units.
+const VTD_BASES: [u32; 2] = [Reading::CONFIG, Reading::MCHBAR];
+
+/// Checks that `tag`'s section holds a reading of exactly the registers of `spaces` that `plan`
+/// reads through its `read`, by their space and index, which gives each one's value from the
+/// section: hvloader-core's own conditions, over the record's values.
+fn check_readings(
+    record: &Record<'_>,
+    tag: Tag,
+    spaces: &[u32],
+    plan: impl FnOnce(&mut dyn FnMut(u32, u32) -> Result<u64>) -> Result<()>,
+) -> Result<()> {
+    let readings: BTreeMap<(u32, u32), u64> =
+        (record.entries::<Reading>(tag).into_iter().flatten())
+            .filter(|reading| spaces.contains(&reading.space))
+            .map(|reading| ((reading.space, reading.index), reading.value))
+            .collect();
+    let mut read = BTreeSet::new();
+    plan(&mut |space, index| {
+        read.insert((space, index));
+        (readings.get(&(space, index)).copied()).with_context(|| {
+            format!(
+                "its section {} lacks register {index:#x} of space {space}, which hvloader reads \
+                 there",
+                tag.0
+            )
+        })
+    })?;
+    if let Some((space, index)) = readings.keys().find(|register| !read.contains(*register)) {
+        bail!(
+            "its section {} reads register {index:#x} of space {space}, which hvloader doesn't \
+             read there",
+            tag.0
+        );
+    }
+    Ok(())
+}
+
+/// [`check_readings`] of the MSRs in `tag`'s section.
 fn check_msrs(
     record: &Record<'_>,
     tag: Tag,
     plan: impl FnOnce(&mut dyn FnMut(u32) -> Result<u64>) -> Result<()>,
 ) -> Result<()> {
-    let readings: BTreeMap<u32, u64> = (record.entries::<Reading>(tag).into_iter().flatten())
-        .filter(|reading| reading.space == Reading::MSR)
-        .map(|reading| (reading.index, reading.value))
-        .collect();
-    let mut read = BTreeSet::new();
-    plan(&mut |index| {
-        read.insert(index);
-        (readings.get(&index).copied()).with_context(|| {
-            format!(
-                "its section {} lacks MSR {index:#x}, which hvloader reads there",
-                tag.0
-            )
-        })
-    })?;
-    if let Some(index) = readings.keys().find(|index| !read.contains(*index)) {
-        bail!(
-            "its section {} reads MSR {index:#x}, which hvloader doesn't read there",
-            tag.0
-        );
-    }
-    Ok(())
+    check_readings(record, tag, &[Reading::MSR], |read| {
+        plan(&mut |index| read(Reading::MSR, index))
+    })
 }
 
 /// hvloader's line on a boot whose TCO2_STS shows SECOND_TO_STS (its `Watchdog::find`).
@@ -544,7 +595,8 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 /// DRHD's register base; the VMX, lock, and MTRR readings, each in a space of its section's and
 /// none twice, the host bridge's 64 configuration doublewords among the locks', and in each section
 /// exactly the MSRs that hvloader-core's `record` module reads for the processor and the host
-/// bridge that the record describes, IA32_MTRRCAP read alike in the locks' and the MTRRs'; the TCO
+/// bridge that the record describes, IA32_MTRRCAP read alike in the locks' and the MTRRs'; exactly
+/// the registers that place that host bridge's own VT-d units, by the same module; the TCO
 /// as hvloader found it and as it armed it, with the timer running from at least 2 ticks and
 /// NO_REBOOT clear, if hvloader found a TCO; on a boot of hv, this build's BootInfo, whose header
 /// hv takes, which locates a map of that size and format, and the command line, which BootInfo
@@ -624,10 +676,11 @@ fn check_record(file: &[u8]) -> Result<()> {
             "it has VT-d units, though hv refuses a register base of its DMAR's"
         );
     }
-    let sections: [(Tag, &[u32]); 3] = [
+    let sections: [(Tag, &[u32]); 4] = [
         (Tag::VMX, &[Reading::MSR]),
         (Tag::LOCKS, &[Reading::HOST_BRIDGE, Reading::MSR]),
         (Tag::MTRRS, &[Reading::MSR]),
+        (Tag::VTD_BASES, &VTD_BASES),
     ];
     for (tag, spaces) in sections {
         let readings = (record.entries::<Reading>(tag))
@@ -669,12 +722,17 @@ fn check_record(file: &[u8]) -> Result<()> {
         ecx7: structured.ecx,
         edx7: structured.edx,
     };
-    let ids = record
-        .reading(Tag::LOCKS, Reading::HOST_BRIDGE, 0)
-        .unwrap_or_default() as u32;
+    let bridge = |offset: u8| {
+        let value = record.reading(Tag::LOCKS, Reading::HOST_BRIDGE, offset.into());
+        value.unwrap_or_default() as u32
+    };
+    let ids = bridge(0);
     check_msrs(&record, Tag::VMX, |read| vmx_msrs(&cpu, read))?;
     check_msrs(&record, Tag::LOCKS, |read| lock_msrs(&cpu, ids, read))?;
     check_msrs(&record, Tag::MTRRS, |read| mtrr_msrs(&cpu, read))?;
+    check_readings(&record, Tag::VTD_BASES, &VTD_BASES, |read| {
+        vtd_bases(bridge, read)
+    })?;
     let cap = |tag| record.reading(tag, Reading::MSR, IA32_MTRRCAP);
     ensure!(
         cap(Tag::LOCKS) == cap(Tag::MTRRS),
@@ -922,7 +980,16 @@ fn boot_esp(
     let kvm = matches!(args.accel, Accel::Kvm);
     let files = match (scenario.usb.as_ref()).and_then(|usb| usb.ladder.as_deref()) {
         Some(plan) => ladder_files(workspace, scenario, plan, release, args.accel)?,
-        None => esp_files(workspace, scenario, release, kvm)?,
+        None => {
+            let mut files = esp_files(workspace, scenario, release, kvm)?;
+            if let Some(why) = fixes::hidden(args.accel)
+                && fixes::allow(&mut files)?
+            {
+                let name = &args.scenario;
+                println!("{name}: its hv.toml sets unsafe_missing_microcode, since {why}");
+            }
+            files
+        }
     };
     let esp = esp::build(&files)?;
     let firmware = qemu.join("share");
@@ -1110,16 +1177,23 @@ fn esp_files(
 
 /// The ESP files that boot the root disk's kernel: the kernel, its initramfs, and an hv.toml that
 /// passes them the root's command line in a scenario, with the stick's arguments if `stick`
-/// (`root_boot_files`).
+/// (`root_boot_files`), and sets the scenario's partition cap, if any, and SMT, if on.
 fn root_files(workspace: &Workspace, root: &Root, stick: bool) -> Result<Vec<(String, Vec<u8>)>> {
     let boot = RootBoot::read(&workspace.root.join(&root.boot))?;
-    root_boot_files(boot, stick, root.cmdline.as_deref())
+    root_boot_files(
+        boot,
+        stick,
+        root.cmdline.as_deref(),
+        root.partitions,
+        root.smt,
+    )
 }
 
 /// The ESP files that boot `boot`'s kernel and initramfs, with an hv.toml whose command line is the
 /// disk's, then the arguments of the USB image's command line if `stick` (`image::STICK_ARGS`, which
 /// keep the machine's internal disks down), then `no_timer_check`, then the scenario's arguments, if
-/// any, one space apart.
+/// any, one space apart, whose partition cap is `partitions`, if any, and which turns SMT on if
+/// `smt` (`hv_toml`).
 ///
 /// At boot, Linux checks that the PIT's ticks reach it through the I/O APIC: more than 4 must arrive
 /// within 40,000,000,000/HZ TSC cycles, which it waits before it knows the TSC's frequency. Under
@@ -1131,6 +1205,8 @@ fn root_boot_files(
     boot: RootBoot,
     stick: bool,
     args: Option<&str>,
+    partitions: Option<u32>,
+    smt: bool,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let parts: Vec<&str> = [
         boot.cmdline.as_str(),
@@ -1142,26 +1218,30 @@ fn root_boot_files(
     .map(str::trim)
     .filter(|part| !part.is_empty())
     .collect();
-    let toml = hv_toml(&parts.join(" "))?;
+    let toml = hv_toml(&parts.join(" "), partitions, smt)?;
     Ok(boot.files(toml))
 }
 
-/// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`. It
-/// keeps to the TOML subset that hvloader reads (hvloader-core's `toml`): single-line strings only.
-/// QEMU's DMAR has no VT-d unit with INCLUDE_PCI_ALL, and its host bridge has none of the lock
-/// bits that hv checks, so hv starts only with the unsafe, development-only overrides.
-fn hv_toml(cmdline: &str) -> Result<String> {
+/// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`, with
+/// hv's partition cap at `partitions`, the root's included, or at hv's default without it, and with
+/// SMT on if `smt`. It keeps to the TOML subset that hvloader reads (hvloader-core's `toml`):
+/// single-line strings only. QEMU's DMAR has no VT-d unit with INCLUDE_PCI_ALL, and its host bridge
+/// has none of the lock bits that hv checks, so hv starts only with the unsafe, development-only
+/// overrides.
+fn hv_toml(cmdline: &str, partitions: Option<u32>, smt: bool) -> Result<String> {
     ensure!(
         !cmdline.chars().any(|c| c.is_ascii_control() && c != '\t'),
         "the root's command line has a control character, which hv.toml can't hold"
     );
     let cmdline = cmdline.replace('\\', r"\\").replace('"', r#"\""#);
+    let partitions = partitions.map_or_else(String::new, |count| format!("partitions = {count}\n"));
+    let smt = if smt { "smt = true\n" } else { "" };
     Ok(format!(
         r#"[hv]
 image = '\EFI\hv\hv.elf'
 unsafe_vtd_without_catch_all = true
 unsafe_unlocked_platform = true
-
+{partitions}{smt}
 [root]
 kernel = '\EFI\hv\vmlinuz'
 initrd = '\EFI\hv\initramfs.img'

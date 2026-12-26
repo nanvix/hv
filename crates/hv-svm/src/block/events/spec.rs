@@ -11,7 +11,7 @@ use hv_hwspec::svm::event::{
 };
 use hv_hwspec::svm::exit::VMEXIT_VINTR;
 use hv_virt::event::Injection;
-use hv_virt::event::spec::{debug_pending, enabled_breakpoints};
+use hv_virt::event::spec::{debug_pending, enabled_breakpoints, encoded};
 use hv_virt::exit::Exit;
 use hv_virt::guest::Reg;
 use hv_virt::guest::spec::Guest;
@@ -37,15 +37,28 @@ pub open spec fn soft(info: u64) -> bool {
 /// entered at RIP `entry_rip` and exited at RIP `rip`: EXITINTINFO reports it (`delivery::reports`)
 /// and either the block intercepts every event of its kind before its delivery (every NMI, and with
 /// the INTR intercept, a child's, every interrupt, since VINTR comes with V_IRQ), which makes it a
-/// fact (hv-hwspec's `delivery::proofs::lemma_untaken_injection`), or the guest is still where the
-/// entry left it, KVM's premise: a delivery that the guest took would have moved it to its handler,
-/// unless the handler raised the same event at the same RIP before the exit.
+/// fact (hv-hwspec's `delivery::proofs::lemma_untaken_injection`, as
+/// `proofs::lemma_untaken_intercepted` applies it), or the guest is still where the entry left it,
+/// KVM's test (`kvm_premise`, `proofs::lemma_untaken_sound`): a delivery that the guest took would
+/// have moved it to its handler, unless the handler raised the same event at the same RIP before
+/// the exit.
 pub open spec fn untaken(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
     let intercepted = event_type(info) == EVENT_NMI || (event_type(info) == EVENT_INTR
         && g.intercepts.external_interrupt);
     &&& g.injection is Some
     &&& reports(info, eventinj(g.injection))
     &&& intercepted || rip == entry_rip
+}
+
+/// KVM's premise, the one that `untaken` rests on beyond hv-hwspec's model of event delivery
+/// (`proofs::lemma_untaken_sound`), at the first exit after a VMRUN that loaded RIP `entry_rip`
+/// and injected EVENTINJ `inj`, saving RIP `rip` and EXITINTINFO `info`, where `taken` is whether
+/// the guest took the injection: if the exit reports the injected event at the RIP that VMRUN
+/// loaded, the guest didn't take it. That is, it didn't take it and then raise the same event at
+/// the same RIP within the run, which the model leaves open for the events that no intercept stops
+/// before their delivery.
+pub open spec fn kvm_premise(inj: u64, info: u64, taken: bool, entry_rip: u64, rip: u64) -> bool {
+    reports(info, inj) && rip == entry_rip ==> !taken
 }
 
 /// The exit with EXITINTINFO `info` interrupted the delivery of a software event of guest `g`'s
@@ -82,10 +95,7 @@ pub open spec fn interrupted(info: u64, insn: Option<Decoded>) -> Option<Injecti
     } else if event_type(info) == EVENT_NMI {
         Some(Injection::Nmi)
     } else if soft(info) {
-        let insn_len = match insn {
-            Some(d) => d.len,
-            None => 0,
-        };
+        let insn_len = soft_len(insn);
         let exception = event_type(info) == EVENT_EXCEPTION;
         Some(Injection::Software { vector, insn_len, exception })
     } else {
@@ -95,6 +105,48 @@ pub open spec fn interrupted(info: u64, insn: Option<Decoded>) -> Option<Injecti
             None
         };
         Some(Injection::Exception { vector, error_code })
+    }
+}
+
+/// The length of the instruction `insn` that raised a software event (`interrupted`), and 0
+/// without one.
+pub open spec fn soft_len(insn: Option<Decoded>) -> u8 {
+    match insn {
+        Some(d) => d.len,
+        None => 0,
+    }
+}
+
+/// EXITINTINFO `info` in VMX's IDT-vectoring format (Intel SDM Vol. 3C §30.2.4), which hv-spec's
+/// exit report holds (`exit::ExitInfo::idt_vectoring_info`): 0 unless V is set, and otherwise V,
+/// the vector, and the interruption type that VMX gives the event that `interrupted` redelivers:
+/// an interrupt (0) or an NMI (2) as itself, a software interrupt (4) as itself, INT3's and INTO's
+/// exceptions as software exceptions (6), and every other TYPE as a hardware exception (3), with
+/// EV as its error-code bit (bit 11). hv-virt's `event::spec::vectored` decodes it back as
+/// `interrupted` decodes `info` (`proofs::lemma_interrupted_vectored`).
+pub open spec fn idt_vectoring(info: u64) -> u32 {
+    let kind: u32 = if event_type(info) == EVENT_INTR {
+        0
+    } else if event_type(info) == EVENT_NMI {
+        2
+    } else if soft(info) {
+        if event_type(info) == EVENT_SOFTWARE_INT {
+            4
+        } else {
+            6
+        }
+    } else {
+        3
+    };
+    let ev: u32 = if kind == 3 && event_ev(info) {
+        0x800
+    } else {
+        0
+    };
+    if !event_valid(info) {
+        0
+    } else {
+        0x8000_0000u32 | ev | (kind << 8u32) | (event_vector(info) as u32)
     }
 }
 
@@ -113,6 +165,20 @@ pub open spec fn exit_interrupted(
         g.injection
     } else {
         interrupted(info, insn)
+    }
+}
+
+/// The IDT-vectoring information and error code, in VMX's format, of the delivery that the exit of
+/// guest `g` cut short, entering at `entry_rip` and exiting at `rip` with EXITINTINFO `info`
+/// (`exit_interrupted`): the injection's own (hv-virt's `event::spec::encoded`) if `untaken`,
+/// which EXITINTINFO then reports, and otherwise EXITINTINFO's VMX form (`idt_vectoring`) with its
+/// error code. hv-spec's report of the exit holds them (`exit::spec::report`), and they give the
+/// event (`proofs::lemma_exit_vectoring`).
+pub open spec fn exit_vectoring(g: Guest, entry_rip: u64, rip: u64, info: u64) -> (u32, u32) {
+    if untaken(g, entry_rip, rip, info) {
+        encoded(g.injection)
+    } else {
+        (idt_vectoring(info), event_error_code(info) as u32)
     }
 }
 
@@ -266,41 +332,31 @@ pub open spec fn debug_payload(dr6: u64, pending: u64, dr7: u64) -> u64 {
 }
 
 /// What an entry of guest `g` does with the guest's pending debug exceptions (`Block::take_debug`;
-/// svm-events-and-paging.md, "A pending debug exception"), which the VMCB has no field for. With
-/// nothing planned, as hv-virt's plan leaves it while a #DB is pending:
-/// - `Nothing` where none is pending that an entry delivers (hv-virt's `event::debug_pending`);
-/// - `Refused` under an interrupt shadow: VMX's entry holds the #DB until after the next
-///   instruction under blocking by MOV SS, and delivers it under blocking by STI (SDM Vol. 3C
-///   §29.7.3), and the view's one shadow bit can't tell the two apart;
+/// svm-events-and-paging.md, "A pending debug exception"), which the VMCB has no field for:
+/// - `Nothing` where no bit is set;
+/// - `Discarded` where none is one that an entry delivers (hv-virt's `event::debug_pending`),
+///   whatever is planned. They're breakpoints that DR7 doesn't enable, which VMX's exit clears (SDM
+///   Vol. 3C §30.3.4), so that none waits for DR7 to enable it later;
+/// - `Discarded` with a delivery planned, too: its entry discards every bit, enabled or not, as
+///   VMX's does.
+///
+/// Where an entry delivers one, with nothing planned, as hv-virt's plan leaves it then:
 /// - `Intercepted` where the block intercepts #DB: VMX delivers the #DB after its entry, and it
 ///   exits at once, so the run reports it without an entry, as hv-svm's own #DB intercept does;
 /// - `Injected` otherwise: the entry injects the #DB.
 ///
-/// With a delivery planned:
-/// - `Refused` for a software event under an interrupt shadow with a #DB pending: VMX's entry
-///   keeps the #DB under blocking by MOV SS and discards it under blocking by STI;
-/// - `Discarded` otherwise, where any pending bit is set, enabled or not: the delivery's entry
-///   discards them all, as VMX's does, so that none waits for DR7 to enable it later;
-/// - `Nothing` where none is set.
+/// The entry checks refuse a #DB that an entry delivers in an interrupt shadow, whatever is planned
+/// (`entry::spec::debug_in_shadow`).
 pub open spec fn own_debug(g: Guest) -> OwnDebug {
     let (pending, dr7) = (g.reg(Reg::PendingDebug), g.reg(Reg::Dr7));
-    match g.injection {
-        None => if !debug_pending(pending, dr7) {
-            OwnDebug::Nothing
-        } else if g.shadow {
-            OwnDebug::Refused
-        } else if g.intercepts.exceptions & 2 != 0 {
-            OwnDebug::Intercepted
-        } else {
-            OwnDebug::Injected
-        },
-        Some(i) => if i is Software && g.shadow && debug_pending(pending, dr7) {
-            OwnDebug::Refused
-        } else if pending != 0 {
-            OwnDebug::Discarded
-        } else {
-            OwnDebug::Nothing
-        },
+    if pending == 0 {
+        OwnDebug::Nothing
+    } else if !debug_pending(pending, dr7) || g.injection is Some {
+        OwnDebug::Discarded
+    } else if g.intercepts.exceptions & 2 != 0 {
+        OwnDebug::Intercepted
+    } else {
+        OwnDebug::Injected
     }
 }
 

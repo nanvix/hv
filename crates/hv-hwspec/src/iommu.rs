@@ -41,6 +41,21 @@ pub trait IommuModel {
     /// or AMD-Vi's INVALIDATE_IOMMU_PAGES over the whole domain.
     spec fn drained(caps: Self::Caps, pre: Self::Cache, post: Self::Cache) -> bool;
 
+    /// A DMA request that an IOMMU admitted and hasn't completed: VT-d's `PendingDma` (§6.5.4),
+    /// AMD-Vi's `AmdPendingDma` (48882 §2.4.11.2).
+    type Pending;
+
+    /// The frame that pending request `p` reaches.
+    spec fn pending_frame(p: Self::Pending) -> nat;
+
+    /// Whether an IOMMU with registers `caps` and caches `cache`, which reads its tables from
+    /// physical memory `pm`, may admit `p`.
+    spec fn admits(pm: PhysMem, caps: Self::Caps, cache: Self::Cache, p: Self::Pending) -> bool;
+
+    /// Whether the drain's invalidation, once an IOMMU with registers `caps` completes it, has
+    /// drained `p`.
+    spec fn drain_covers(caps: Self::Caps, p: Self::Pending) -> bool;
+
     /// Whether `post` can follow `pre` once an IOMMU completes the first invalidation of boot's
     /// takeover of it: VT-d's global context-cache invalidation. AMD-Vi's takeover has only its
     /// last invalidation, so AMD-Vi's holds of any `pre` and `post`.

@@ -27,3 +27,4 @@ pub mod sim;
 pub mod start;
 pub mod sysmgt;
 pub mod unit;
+pub mod viommu;

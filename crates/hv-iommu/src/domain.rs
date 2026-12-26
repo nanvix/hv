@@ -83,12 +83,14 @@ fn rw() -> (r: Rights)
 }
 
 impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
-    /// The tables are well formed, with 4 levels and frames from the allocator, and every page
-    /// that they map translates its addresses to themselves, readably and writably. Every frame
-    /// that they map, or that they hid, lies below `max_phys`, and the tables reach a hidden
-    /// frame's absent entry, its slot, so that revealing it needs no table.
+    /// The tables are well formed, with 4 levels, frames from the allocator, and a history that
+    /// ends with their memory, and every page that they map translates its addresses to
+    /// themselves, readably and writably. Every frame that they map, or that they hid, lies below
+    /// `max_phys`, and the tables reach a hidden frame's absent entry, its slot, so that revealing
+    /// it needs no table.
     pub closed spec fn wf(&self) -> bool {
         &&& self.table.wf()
+        &&& self.table.synced()
         &&& self.table.spec_levels() == 4
         &&& 1 <= self.table.spec_max_leaf() <= 3
         &&& self.table.spec_max_phys() <= 0x1_0000_0000_0000

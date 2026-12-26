@@ -6,19 +6,25 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::register::register_name;
 use hv_spec::abi;
 use hv_spec::abi::encode::{failure_output_page, output_page, rep_element};
-use hv_spec::env::{pool_moves, runs_settle};
+use hv_spec::env::{self, pool_moves};
+use hv_spec::hypercall::interrupt::scan::Hold;
+use hv_spec::hypercall::interrupt::scan::spec::execution;
 use hv_spec::hypercall::rep::{after_reps, rep_needs_memory, rep_valid, reps_succeed};
 use hv_spec::hypercall::{
-    Hypercall, Outcome, Output, Status, effect, explains, needs_memory, output, rep_explains, valid,
+    Hypercall, Outcome, Output, Status, effect, explains, needs_memory, output, rep_explains,
+    returned, root_caller, valid,
 };
-use hv_spec::prim::{CpuId, Regs};
+use hv_spec::prim::{CpuId, Regs, VpIndex};
 use hv_spec::state::{Cpu, State, TlbEntry};
+use hv_spec::system::lock::{guarded_alike, runs_settle};
 
 use super::{Return, VmcallRegs};
 use crate::control::{Decoded, Form};
+use crate::handler::{Model, RootCopy, RootPages};
 
 verus! {
 
@@ -85,13 +91,52 @@ pub open spec fn ran(pre: State, post: State, hc: Hypercall, outcome: Outcome) -
     }
 }
 
+/// Hypercall `hc` from CPU `cpu`, a finalized child's AssertVirtualInterrupt (0303h), ran from
+/// `pre` with `outcome` to `end`, before hv returns to the root, with its receivers' holds
+/// `holds`: if `cpu` runs the root at CPL 0 in `pre` (`hv_spec::hypercall::root_caller`), for a
+/// VMCALL of any length, hv-spec's execution of the call with those holds
+/// (`hv_spec::hypercall::interrupt::scan::spec::execution`), its per-VP steps and the root's
+/// return, from `pre` to the return from `end`, from which other CPUs' runs reach the return from
+/// `post`, the state as the components hold it after the call (`hv_spec::env::runs_settle`), as
+/// T7 has it (`hv_spec::theorems::t7_hypercall_correctness`). `execution` needs that caller, which
+/// the VP calls don't know of: `lemma_t7` supplies it, as it does for the other calls' `hypercall`.
+/// The runs go from the call's end to `post`, as `handled` has them go to `post` for the other
+/// calls: a VP that a triple fault shut down may gain events after its hold, which `post` shows.
+/// The call is a simple one, as `execution` has it, which this states so that the dispatcher's
+/// proofs needn't reveal `execution`. And it changes nothing that the partition table's lock guards
+/// (`hv_spec::system::lock::guarded_alike`), which T7 doesn't say, and `lock::lemma_alike` needs.
+pub open spec fn scan_ran(
+    pre: State,
+    end: State,
+    post: State,
+    cpu: CpuId,
+    hc: Hypercall,
+    outcome: Outcome,
+    holds: Map<VpIndex, Hold>,
+) -> bool {
+    &&& hc is Simple
+    &&& guarded_alike(pre, post)
+    &&& root_caller(pre, cpu) ==> forall|len: nat|
+        #![trigger returned(end, cpu, outcome, len)]
+        {
+            &&& execution(pre, returned(end, cpu, outcome, len), cpu, hc, outcome, len, holds)
+            &&& env::runs_settle(
+                returned(end, cpu, outcome, len),
+                returned(post, cpu, outcome, len),
+                cpu,
+            )
+        }
+}
+
 /// `ret` encodes `outcome` of the VMCALL with control word `rcx`: the result value in RAX once the
 /// call completes, or the control word with the new rep start index in RCX if it continues
 /// (`hv_spec::abi::vmcall_return`).
 pub open spec fn encodes(ret: Return, rcx: u64, outcome: Outcome) -> bool {
     match ret {
-        Return::Complete { rax, fast_out: None } => outcome.status matches Some(st) && rax
-            == abi::result_value(st, outcome.reps),
+        Return::Complete { rax } => outcome.status matches Some(st) && rax == abi::result_value(
+            st,
+            outcome.reps,
+        ),
         Return::Continue { rcx: next } => outcome.status is None && next == abi::control_word(
             abi::code(rcx as nat),
             abi::fast(rcx as nat),
@@ -156,13 +201,51 @@ pub open spec fn handled_in(
         }
 }
 
+/// The root's VMCALL with registers `regs`, a finalized child's AssertVirtualInterrupt (0303h),
+/// ran from CPU `cpu` in state `s`, with its receivers' holds `holds`, to `end`, and the components
+/// hold `post` after it, with `page` as hv's copy of its input page and `out_page` as its output
+/// buffer, and hv returns `ret`: the call ran as hv-spec decodes it in `s`, as hv-spec's execution
+/// of it with those holds (`scan_ran`), `out_page` holds its output as hv-spec encodes it, and
+/// `ret` encodes its outcome. It's opaque, as `handled_in` is.
+#[verifier::opaque]
+pub open spec fn scan_handled_in(
+    s: State,
+    end: State,
+    post: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    ret: Return,
+    holds: Map<VpIndex, Hold>,
+) -> bool {
+    exists|i: abi::decode::Inputs, outcome: Outcome|
+        {
+            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
+            &&& #[trigger] scan_ran(s, end, post, cpu, abi::decode::decode(s, i), outcome, holds)
+            &&& wrote(s, i, abi::decode::decode(s, i), outcome, out_page)
+            &&& encodes(ret, regs.rcx, outcome)
+        }
+}
+
 /// The root's VMCALL from CPU `cpu` was handled from `pre`, the state as hv holds it under its
-/// lock, to `post`, the state as hv holds it after: as `handled_in` says, in the state that the
-/// call found, to the state `after` it, which is `post` or `post` with the VPs that other CPUs run
-/// (`hv_spec::env::runs_settle`). The state that the call found is `pre` with the VPs that other
-/// CPUs ran meanwhile as they were then. The calls that read no VP find `pre` itself, and leave
-/// `post`; a VP call that finds its VP running fails in a state where it runs, and leaves `pre`.
-/// It's opaque, as `ran` is.
+/// lock, to `post`, the state as hv holds it after, with its receivers' holds `holds`, which only a
+/// finalized child's AssertVirtualInterrupt (0303h) has, and T7 takes
+/// (`hv_spec::theorems::t7_hypercall_correctness`):
+/// - with no holds, as `handled_in` says, in the state that the call found, to the state `after`
+///   it, which is `post`, or from which other CPUs' runs reach `post`, as T7 has them
+///   (`hv_spec::system::lock::runs_settle`). The calls that read no VP find `pre` itself, and leave
+///   `post`; a VP call that finds its VP running fails in a state where it runs, and leaves `pre`,
+///   which lags behind that state only in the VPs that other CPUs run
+///   (`hv_spec::system::lock::runs_lag`);
+/// - or as `scan_handled_in` says, in the state that the call found, with those holds, possibly
+///   none: hv-spec's execution of the call, from whose end other CPUs' runs reach `post`. That form
+///   says what the call did only if `cpu` runs the root at CPL 0
+///   (`hv_spec::hypercall::root_caller`), as both its users require, `lemma_t7` and
+///   `lock::lemma_alike` (`scan_ran`).
+///
+/// The state that the call found is `pre` with the VPs that other CPUs ran meanwhile as they were
+/// then. It's opaque, as `ran` is.
 #[verifier::opaque]
 pub open spec fn handled(
     pre: State,
@@ -172,12 +255,18 @@ pub open spec fn handled(
     page: Seq<u8>,
     out_page: Seq<u8>,
     ret: Return,
+    holds: Map<VpIndex, Hold>,
 ) -> bool {
-    exists|lin: State, after: State|
+    ||| holds.dom().is_empty() && exists|lin: State, after: State|
         {
             &&& runs_settle(pre, lin, cpu)
             &&& #[trigger] handled_in(lin, after, regs, page, out_page, ret)
-            &&& after == post || runs_settle(post, after, cpu)
+            &&& after == post || runs_settle(after, post, cpu)
+        }
+    ||| exists|lin: State, end: State|
+        {
+            &&& runs_settle(pre, lin, cpu)
+            &&& #[trigger] scan_handled_in(lin, end, post, cpu, regs, page, out_page, ret, holds)
         }
 }
 
@@ -192,11 +281,84 @@ pub open spec fn dispatch(pre: State, rcx: u64, rdx: u64, r8: u64) -> bool {
         ) is None
 }
 
+/// hv's log of copies to the root's pages went from `before` to `after`: by one copy of bytes of
+/// hv's output buffer `out_page`, at the same offset of frame `frame`, if `copies`, and by none
+/// otherwise.
+pub open spec fn copied_out(
+    before: Seq<RootCopy>,
+    after: Seq<RootCopy>,
+    frame: u64,
+    out_page: Seq<u8>,
+    copies: bool,
+) -> bool {
+    if copies {
+        let last = after.last();
+        &&& after == before.push(last)
+        &&& last.frame == frame
+        &&& last.at + last.bytes.len() <= PAGE_SIZE
+        &&& last.bytes == out_page.subrange(last.at as int, (last.at + last.bytes.len()) as int)
+    } else {
+        after == before
+    }
+}
+
+/// The root's VMCALL with registers `regs` from CPL 0 isn't DispatchVp, passes the generic checks
+/// in state `pre`, and passes its inputs in pages, so that hv copies its input page in.
+pub open spec fn paged(pre: State, regs: VmcallRegs, page: Seq<u8>) -> bool {
+    &&& (regs.ss_attributes >> 5u16) & 3 == 0
+    &&& abi::code(regs.rcx as nat) != hv_abi_verus::vp::call_code::DISPATCH_VP.0
+    &&& !abi::fast(regs.rcx as nat)
+    &&& abi::decode::generic_failure(pre, inputs(regs, page)) is None
+}
+
+/// The root's VMCALL with registers `regs`, which passes its inputs in pages (`paged`) from `pre`
+/// and leaves `post`, writes the output page that R8 names: it's a simple call that has an output
+/// page, or a rep call that has one and whose header hv-spec takes, and the frame is still root
+/// RAM in `post`.
+pub open spec fn writes_out(pre: State, post: State, regs: VmcallRegs, page: Seq<u8>) -> bool {
+    &&& paged(pre, regs, page)
+    &&& match abi::decode::form(abi::code(regs.rcx as nat)) {
+        Some(abi::decode::Form::Simple { output }) => output,
+        Some(abi::decode::Form::Rep { output, .. }) => output && abi::decode::decode(
+            pre,
+            inputs(regs, page),
+        ) is Rep,
+        _ => false,
+    }
+    &&& abi::decode::root_ram(post, regs.r8 as nat / 4096)
+}
+
+/// The dispatcher's copies for the root's VMCALL with registers `regs`, which found the
+/// components in `start`, refining `pre`, and left them in `end`, refining `post`, with `page` as
+/// hv's copy of the input page and `out_page` as its output buffer: if the call passes its inputs
+/// in pages (`paged`), `page` is what hv read of the frame that RDX names, in `start`
+/// (`RootPages::read`); and hv's log of copies to the root's pages (`Model::copies`) grew by one
+/// copy of `out_page`, to the frame that R8 names, if the call writes an output page there
+/// (`writes_out`), and by none otherwise.
+pub open spec fn copied<H: RootPages>(
+    pre: State,
+    post: State,
+    regs: VmcallRegs,
+    start: H,
+    end: H,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+) -> bool {
+    &&& paged(pre, regs, page) ==> start.read(regs.rdx / PAGE_SIZE as u64, page)
+    &&& copied_out(
+        start.copies(),
+        end.copies(),
+        regs.r8 / PAGE_SIZE as u64,
+        out_page,
+        writes_out(pre, post, regs, page),
+    )
+}
+
 /// The root exit loop's registers once it applies `ret` to the VMCALL of `len` bytes: RAX and RIP
 /// past the VMCALL for a completed call, RCX alone for a continued one.
 pub open spec fn applied(regs: Regs, ret: Return, len: nat) -> Regs {
     match ret {
-        Return::Complete { rax, .. } => abi::past_vmcall(regs, len).insert(
+        Return::Complete { rax } => abi::past_vmcall(regs, len).insert(
             abi::reg(register_name::RAX),
             rax as int,
         ),
@@ -269,6 +431,7 @@ pub open spec fn inputs(regs: VmcallRegs, page: Seq<u8>) -> abi::decode::Inputs 
         control: Seq::empty(),
         registers: Seq::empty(),
         guest: Map::empty(),
+        tsc: 0,
     }
 }
 

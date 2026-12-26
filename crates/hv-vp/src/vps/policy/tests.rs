@@ -17,12 +17,14 @@ const WIDE: Limits = Limits {
     tsc_aux: true,
 };
 
+/// Whether a new VP's register `n` may hold `value`, on Intel's CPUs, which reserve STAR's bits
+/// 31:0.
 fn new_vp(n: u32, value: u128) -> bool {
-    check(&RESET_LIMITS, n, value, Ghost::assume_new())
+    check(&RESET_LIMITS, n, value, true, Ghost::assume_new())
 }
 
 fn wide(n: u32, value: u128) -> bool {
-    check(&WIDE, n, value, Ghost::assume_new())
+    check(&WIDE, n, value, true, Ghost::assume_new())
 }
 
 #[test]
@@ -76,6 +78,25 @@ fn segments_and_pending_events_are_checked() {
 }
 
 #[test]
+fn star_holds_bits_31_0_only_where_the_cpus_take_them() {
+    let star = |value, reserved| {
+        check(
+            &RESET_LIMITS,
+            name::STAR.0,
+            value,
+            reserved,
+            Ghost::assume_new(),
+        )
+    };
+    assert!(
+        !star(0x0023_0010_0003_0004, true),
+        "Intel's CPUs reserve them"
+    );
+    assert!(star(0x0023_0010_0003_0004, false), "AMD's CPUs take them");
+    assert!(!star(1 << 64, false), "STAR holds 64 bits");
+}
+
+#[test]
 fn msrs_follow_the_tables_features() {
     assert!(new_vp(name::LSTAR.0, 0xffff_8000_0000_0000));
     assert!(!new_vp(name::LSTAR.0, 0x8000_0000_0000) && wide(name::LSTAR.0, 0x8000_0000_0000));
@@ -110,13 +131,31 @@ fn bits_are_the_handleable_msrs_of_the_ranges() {
     assert_eq!(bits(&[(0x174, 0x176), (0xc000_0100, 0xc000_0103)]), 0xf007);
     assert_eq!(bits(&[(0xda0, 0xda0), (0x10, 0x20)]), 0x40);
     assert_eq!(bits(&[(0x49, 0x49)]), 1 << 16);
-    assert_eq!(bits(&[(0x4000_0000, 0x4fff_ffff)]), 0b11 << 17);
+    // The hypervisor range holds six of the list's MSRs: the hypercall page's, the VP index's, and
+    // reference time's.
+    let hypervisor = HANDLEABLE_MSRS
+        .iter()
+        .enumerate()
+        .filter(|&(_, &msr)| (0x4000_0000..=0x4fff_ffff).contains(&msr))
+        .fold(0u64, |b, (i, _)| b | 1 << i);
+    assert_eq!(hypervisor.count_ones(), 6);
+    assert_eq!(bits(&[(0x4000_0000, 0x4fff_ffff)]), hypervisor);
     assert_eq!(bits(&[(0, u32::MAX)]), (1 << HANDLEABLE_MSRS.len()) - 1);
 }
 
 #[test]
-fn a_new_childs_policy_holds_the_handleable_msrs_outside_the_hypervisor_range() {
-    let outside = [(0, 0x3fff_ffff), (0x5000_0000, u32::MAX)];
-    assert_eq!(default(), bits(&outside));
+fn a_new_childs_policy_holds_v0s_handleable_msrs_and_no_fast_paths() {
+    // v0's 17, before the synthetic MSRs of fast paths 0, 3, and 4, and fast path 5's MTRRs.
     assert_eq!(default(), (1 << 17) - 1);
+    let mtrrs = [
+        (0xfe, 0xfe),
+        (0x200, 0x20f),
+        (0x250, 0x250),
+        (0x258, 0x259),
+        (0x268, 0x26f),
+        (0x2ff, 0x2ff),
+        (0xc001_0010, 0xc001_0010),
+    ];
+    assert_eq!(bits(&mtrrs), ((1 << 30) - 1) << 23);
+    assert_eq!(default() & bits(&[(0x4000_0000, 0x4fff_ffff)]), 0);
 }

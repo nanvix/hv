@@ -133,7 +133,12 @@ fn prepare(
     let rsdp = boot.firmware.acpi_rsdp;
     let found = lookup::tables(&memory, rsdp).map_err(Error::Acpi)?;
     let (dmar, ivrs) = (found.dmar, found.ivrs);
-    let view_len = root_view::max_len(&memory, rsdp).map_err(Error::Acpi)?;
+    // The device that the view describes, if hv presents it: its ECAM range lies below 4 GiB.
+    let device = hvctl.filter(|_| hvctl::PRESENTED).and_then(|frames| {
+        let (ecam, window) = (u32::try_from(frames.ecam).ok()?, frames.window);
+        Some(root_view::Device { ecam, window })
+    });
+    let view_len = root_view::max_len(&memory, rsdp, device.is_some()).map_err(Error::Acpi)?;
     if view_len > u64::from(u32::MAX) {
         return Err(Error::Acpi(hv_acpi::Error::Space));
     }
@@ -191,8 +196,30 @@ fn prepare(
         .filter(|cpu| cpu.role == Role::Root)
         .map(|cpu| cpu.apic_id)
         .collect();
-    let view = root_view::build(&memory, rsdp, &ids, view_block, layout.firmware.start)
-        .map_err(Error::Acpi)?;
+    let view = root_view::build(
+        &memory,
+        rsdp,
+        &ids,
+        device,
+        view_block,
+        layout.firmware.start,
+    )
+    .map_err(Error::Acpi)?;
+    // hv emulates the device that the view presents, with an MSI-X entry for each processor that
+    // its MADT lists (`hvctl::install`).
+    match (view.hvctl, hvctl) {
+        (Some(presented), Some(frames)) => {
+            info!(
+                "the root's ACPI view presents hv-ctl in segment {:#x}",
+                presented.segment
+            );
+            hvctl::install(frames, ids.len());
+        }
+        (None, _) if device.is_some() => {
+            info!("the root's ACPI view has no free segment for hv-ctl")
+        }
+        _ => {}
+    }
     let empty = Reserved {
         start: 0,
         end: 0,

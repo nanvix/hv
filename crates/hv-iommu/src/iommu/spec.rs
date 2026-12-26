@@ -7,7 +7,7 @@
 
 use super::port::VtdModel;
 use super::*;
-use crate::cache::cache_ok;
+use crate::cache::{cache_ok, tables_ok};
 use hv_hwspec::addr::PhysAddr;
 use hv_hwspec::iommu::IommuModel;
 use hv_hwspec::iotlb::VtdCache;
@@ -46,6 +46,20 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             cache,
             self.mapped() + self.stale(),
         )
+    }
+
+    /// Unit `i`'s caches `cache`, through which it reads physical memory `pm`, hold only what hv
+    /// allows for the frames in `allowed`, and `pm` holds tables like hv's, through which DMA
+    /// reaches only those frames: what DMA may reach partway through a hide or a reveal.
+    pub open spec fn dma_within(
+        &self,
+        pm: PhysMem,
+        i: int,
+        cache: VtdCache,
+        allowed: Set<nat>,
+    ) -> bool {
+        let (caps, rta) = self.unit_caps(i);
+        cache_ok(pm, caps, rta, cache, allowed) && tables_ok(pm, caps, rta, allowed)
     }
 
     /// What the memory of the domain's tables held after each change so far, in order.

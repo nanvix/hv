@@ -68,6 +68,10 @@ qemu-system-x86_64.exe -accel tcg -machine q35 -cpu max,+svm,+npt -smp 1 -m 256M
   checks remap.
 - L2 runs short snippets that end in HLT. The probe's VMRUN wrapper keeps only RAX and RSP of L2's registers, which the
   VMCB holds, so a snippet sets the registers that it needs after an exit that L1 resumes.
+- For VMRUN outside long mode, L2 runs in 32-bit protected mode instead, from a CPUID that exits: with paging off and
+  EFER.LME set, and with 32-bit paging on a page directory that maps the first GiB in 4 MiB pages. Each of these runs
+  flushes every translation at VMRUN (TLB_CONTROL 1), so that none reaches the CPUID through an earlier run's
+  translation ([below](#cr3-outside-long-mode)).
 - L1 masks the 8259 PICs and LINT0, so that only its self-IPIs, on vector 40h, interrupt it.
 
 ## Results
@@ -93,3 +97,47 @@ The results are the same on all three QEMU builds.
 | 15 | TSC offset | PASS | With TSC_OFFSET = 2^40, L2's RDTSC lies between L1's before and after VMRUN, plus the offset |
 | 16 | TSC scaling | not offered | TscRateMsr is clear |
 | 17 | Exit cost | info | 40,000 to 104,000 TSC ticks for a CPUID exit's round trip, over 100,000 of them |
+
+## CR3 outside long mode
+
+hv-hwspec's model of VMRUN's checks reads the APM's "Any MBZ bit of CR3 is set" (Vol. 2 §15.5.1) conservatively
+outside long mode, where CR3 holds 32 bits (§5.2.1): there, it refuses a CR3 that sets any of bits 63:32. So hv's
+entry checks refuse the root's step out of long mode that clears CR0.PG while CR3 still holds page tables at or above
+4 GiB, and the APM doesn't say whether VMRUN refuses that state (#2563). The probe runs L2 in 32-bit protected mode,
+from a CPUID that exits, with paging off and EFER.LME set, as right after that step, and then with 32-bit paging. Each
+runs first with a CR3 below 4 GiB, which every environment below ran to its CPUID (a check), and then with bit 32,
+the first bit at or above the physical-address width that CPUID reports, and bit 63 set in turn. An INFO line reports
+each of those with its exit: refused (VMEXIT_INVALID), ran L2 to its CPUID (the CPUID exit at the CPUID's address),
+or exited before the CPUID. An environment's answer is its own emulation of VMRUN's checks, not the processor's:
+
+| Environment | Kind | Bit 32 | The width's bit | Bit 63 | Evidence |
+|---|---|---|---|---|---|
+| QEMU's TCG: 11.1.90, the pin, and CI's, Ubuntu 26.04's 10.2.1 | Emulated | Runs L2 to its CPUID | Refused (bit 40) | Refused | A local run; CI's `svm-probe` step prints the lines |
+| KVM's nested SVM, on the KVM lane's AMD runners | Nested | Runs L2 to its CPUID | Refused (bit 48) | Refused | KVM lane run [50413317689](https://github.com/nanvix/hv/actions/runs/50413317689), its five AMD jobs |
+| Hyper-V's nested SVM, under WHPX on an AMD host | Nested | Refused | Refused (bit 40) | Refused | A local run |
+| AMD's processors | Hardware | Unverified until v2's physical runs | | | |
+
+Each environment answered the same in both modes, and no run exited before its CPUID. Where VMRUN ran L2 with 32-bit
+paging and bit 32 set, what the run to the CPUID shows differs by environment:
+- under TCG, that its walk used CR3's bits 31:12, as QEMU's 32-bit walk does
+  ([`excp_helper.c`](https://github.com/qemu/qemu/blob/v11.2.0/target/i386/tcg/system/excp_helper.c#L313));
+- on the lane, only that KVM accepted the state: KVM's own VMRUN runs under Azure's hypervisor, for which Ubuntu's
+  Azure kernels first clear a guest's CR3 bits from 32 up to below the width (below), so the run doesn't show how KVM
+  or a processor would walk such a CR3.
+
+The emulations' sources say as much:
+- QEMU's `helper_vmrun` refuses a CR3 that sets a bit at or above the width if `env->efer & MSR_EFER_LMA`, a test that
+  comes before it loads the guest's EFER, and so reads L1's, which a 64-bit hypervisor has set: TCG makes that check
+  in every guest mode, and none below the width
+  ([v11.2.0](https://github.com/qemu/qemu/blob/v11.2.0/target/i386/tcg/system/svm_helper.c#L317-L320); 10.2.1's is
+  the same).
+- KVM's checks of the guest's state test CR3 only with EFER.LME and CR0.PG set
+  ([v7.3](https://github.com/torvalds/linux/blob/v7.3/arch/x86/kvm/svm/nested.c#L457-L460)), but loading it refuses
+  a bit at or above the guest's width in every mode
+  ([`nested_svm_load_cr3`](https://github.com/torvalds/linux/blob/v7.3/arch/x86/kvm/svm/nested.c#L714-L718)), which
+  KVM's VMRUN reports as VMEXIT_INVALID.
+- Hyper-V's refusal is known upstream as "an overly strict CR3 VMCB check done by Hyper-V"
+  ([KVM RFC](https://lore.kernel.org/kvm/20240319163456.133942-1-vkuznets@redhat.com/)), though the RFC's example CR3
+  also sets PCID bits; the WHPX run above isolates bit 32. Ubuntu's Azure kernels work around it: before KVM's own
+  VMRUN, they clear the bits of a guest's CR3 from 32 to below the width outside long mode
+  ([LP #2106673](https://bugs.launchpad.net/bugs/2106673)).

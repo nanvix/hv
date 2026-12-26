@@ -17,7 +17,7 @@ use crate::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid, need
 use crate::hypercall::interrupt::input_valid;
 use crate::hypercall::memory::{in_large, in_page, max_gfn, withdraw_valid};
 use crate::hypercall::partition::{handleable_msrs, has_room};
-use crate::hypercall::vp::{cpuid_allowed, max_vps, pkru_saved, state_valid, values_valid};
+use crate::hypercall::vp::{cpuid_allowed_in, max_vps, pkru_saved, state_valid, values_valid};
 use crate::hypercall::{Call, Rep, StatsScope};
 use crate::prim::*;
 use crate::state::*;
@@ -80,8 +80,9 @@ pub open spec fn event_valid(event: Option<nat>) -> bool {
     }
 }
 
-/// The status of a CPUID entry for `key` that sets a feature that hv can't virtualize: XSAVE
-/// features are in leaf 0Dh.
+/// The status of a CPUID entry for `key` that sets a feature that hv can't virtualize, or that the
+/// child's stage doesn't have (`hypercall::vp::cpuid_allowed_in`): XSAVE features are in leaf
+/// 0Dh.
 pub open spec fn cpuid_status(key: CpuidKey) -> AbiStatus {
     if key.leaf == 0xd {
         status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR
@@ -111,10 +112,19 @@ pub open spec fn partition_explains(s: State, call: Call, code: nat) -> bool {
                 && !s.partitions[partition].props.contains_key(prop)
         },
         Call::SetProperty { partition, prop, value } => {
+            let part = s.partitions[partition];
+            let frequency = prop == property::APIC_FREQUENCY.0 as nat;
             ||| not_in_setup(s, partition, code)
             ||| is(code, status::UNKNOWN_PROPERTY) && prop != property::TSC_OFFSET.0 as nat
+                && !frequency
             ||| is(code, status::PROPERTY_VALUE_OUT_OF_RANGE) && prop
                 == property::TSC_OFFSET.0 as nat && !(0 <= value < U64_RANGE)
+            ||| is(code, status::PROPERTY_VALUE_OUT_OF_RANGE) && frequency && !(0 <= value
+                < s.platform.tsc_frequency)
+            ||| is(code, status::FEATURE_UNAVAILABLE) && frequency && s.is_child(partition)
+                && !part.apic
+            ||| is(code, status::OBJECT_IN_USE) && frequency && s.is_child(partition)
+                && !part.vps.is_empty()
         },
         Call::SetMsrPolicy { partition, msrs } => {
             ||| not_in_setup(s, partition, code)
@@ -176,10 +186,11 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
             ) && crate::hypercall::vp::page_regs_valid(s.partitions[v.partition], regs))
         },
         Call::SetVpCpuid { vp: v, entries } => {
+            let apic = s.partitions[v.partition].apic;
             ||| not_in_setup(s, v.partition, code)
             ||| no_vp(s, v, code)
-            ||| exists|k: CpuidKey| #[trigger]
-                entries.contains_key(k) && !cpuid_allowed(k, entries[k]) && is(
+            ||| s.is_child(v.partition) && exists|k: CpuidKey| #[trigger]
+                entries.contains_key(k) && !cpuid_allowed_in(apic, k, entries[k]) && is(
                     code,
                     cpuid_status(k),
                 )

@@ -29,7 +29,6 @@ pub const NPT: Raw = Raw {
     cpuid_8000000a_eax: 1,
     cpuid_8000000a_ebx: 16,
     cpuid_8000000a_edx: 0x1001_0001,
-    cpuid_8000001f_ebx: 0,
     cpuid_80000021_eax: 0,
     syscfg: 0,
     vm_cr: 0,

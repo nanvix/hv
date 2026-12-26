@@ -11,7 +11,6 @@
 //! - the SVM instructions VMRUN, which VMRUN's checks require, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI,
 //!   SKINIT, and INVLPGA: every guest runs with EFER.SVME set, so an SVM instruction that a guest
 //!   ran would act on the host's state;
-//! - SMIs, so that SMM runs in hv's context once hv sets GIF again, rather than in the guest's;
 //! - ICEBP (INT1), whose #DB doesn't check the #DB intercept (§15.12.2), so that a vector-1
 //!   exception whose delivery an exit interrupts, and which isn't hv's own injection, is a hardware
 //!   #DB, as VMX's vectoring types tell them apart: where the block doesn't intercept #DB, the exit
@@ -24,14 +23,14 @@
 //!   instruction raises #UD anyway. TLBSYNC needs no intercept: it raises #UD where TlbiCtl
 //!   exists, and elsewhere it has no guest INVLPGB to wait for.
 //!
-//! The control block adds the CR0 and CR4 intercepts that hv's ownership of their bits needs, and
-//! the events layer the IRET and VINTR intercepts of its windows.
+//! The control block adds the CR0 and CR4 intercepts that hv's ownership of their bits needs, the
+//! events layer the IRET and VINTR intercepts of its windows, and a child's block SMIs (`SMI`).
 
 use hv_virt::caps::Intercepts;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -48,14 +47,20 @@ pub const CR8_WRITE: u32 = 1 << 24;
 /// Vector 2 (008h), bit 1: #DB.
 pub const DB: u32 = 1 << 1;
 
-/// Vector 2, bit 2: the NMI's vector, which isn't an exception's.
-pub const NMI_VECTOR: u32 = 1 << 2;
+/// Vector 2, bits 2 and 9: the NMI's vector, which isn't an exception's, and that of an exception
+/// that processors no longer raise. Neither intercept is implemented, and setting its bit has an
+/// undefined effect (APM Vol. 2 §15.12.3, §15.12.10), so hv keeps both clear.
+pub const RESERVED_VECTORS: u32 = (1 << 2) | (1 << 9);
 
 /// Vector 3 (00Ch), bit 0: physical interrupts (INTR).
 pub const INTR: u32 = 1 << 0;
 
 /// Vector 3, bit 1: physical NMIs.
 pub const NMI: u32 = 1 << 1;
+
+/// Vector 3, bit 2: SMIs, which a child's entries set, and the root's don't
+/// (`block::entry::spec::entry_vectors`).
+pub const SMI: u32 = 1 << 2;
 
 /// Vector 3, bit 4: a virtual interrupt that the guest is about to take (VINTR), which an entry
 /// sets for an interrupt window (`block::events`).
@@ -86,10 +91,10 @@ pub const MONITOR: u32 = 1 << 10;
 /// Vector 4, bit 11: MWAIT and MWAITX, whether or not the monitor is armed.
 pub const MWAIT: u32 = 1 << 11;
 
-/// The intercepts of vector 3 that every VMCB sets: SMI (bit 2), INIT (3), CPUID (18), INVD (22),
-/// INVLPGA (26), port I/O through the IOPM (IOIO_PROT, 27), MSR accesses through the MSRPM
-/// (MSR_PROT, 28), and shutdown events (31).
-pub const ALWAYS3: u32 = 0x9c44_000c;
+/// The intercepts of vector 3 that every VMCB sets: INIT (bit 3), CPUID (18), INVD (22), INVLPGA
+/// (26), port I/O through the IOPM (IOIO_PROT, 27), MSR accesses through the MSRPM (MSR_PROT, 28),
+/// and shutdown events (31).
+pub const ALWAYS3: u32 = 0x9c44_0008;
 
 /// The intercepts of vector 4 that every VMCB sets: VMRUN (bit 0), VMMCALL (1), VMLOAD (2), VMSAVE
 /// (3), STGI (4), CLGI (5), SKINIT (6), ICEBP (8), XSETBV (13), and RDPRU (14).
@@ -113,13 +118,16 @@ pub struct Vectors {
 impl Vectors {
     /// The vectors that intercept what `x` does, and what every VMCB intercepts on a CPU that has
     /// INVLPGB if `invlpgb` (Fn8000_0008_EBX[3]) and on one that doesn't if not (`spec::vectors`):
-    /// - each of hv-virt's intercepts by its own bits (`spec::intercepts`), but exception vector 2,
-    ///   since NMIs exit by `x.nmi` alone;
+    /// - each of hv-virt's intercepts by its own bits (`spec::intercepts`), but exception vectors 2
+    ///   and 9 (`RESERVED_VECTORS`), since NMIs exit by `x.nmi` alone, and nothing raises 9;
     /// - no DR access, and of vector 5 only INVLPGB, where the CPU has it.
     pub fn of(x: Intercepts, invlpgb: bool) -> (v: Vectors)
         ensures
             v == spec::vectors(x, invlpgb),
-            spec::intercepts(v) == (Intercepts { exceptions: x.exceptions & !NMI_VECTOR, ..x }),
+            spec::intercepts(v) == (Intercepts {
+                exceptions: x.exceptions & !RESERVED_VECTORS,
+                ..x
+            }),
             spec::always(v, invlpgb),
     {
         proof {
@@ -131,7 +139,7 @@ impl Vectors {
         Vectors {
             cr: when(x.cr8, CR8_READ | CR8_WRITE),
             dr: 0,
-            exceptions: x.exceptions & !NMI_VECTOR,
+            exceptions: x.exceptions & !RESERVED_VECTORS,
             misc1: ALWAYS3 | interrupts | instructions,
             misc2: ALWAYS4 | when(x.wbinvd, WBINVD) | idle,
             misc3: when(invlpgb, INVLPGB),

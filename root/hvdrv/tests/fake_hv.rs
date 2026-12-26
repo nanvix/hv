@@ -23,7 +23,7 @@ use crate::hv_abi::{
         FastPaths, Features, LEAF_FAST_PATHS, LEAF_FEATURES, LEAF_LIMITS, LEAF_PRIVILEGES,
         LEAF_TSC_FREQUENCY, LEAF_VENDOR, Privileges, SIGNATURE,
     },
-    event::{AssertInterruptInput, InterruptType},
+    event::{AssertInterruptInput, AssertVirtualInterruptInput, InterruptControl, InterruptType},
     hypercall::{CallCode, CallResult, Control, Status},
     memory::{
         Access, DEPOSIT_MAX_REPS, DepositHeader, GpaPagesHeader, LARGE_PAGE_PAGES,
@@ -81,9 +81,37 @@ const WAKE: u64 = 0x454b_4157;
 /// The same wake set, but the sending VP shuts down before the dispatch returns.
 const SHUT: u64 = 0x5455_4853;
 /// The RAX with which a VP of a stage B partition sets a deadline RBX cycles of the root's TSC
-/// ahead, saturating, and halts. Once it passes, the VP's dispatch exits to the VMM with a halt,
-/// and its RAX becomes 0.
+/// ahead, saturating, and halts. The first dispatch once it has passed, which expires the timer,
+/// exits to the VMM with a halt if the run page's `armed` is 0, as hvdrv leaves it for a deadline
+/// that has passed, and with an unrecoverable exception otherwise. The VP's RAX then becomes 0.
 const TIMER: u64 = 0x524d_4954;
+/// The same, with a deadline that passes right after hv's last check, before hvdrv can arm its
+/// timer: hv reports it as it is.
+const PAST: u64 = 0x5453_4150;
+/// The same, with a deadline that has passed at hv's last check, which hv reports as 1.
+const LATE: u64 = 0x4554_414c;
+/// The RAX with which a VP of a stage B partition runs on and ticks: every dispatch is interrupted,
+/// and its deadlines come RBX cycles apart, of which a dispatch that finds one passed sets the next,
+/// as hv's does for a periodic count. Once three in a row have come a period apart, hvdrv knows their
+/// pace. A dispatch for a tick that's less than a quarter of a period late then finds the run page's
+/// `armed` at most [`NEAR`] before the next deadline. If one doesn't, the VP exits to the VMM with an
+/// unrecoverable exception, that `armed` in its RCX, and 0 in its RAX. A tick doesn't count if its
+/// deadline passed before the run page had it, or after hvdrv had armed its timer for it, on the way
+/// here.
+///
+/// After [`TICKS`] that count, the VP sets no other deadline. Half a period later, it halts, with
+/// [`HALT`] in its RAX, and its dispatches until then in its RCX. By then, hvdrv's timer for the next
+/// tick is the only one that can wake its thread: the VP set its last deadline just a fiftieth of a
+/// period ahead, so a timer for that one has fired, though late, since the CPU's TSC is faster than
+/// the fake hv says. If it passes before the run page has it, as where the VP's thread is held up,
+/// hvdrv sees a gap of two periods, and two of those in a row are a slower pace. So the VP then sets
+/// its deadlines at once again, for three more ticks that count.
+const TICK: u64 = 0x4b43_4954;
+const TICKS: u8 = 20;
+/// 10 us, at the fake hv's 1 GHz.
+const NEAR: u64 = 10_000;
+/// The run page's deadline for one that has passed.
+const PASSED: u64 = 1;
 /// The size of a VP's XSAVE state, which spans two pages.
 const XSAVE_SIZE: usize = 5096;
 const PAGE: usize = 4096;
@@ -94,13 +122,21 @@ const LOG: &[u8] = b"fake hv\n";
 /// them.
 const FAST_PATHS: FastPaths = FastPaths(FastPaths::HYPERCALL_PAGE.0 | FastPaths::IPI.0);
 
+/// The features that the fake hv offers: all of hv-abi's.
+const FEATURES: Features = Features(
+    Features::APIC.0
+        | Features::HELD_EVENTS.0
+        | Features::APIC_FREQUENCY.0
+        | Features::LATCHED_INIT_SIPI.0,
+);
+
 /// The fake hv's answer to CPUID for `leaf`: its discovery leaves, up to the fast paths' leaf, and
 /// zeros elsewhere. It offers stage B.
 pub(crate) fn cpuid(leaf: u32) -> CpuidResult {
     let [ebx, ecx, edx] = SIGNATURE;
     let (eax, ebx, ecx, edx) = match leaf {
         LEAF_VENDOR => (LEAF_FAST_PATHS, ebx, ecx, edx),
-        LEAF_FEATURES => (Features::APIC.0, 0, 0, 0),
+        LEAF_FEATURES => (FEATURES.0, 0, 0, 0),
         LEAF_PRIVILEGES => (Privileges::ROOT.0, 0, 0, 0),
         LEAF_LIMITS => (MAX_VPS, GPA_WIDTH, MAX_PARTITIONS, 0),
         LEAF_TSC_FREQUENCY => (TSC_FREQUENCY, 0, 0, 0),
@@ -190,6 +226,19 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
                 // The fake hv's VPs take no interrupts.
                 Ok(_) => Status::SUCCESS,
             }
+        }
+        CallCode::ASSERT_VIRTUAL_INTERRUPT => {
+            // SAFETY: The caller vouches for the input page.
+            let request: AssertVirtualInterruptInput = unsafe { read(input) };
+            let (status, wake) = match hv.assert_virtual_interrupt(request) {
+                Ok(wake) => (Status::SUCCESS, wake),
+                // hv writes no output for a failed call. The fake writes ones, which name every
+                // VP, so that hvdrv's tests see it wake VPs only after a success.
+                Err(status) => (status, WakeSet([u8::MAX; 32])),
+            };
+            // SAFETY: The caller vouches for the output page.
+            unsafe { write(output, wake) };
+            status
         }
         CallCode::SET_VP_REGISTERS => {
             // SAFETY: The caller vouches for the input page.
@@ -414,8 +463,15 @@ struct Vp {
     stats: VpStats,
     /// The first byte of the VP's XSAVE state, from which the rest follows ([`xsave`]).
     xsave: u8,
-    /// Stage B: the deadline that [`TIMER`] set, in the root's TSC, or 0.
+    /// Stage B: the deadline that [`TIMER`], [`PAST`], [`LATE`], or [`TICK`] set, in the root's TSC,
+    /// or 0.
     deadline: u64,
+    /// [`TICK`]: how many deadlines in a row came a period after the last, up to 2, and for how many
+    /// ticks hvdrv expected the next one.
+    paced: u8,
+    ticks: u8,
+    /// Stage B: its last dispatch returned `HALTED`.
+    halted: bool,
 }
 
 /// Byte `index` of the fake hv's XSAVE state that starts with `first`.
@@ -426,8 +482,8 @@ fn xsave(first: u8, index: usize) -> u8 {
 impl Vp {
     /// `DISPATCH_VP`: the VP exits to the VMM with a halt at every third dispatch, and the
     /// dispatches before it are interrupted. While its RAX is [`SPIN`], every dispatch is. In a
-    /// stage B partition, [`HALT`], [`WAKE`], [`SHUT`], and [`TIMER`] act as described above.
-    /// Every stage B return rewrites the run page's deadline and wake set.
+    /// stage B partition, [`HALT`], [`WAKE`], [`SHUT`], [`TIMER`], [`PAST`], [`LATE`], and [`TICK`]
+    /// act as described above. Every stage B return rewrites the run page's deadline and wake set.
     fn dispatch(&mut self, stage_b: bool) -> DispatchOutcome {
         let [control, registers] = self.run_page.map(|frame| frame << 12);
         let gp = |k: usize| registers + (offset_of!(RegisterPage, gp) + k * 8) as u64;
@@ -437,6 +493,9 @@ impl Vp {
         if stage_b {
             if rax == TIMER {
                 self.deadline = rdtsc().saturating_add(rbx);
+            }
+            if rax == TICK {
+                return self.tick(control, registers, rbx);
             }
             // hv expires the timer before it enters the VP; the fake hv's VP then goes on to exit.
             let expired =
@@ -459,8 +518,25 @@ impl Vp {
                         (0, Some(DispatchOutcome::INTERRUPTED))
                     }
                 }
-                HALT | TIMER if expired => (0, None),
+                HALT | TIMER if expired => {
+                    let message = control + offset_of!(ControlPage, message.header.kind) as u64;
+                    // SAFETY: The control page is root RAM that the VP registered.
+                    unsafe {
+                        let armed: u64 = read(control + offset_of!(ControlPage, armed) as u64);
+                        let kind = match armed {
+                            0 => MessageType::X64_HALT,
+                            _ => MessageType::UNRECOVERABLE_EXCEPTION,
+                        };
+                        write(message, kind);
+                    }
+                    self.stats.vmm_exits += 1;
+                    (0, Some(DispatchOutcome::EXIT))
+                }
                 HALT | TIMER => (HALT, Some(DispatchOutcome::HALTED)),
+                PAST | LATE => {
+                    self.deadline = if rax == LATE { PASSED } else { rdtsc() };
+                    (HALT, Some(DispatchOutcome::HALTED))
+                }
                 other => (other, None),
             };
             // SAFETY: The run page is root RAM that the VP registered.
@@ -487,6 +563,87 @@ impl Vp {
         // SAFETY: The control page is root RAM that the VP registered.
         unsafe { write(kind, MessageType::X64_HALT) };
         DispatchOutcome::EXIT
+    }
+
+    /// `DISPATCH_VP` of a stage B VP that ticks every `period` cycles ([`TICK`]).
+    fn tick(&mut self, control: u64, registers: u64, period: u64) -> DispatchOutcome {
+        let gp = |k: usize| registers + (offset_of!(RegisterPage, gp) + k * 8) as u64;
+        let field = |offset: usize| control + offset as u64;
+        let now = rdtsc();
+        if self.deadline == 0 {
+            (self.deadline, self.paced, self.ticks) = (now + period, 0, 0);
+        }
+        let mut outcome = DispatchOutcome::INTERRUPTED;
+        if self.ticks == TICKS {
+            if now >= self.deadline - period / 2 {
+                self.deadline = 0;
+                outcome = DispatchOutcome::HALTED;
+                // SAFETY: The register page is root RAM that the VP registered.
+                unsafe {
+                    write(gp(1), self.stats.dispatches);
+                    write(gp(0), HALT);
+                }
+            }
+        } else if let Some(late) = now.checked_sub(self.deadline) {
+            // SAFETY: The run page is root RAM that the VP registered.
+            let (armed, told) = unsafe {
+                (
+                    read::<u64>(field(offset_of!(ControlPage, armed))),
+                    read::<u64>(field(offset_of!(ControlPage, deadline))),
+                )
+            };
+            let crossed = self.deadline.wrapping_sub(armed) <= NEAR;
+            let told = told == self.deadline;
+            let known = told && self.paced == 2 && late < period / 4;
+            let periods = late / period + 1;
+            self.deadline += periods * period;
+            self.paced = if told && periods == 1 {
+                2.min(self.paced + 1)
+            } else {
+                0
+            };
+            if !told {
+                self.ticks = self.ticks.min(TICKS - 4);
+            }
+            if known && !crossed {
+                if armed == 0 || self.deadline.wrapping_sub(armed) > NEAR {
+                    // SAFETY: As above.
+                    unsafe { write(gp(1), armed) };
+                    outcome = DispatchOutcome::EXIT;
+                } else {
+                    self.ticks += 1;
+                }
+            }
+        }
+        let near = self.deadline.saturating_sub(now) <= period / 50;
+        let set = match TICKS - self.ticks {
+            0 => false,
+            1 => near || outcome == DispatchOutcome::EXIT,
+            _ => true,
+        };
+        // SAFETY: As above.
+        unsafe {
+            write(
+                field(offset_of!(ControlPage, deadline)),
+                if set { self.deadline } else { 0 },
+            );
+            write(field(offset_of!(ControlPage, wake)), WakeSet::default());
+        }
+        match outcome {
+            DispatchOutcome::INTERRUPTED => self.stats.interrupted += 1,
+            DispatchOutcome::EXIT => {
+                let kind = field(offset_of!(ControlPage, message.header.kind));
+                // SAFETY: As above.
+                unsafe {
+                    write(kind, MessageType::UNRECOVERABLE_EXCEPTION);
+                    write(gp(0), 0u64);
+                }
+                self.deadline = 0;
+                self.stats.vmm_exits += 1;
+            }
+            _ => {}
+        }
+        outcome
     }
 }
 
@@ -636,6 +793,9 @@ impl State {
             stats: VpStats::default(),
             xsave: 0,
             deadline: 0,
+            paced: 0,
+            ticks: 0,
+            halted: false,
         });
         let field = |offset: usize| (registers << 12) + offset as u64;
         // SAFETY: The register page is root RAM that the call registers.
@@ -685,9 +845,59 @@ impl State {
             slot => slot.is_some_and(|slot| slot.stage_b),
         };
         match self.vp(partition, vp) {
-            Ok(vp) => (Status::SUCCESS, vp.dispatch(stage_b)),
+            Ok(vp) => {
+                let outcome = vp.dispatch(stage_b);
+                vp.halted = outcome == DispatchOutcome::HALTED;
+                (Status::SUCCESS, outcome)
+            }
             Err(status) => (status, DispatchOutcome(0)),
         }
+    }
+
+    /// `ASSERT_VIRTUAL_INTERRUPT`: the wake set of the VPs that take the interrupt and whose last
+    /// dispatch halted. The fake's VPs keep x2APIC mode, with their indexes as their APIC IDs, and
+    /// take every interrupt: a physical destination names the VP with that index, FFFF_FFFFh every
+    /// VP but for a pulse, and a logical destination no VP; a lowest-priority interrupt goes to the
+    /// first VP named.
+    fn assert_virtual_interrupt(
+        &mut self,
+        request: AssertVirtualInterruptInput,
+    ) -> Result<WakeSet, Status> {
+        let control = request.control.0;
+        let kind = InterruptType((control & InterruptControl::TYPE) as u32);
+        let logical = control & InterruptControl::LOGICAL_DESTINATION != 0;
+        let pulse = matches!(kind, InterruptType::LOCAL_INT0 | InterruptType::LOCAL_INT1);
+        let valid = match kind {
+            InterruptType::FIXED | InterruptType::LOWEST_PRIORITY => {
+                (16..=255).contains(&request.vector)
+            }
+            InterruptType::NMI => true,
+            _ => pulse && !logical,
+        };
+        let reserved = control & InterruptControl::RESERVED != 0 || request.reserved != [0; 3];
+        if !valid || reserved || request.vtl != 0 {
+            return Err(Status::INVALID_PARAMETER);
+        }
+        let slot = self
+            .partition(request.partition.0)
+            .ok_or(Status::INVALID_PARTITION_ID)?;
+        if !slot.stage_b {
+            return Err(Status::FEATURE_UNAVAILABLE);
+        }
+        let broadcast = !pulse && request.destination == u64::from(u32::MAX);
+        let mut wake = WakeSet::default();
+        for (index, vp) in slot.vps.iter().enumerate() {
+            let named = !logical && (broadcast || request.destination == index as u64);
+            if let (true, Some(vp)) = (named, vp) {
+                if vp.halted {
+                    wake.0[index / 8] |= 1 << (index % 8);
+                }
+                if kind == InterruptType::LOWEST_PRIORITY {
+                    break;
+                }
+            }
+        }
+        Ok(wake)
     }
 
     /// `GET_VP_STATE`, or `SET_VP_STATE` with `set`, of the XSAVE state: [`XSAVE_SIZE`] bytes,

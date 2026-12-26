@@ -1,8 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::svm::caps::SvmCaps;
+use hv_hwspec::svm::regs::{vmload_loads, vmrun_loads};
 use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::{IA32_SPEC_CTRL, backend_switched, backend_untouched, syscall_msr};
 use hv_virt::caps::Caps;
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
@@ -17,6 +20,17 @@ use super::spec::*;
 use super::{Block, Controls, Part};
 
 verus! {
+
+/// A change of what block `a` keeps beside the VMCB for hv-virt's controls and events, which gives
+/// `b`, leaves the view's registers alone.
+pub(super) proof fn lemma_controls_keep_regs(a: Block, b: Block)
+    requires
+        b == (Block { controls: b.controls, ..a }),
+    ensures
+        b.guest().regs == a.guest().regs,
+{
+    assert(b.guest().regs =~= a.guest().regs);
+}
 
 /// Every register of block `b` fits its width (`Reg::fits`).
 pub proof fn lemma_fits(b: Block, r: Reg)
@@ -57,8 +71,8 @@ pub proof fn lemma_fits(b: Block, r: Reg)
 }
 
 /// Writing register `r` (`Block::write`) changes hv-virt's view as `ControlBlock::set_reg` says,
-/// and keeps what lies beyond the view: the IRET step, the request for a fresh ASID, and the VP's
-/// IA32_SPEC_CTRL, its bits, and where it lives.
+/// and keeps what lies beyond the view: the IRET step, the bits that the VP's IA32_SPEC_CTRL may
+/// set, and where that lives.
 pub proof fn lemma_written(old: Block, new: Block, r: Reg, v: u64)
     requires
         r.wf(),
@@ -69,10 +83,11 @@ pub proof fn lemma_written(old: Block, new: Block, r: Reg, v: u64)
         old.canonical() ==> new.canonical(),
         forall|c: Caps| #[trigger] new.filter_ok(c) == old.filter_ok(c),
         new.spec_iret_step() == old.spec_iret_step(),
-        new.asid_flush_requested() == old.asid_flush_requested(),
+        new.spec_routed() == old.spec_routed(),
         new.spec_ctrl_view() == old.spec_ctrl_view(),
         new.spec_ctrl_bits() == old.spec_ctrl_bits(),
         new.virtualizes_spec_ctrl() == old.virtualizes_spec_ctrl(),
+        new.efer_bits() == old.efer_bits(),
 {
     reveal(assigned);
     lemma_regs(r);
@@ -138,6 +153,7 @@ pub(super) proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p
         new.sysenter_esp_high == old.sysenter_esp_high,
         new.sysenter_eip_high == old.sysenter_eip_high,
         new.svme == old.svme,
+        new.asid == old.asid,
         new.reserved@ == if p == Part::Attributes {
             old.reserved@.update(number(n), reserved(v) as u8)
         } else {
@@ -146,6 +162,7 @@ pub(super) proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p
         new.page().control == old.page().control,
         new.page().reserved_6e8 == old.page().reserved_6e8,
         new.controls == old.controls,
+        new.routed == old.routed,
         without_segments(new.page().save) == without_segments(with_cpl(old.page().save, n, p, v)),
         forall|t: Name|
             t != n ==> #[trigger] segment(new.page().save, t) == segment(old.page().save, t),
@@ -205,6 +222,22 @@ pub(super) proof fn lemma_placed(a: Block, b: Block)
 {
     assert(forall|r: Reg| #[trigger] a.reg_view(r) == b.reg_view(r));
     assert(a.guest().regs =~= b.guest().regs);
+}
+
+/// hv-svm switches every register that hv leaves to a backend, and the SYSCALL MSRs and
+/// IA32_KERNEL_GS_BASE too, and leaves alone the ones that hv switches around a child's runs
+/// (`ControlBlock::lemma_switches`). Its own code switches only registers that SVM's transitions
+/// leave alone, so neither undoes what the other does, but for IA32_SPEC_CTRL: where VMRUN loads the
+/// guest's, the trampoline loads hv's own (`Block::prepare_switch`).
+pub proof fn lemma_switches(r: HwReg, spec_ctrl: bool)
+    ensures
+        backend_switched(r, spec_ctrl) || syscall_msr(r) ==> vmrun_switches(r) || vmload_loads(r)
+            || code_switches(r, spec_ctrl),
+        backend_untouched(r) ==> transitions_spare(r) && !code_switches(r, true),
+        code_switches(r, spec_ctrl) && r != HwReg::Msr(IA32_SPEC_CTRL) ==> transitions_spare(r),
+        transitions_spare(r) ==> !vmrun_switches(r) && !vmload_loads(r),
+{
+    assert(transitions_spare(r) ==> !vmrun_loads(false, false, r));
 }
 
 } // verus!

@@ -6,10 +6,10 @@
 //! the processor as hv's AMD mitigations leave it (`runs`), and a guest's run with hv's steps
 //! after it, from VMRUN through the trampoline's mitigations into hv's code (`round`). The gate's
 //! lemmas (`proofs`) show what the model then lets the guest's branch training reach in hv, and
-//! that whatever else it may reach is a gap that hv warns of (`Enumerated::gaps`). A child's run
-//! and the root's differ: the parts that run at each exit protect hv from children, so the
-//! trampoline runs them only for a child's (hv-svm's `Cpu::switch`), while IBRS and the
-//! IA32_SPEC_CTRL switch cover every guest (svm-backend.md).
+//! that whatever else it may reach is a gap that hv names (`Enumerated::gaps`), where it refuses to
+//! start or warns (`refusal`). A child's run and the root's differ: the parts that run at each exit
+//! protect hv from children, so the trampoline runs them only for a child's (hv-svm's
+//! `Cpu::switch`), while IBRS and the IA32_SPEC_CTRL switch cover every guest (svm-backend.md).
 
 use vstd::prelude::*;
 

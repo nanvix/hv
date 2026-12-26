@@ -8,11 +8,15 @@
 # NAT. Windows' Emergency Management Services run on COM1, its console. Windows reboots by
 # resetting, after updates and some configuration changes, so the partition restarts on a reset
 # (docs/hvctl.md, "Restarts"). The child runs until `hvctl stop`.
+#
+# It asks for stage A, OpenVMM's local APICs, even where hv offers stage B (`hv:stage=a`): nobody
+# has run Windows in stage B (docs/architecture/windows-child.md, "The APIC and timers").
 name = "windows"
 vmm = "openvmm"
 vcpus = 2
 memory_mib = 4096
 on_reset = "restart"
+args = ["--hypervisor", "hv:stage=a"]
 
 [boot]
 mode = "uefi"

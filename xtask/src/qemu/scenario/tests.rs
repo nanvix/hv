@@ -4,6 +4,26 @@ use hv_bm::state::{End, Outcome};
 
 use super::{Bus, DiskFormat, Exit, Scenario};
 
+/// A manifest that `cargo xtask qemu` refuses fails here, and not only on the KVM lane.
+#[test]
+fn the_repositorys_scenarios_load() {
+    let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/scenarios");
+    let mut loaded = 0;
+    for entry in std::fs::read_dir(scenarios).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+        {
+            if let Err(error) = Scenario::load(&path) {
+                panic!("{error:#}");
+            }
+            loaded += 1;
+        }
+    }
+    assert_ne!(loaded, 0);
+}
+
 #[test]
 fn a_scenario_passes_through_debug_exit_or_shutdown() {
     let parse = |exit: &str, serial: &str| {
@@ -84,6 +104,16 @@ fn root_scenarios_boot_a_disk_through_the_esp() {
     let root_disk = scenario.root.unwrap();
     assert_eq!(root_disk.disk, "target/images/root.raw");
     assert_eq!(root_disk.cmdline.as_deref(), Some("hv.test=child-payload"));
+    assert_eq!(root_disk.partitions, None);
+    assert!(!root_disk.smt);
+    let smt = Scenario::parse(&format!("{root}smt = true\n")).unwrap();
+    assert!(smt.root.unwrap().smt);
+    let cap = |count: u32| Scenario::parse(&format!("{root}partitions = {count}\n"));
+    assert_eq!(cap(5).unwrap().root.unwrap().partitions, Some(5));
+    for count in [0, 16385] {
+        let error = cap(count).err().map(|error| error.to_string());
+        assert!(error.unwrap_or_default().contains("isn't from 1 to 16384"));
+    }
     let kernel = "[kernel]\npackage = \"payloads\"\n";
     let error = Scenario::parse(&format!("{root}{kernel}")).err();
     let error = error.map(|error| error.to_string()).unwrap_or_default();
@@ -172,6 +202,34 @@ fn kvm_runs_take_their_own_esp_files() {
     .map(|error| error.to_string())
     .unwrap_or_default();
     assert!(error.contains("replaces [esp.files]' files"), "{error:?}");
+}
+
+#[test]
+fn kvm_runs_skip_their_own_markers() {
+    let scenario = Scenario::parse(
+        "timeout-secs = 1\ndebug-exit = 0x20\n[serial]\ncom1 = [\"a\", \"b\", \"c\", \"b\"]\n\
+         com2 = [\"d\"]\nkvm-skip = [\"b\", \"d\"]\n",
+    )
+    .unwrap();
+    let elsewhere = scenario.serial.for_run(false);
+    assert_eq!(elsewhere.com1, ["a", "b", "c", "b"]);
+    assert_eq!(elsewhere.com2, ["d"]);
+    let kvm = scenario.serial.for_run(true);
+    assert_eq!(kvm.com1, ["a", "c"]);
+    assert!(kvm.com2.is_empty());
+    // A skipped marker must be one of the ports': a misspelled one would skip nothing.
+    let error = |text: &str| {
+        let error = Scenario::parse(text).err();
+        error.map(|error| error.to_string()).unwrap_or_default()
+    };
+    let typo =
+        "timeout-secs = 1\ndebug-exit = 0x20\n[serial]\ncom1 = [\"a\"]\nkvm-skip = [\"A\"]\n";
+    assert!(error(typo).contains("isn't a marker"), "{:?}", error(typo));
+    // Under KVM too, a shutdown scenario's markers must tell its power-off from a guest that died.
+    let shutdown = "timeout-secs = 1\nshutdown = true\n[serial]\ncom2 = [\"off\"]\n";
+    assert!(Scenario::parse(&format!("{shutdown}kvm-skip = []\n")).is_ok());
+    let skipped = error(&format!("{shutdown}kvm-skip = [\"off\"]\n"));
+    assert!(skipped.contains("not in kvm-skip"), "{skipped:?}");
 }
 
 #[test]
@@ -347,6 +405,42 @@ fn a_screen_check_has_a_marker_a_color_and_a_share() {
 }
 
 #[test]
+fn a_monitor_command_has_a_marker_and_one_line() {
+    let parse =
+        |tables: &str| Scenario::parse(&format!("timeout-secs = 1\ndebug-exit = 0x10\n{tables}\n"));
+    let monitor = parse("[monitor]\nafter = \"spins\"\ncommand = \"nmi\"")
+        .unwrap()
+        .monitor;
+    let monitor = monitor.map(|monitor| (monitor.after, monitor.command));
+    assert_eq!(monitor, Some(("spins".to_owned(), "nmi".to_owned())));
+    let screen = "[screen]\nafter = \"x\"\ncolor = 0\nat-least = 0.5\n";
+    for (tables, message) in [
+        (
+            "[monitor]\nafter = \"\"\ncommand = \"nmi\"",
+            "can't be empty",
+        ),
+        ("[monitor]\nafter = \"x\"\ncommand = \"\"", "one line"),
+        (
+            "[monitor]\nafter = \"x\"\ncommand = \"nmi\\nquit\"",
+            "one line",
+        ),
+        (
+            "[monitor]\nafter = \"x\"\ncommand = \"nmi\\rquit\"",
+            "one line",
+        ),
+        (
+            &format!("{screen}[monitor]\nafter = \"x\"\ncommand = \"nmi\""),
+            "takes one command",
+        ),
+    ] {
+        let Err(error) = parse(tables) else {
+            panic!("{tables:?} parsed");
+        };
+        assert!(error.to_string().contains(message), "{tables:?}: {error}");
+    }
+}
+
+#[test]
 fn a_ladders_scenario_boots_its_own_stick_until_it_powers_off() {
     let head = "timeout-secs = 1\nshutdown = true\n[serial]\ncom2 = [\"reboot: Power down\"]\n\
         [root]\ndisk = \"target/images/root.raw\"\nboot = \"target/images/root-boot\"\n";
@@ -387,6 +481,11 @@ fn a_ladders_scenario_boots_its_own_stick_until_it_powers_off() {
         .map(|error| error.to_string())
         .unwrap_or_default();
     assert!(cmdline.contains("takes no cmdline"), "{cmdline}");
+    // Nor hv.toml's SMT setting, which the stick's hv.toml leaves off.
+    let smt = head.replace("boot = ", "smt = true\nboot = ");
+    let smt = Scenario::parse(&format!("{smt}{usb}")).err();
+    let smt = smt.map(|error| error.to_string()).unwrap_or_default();
+    assert!(smt.contains("or smt"), "{smt}");
     assert!(error(&format!("{usb}[ladder]\nend = \"done\"\n")).contains("unknown variant"));
     let debug_exit = Scenario::parse(&format!(
         "timeout-secs = 1\ndebug-exit = 0x10\n{}{usb}",

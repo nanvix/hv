@@ -138,6 +138,18 @@ pub open spec fn in_ram(map: Seq<u8>, size: nat, frames: Frames) -> bool {
     exists|i: int| 0 <= i < count(map, size) && #[trigger] holds(descriptor(map, size, i), frames)
 }
 
+/// No two of the 11 `ranges` share a frame, and one RAM descriptor of `map` holds each nonempty
+/// one: the ranges' part of [`valid`]. Opaque, so that only the proofs that need its ranges
+/// instantiate them: in `validate`'s, they and the map's descriptors instantiate each other.
+#[verifier::opaque]
+pub open spec fn apart_in_ram(ranges: Seq<Frames>, map: Seq<u8>, size: nat) -> bool {
+    &&& forall|i: int, j: int|
+        #![trigger ranges[i], ranges[j]]
+        0 <= i < j < 11 ==> ranges[i].disjoint(ranges[j])
+    &&& forall|i: int|
+        0 <= i < 11 && !(#[trigger] ranges[i]).is_empty() ==> in_ram(map, size, ranges[i])
+}
+
 /// No descriptor of `map` whose memory may become the root's RAM holds a frame of `frames`.
 pub open spec fn outside_ram(map: Seq<u8>, size: nat, frames: Frames) -> bool {
     forall|i: int|

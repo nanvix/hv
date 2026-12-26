@@ -15,6 +15,7 @@ use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_vp::root::Platform;
 
 use crate::log::info;
+use crate::smi;
 
 /// The root's CONFIG_ADDRESS (port 0CF8h), which hv holds itself where the port policy hides PCI
 /// functions: one value for every root vCPU. Its lock also orders hv's writes of it to the port and
@@ -54,16 +55,72 @@ impl Native {
                 unsafe { port::write_u32(io::CONFIG_ADDRESS, *address.get()) };
                 match write {
                     Some(value) => {
-                        self.port_out(port, size, value);
+                        self.output(port, size, value);
                         0
                     }
-                    None => self.port_in(port, size),
+                    None => input(port, size),
                 }
             }
         };
         address.unlock();
         value
     }
+
+    /// OUT of `size` bytes (1, 2, or 4) of `value` to `port`, an access that the root's port policy
+    /// or `io::config` forwards.
+    fn output(&self, port: u16, size: u32, value: u32) {
+        // The port policy forwards a write that sets SLP_EN only with S5's sleep type, and the
+        // platform turns off as the write lands, so hv says so first: its console polls, so the
+        // line is out before the write.
+        if [self.io.pm1a, self.io.pm1b]
+            .into_iter()
+            .any(|pm1| sleeps(pm1, port, size, value))
+        {
+            info!("the root powers the platform off (S5)");
+        }
+        // SAFETY: as for `input`.
+        unsafe {
+            match size {
+                1 => port::write_u8(port, value as u8),
+                2 => port::write_u16(port, value as u16),
+                _ => port::write_u32(port, value),
+            }
+        }
+    }
+}
+
+/// IN of `size` bytes (1, 2, or 4) from `port`, an access that the root's port policy or
+/// `io::config` forwards.
+fn input(port: u16, size: u32) -> u32 {
+    // SAFETY: the root's port policy forwards only the ports that hv neither owns nor polices,
+    // and `config_access` only the configuration accesses that `io::config` forwards, which
+    // reach no function that hv hides. A device that a port access starts can't reach hv's
+    // memory by DMA, which the root's DMA domain leaves out.
+    unsafe {
+        match size {
+            1 => u32::from(port::read_u8(port)),
+            2 => u32::from(port::read_u16(port)),
+            _ => port::read_u32(port),
+        }
+    }
+}
+
+/// hv's own read of the doubleword that CONFIG_ADDRESS `address` selects, for root-smoke's check
+/// that hv drops the root's writes to a hidden function. It takes the root's CONFIG_ADDRESS lock,
+/// so that no root access to the configuration ports comes between hv's write of CONFIG_ADDRESS
+/// and its read of CONFIG_DATA, and the root's next forwarded access writes its own value back
+/// first (`Native::config_access`).
+#[cfg(feature = "test-root")]
+pub(super) fn read_config(address: u32) -> u32 {
+    let lock = ROOT_CONFIG_ADDRESS.lock();
+    // SAFETY: hv reads a register of a function that the root's port policy hides, which the read
+    // doesn't change, and the lock orders the access against the root's.
+    let value = unsafe {
+        port::write_u32(io::CONFIG_ADDRESS, address);
+        port::read_u32(io::CONFIG_DATA)
+    };
+    lock.unlock();
+    value
 }
 
 impl Platform for Native {
@@ -105,54 +162,33 @@ impl Platform for Native {
     }
 
     fn port_in(&mut self, port: u16, size: u32) -> u32 {
-        // SAFETY: the root's port policy forwards only the ports that hv neither owns nor polices,
-        // and `config_access` only the configuration accesses that `io::config` forwards, which
-        // reach no function that hv hides. A device that a port access starts can't reach hv's
-        // memory by DMA, which the root's DMA domain leaves out.
-        unsafe {
-            match size {
-                1 => u32::from(port::read_u8(port)),
-                2 => u32::from(port::read_u16(port)),
-                _ => port::read_u32(port),
-            }
-        }
+        input(port, size)
     }
 
     fn port_out(&mut self, port: u16, size: u32, value: u32) {
-        // The port policy forwards a write that sets SLP_EN only with S5's sleep type, and the
-        // platform turns off as the write lands, so hv says so first: its console polls, so the
-        // line is out before the write.
-        if [self.io.pm1a, self.io.pm1b]
-            .into_iter()
-            .any(|pm1| sleeps(pm1, port, size, value))
-        {
-            info!("the root powers the platform off (S5)");
-        }
-        // SAFETY: as for `port_in`.
-        unsafe {
-            match size {
-                1 => port::write_u8(port, value as u8),
-                2 => port::write_u16(port, value as u16),
-                _ => port::write_u32(port, value),
-            }
-        }
+        self.output(port, size, value);
     }
 
     fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
         self.config_access(port, size, write)
     }
+
+    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        smi::access(port, size, write)
+    }
 }
 
 /// Whether the root's write of `value`, `size` bytes at `port`, sets SLP_EN in PM1 control register
-/// `pm1`, in its second byte, as the port policy reads it (`hv_partition::root::io`).
+/// `pm1`, in its first or second byte, as the port policy reads it (`hv_partition::root::io`).
 fn sleeps(pm1: Option<Pm1>, port: u16, size: u32, value: u32) -> bool {
     let Some(pm1) = pm1 else {
         return false;
     };
-    let control = u32::from(pm1.port) + 1;
-    let port = u32::from(port);
-    pm1.len >= 2
-        && port <= control
-        && control - port < size
-        && (value >> ((control - port) * 8)) & io::SLP_EN != 0
+    let (first, port) = (u32::from(pm1.port), u32::from(port));
+    let sets = |control: u32| {
+        port <= control
+            && control - port < size
+            && (value >> ((control - port) * 8)) & io::SLP_EN != 0
+    };
+    pm1.len >= 2 && (sets(first) || sets(first + 1))
 }

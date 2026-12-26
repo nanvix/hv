@@ -56,6 +56,8 @@ The convention is the TLFS's, and the [ABI](../abi.md#calling-convention) gives 
   start index. RDX and R8 hold the GPAs of the input and output pages, which must be page-aligned, or carry a fast
   call's data. Each call has one form, fast or with pages. RAX returns the status, a TLFS status value, and the
   number of reps completed.
+- A call that completes leaves RIP past the VMCALL, as the processor completes an instruction: any interrupt shadow
+  ends, RFLAGS.RF is clear, and under RFLAGS.TF, with IA32_DEBUGCTL.BTF clear, the single-step trap is pending.
 - For the root, a GPA is a host-physical address (identity EPT), so hv can reach input and output pages directly.
 - A **rep call** applies one operation to a list of elements, such as the pages of a GPA range. hv bounds the time
   it spends on each VMCALL: when the bound is reached, hv updates the rep start index in RCX and returns to the root
@@ -83,7 +85,7 @@ sequenceDiagram
 | Memory | Deposit and withdraw; map, unmap, protect, and query GPA ranges (rep calls) |
 | VPs | Create and delete VPs; `DispatchVp`; get and set registers and state (XSAVE; the APIC's in stage B) |
 | Translation and events | `TranslateGva`; `AssertInterrupt`, a fixed interrupt or an NMI for a VP |
-| Policy | Query the CPUID that hv can virtualize for a child; set each VP's CPUID policy, and the partition's MSR policy |
+| Policy | Query the CPUID that hv can virtualize for a child; set each VP's CPUID policy, and the partition's MSR and hypercall policies, which opt it into hv's fast paths: a policy takes a fast path's MSRs or calls whole, and only where hv has the fast path ([enlightenments](enlightenments.md#the-opt-in)) |
 | Diagnostics | `LogRead`, `Stats` |
 
 All of them are root-only. `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag, with which
@@ -96,7 +98,9 @@ each rep covers a 2 MiB page instead of a 4 KiB one ([memory](memory.md#child-ra
   through `hvdrv`.
 - `/dev/hv` is root-only, and each open file manages only the partitions it created. Root frames never come from
   user space: `hvdrv` names them itself ([root-side software](root-software.md#the-devhv-interface)).
-- A child's VMCALL is forwarded to its VMM; OpenVMM's `hv1` emulator handles Hyper-V-style hypercalls.
+- A child's VMCALL is forwarded to its VMM; OpenVMM's `hv1` emulator handles Hyper-V-style hypercalls. Where hv
+  keeps the child's hypercall page, it raises #UD itself for a VMCALL that the TLFS refuses
+  ([enlightenments](enlightenments.md#the-opt-in)).
 
 ## Calls and their guarantees
 

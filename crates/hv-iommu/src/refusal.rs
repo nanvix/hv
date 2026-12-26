@@ -21,7 +21,7 @@ verus! {
 /// CPUID.01H:EDX\[19\]: the processor has CLFLUSH.
 pub const CPUID_CLFLUSH: u32 = 1 << 19;
 
-/// The invalidation wait descriptor's type (VT-d §6.5.2.8).
+/// The invalidation wait descriptor's type (VT-d §6.5.2.9).
 pub const WAIT_DESCRIPTOR: u64 = 0x5;
 
 /// Why hv refuses to start on the VT-d units. Each is one of docs/bare-metal.md's `vtd-*` checks.

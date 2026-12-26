@@ -8,7 +8,9 @@ use hv_abi_verus::diag::{PartitionStats, VpStats};
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_abi_verus::memory::{Access, access};
 #[cfg(verus_only)]
-use hv_hypercall::handler::spec::{perms, simple_failed};
+use hv_hypercall::handler::RootCopy;
+#[cfg(verus_only)]
+use hv_hypercall::handler::spec::{partition_counted, perms, simple_failed};
 use hv_hypercall::handler::{MemoryCalls, Model, PartitionCalls};
 #[cfg(verus_only)]
 use hv_shootdown::protocol::ShootdownProtocol;
@@ -51,6 +53,8 @@ fn status(e: Error) -> (st: Status)
         Error::Invalid(Reason::Partition) => code::INVALID_PARTITION_ID,
         Error::Invalid(Reason::State) => code::INVALID_PARTITION_STATE,
         Error::Invalid(Reason::Property) => code::UNKNOWN_PROPERTY,
+        Error::Invalid(Reason::Value) => code::PROPERTY_VALUE_OUT_OF_RANGE,
+        Error::Invalid(Reason::Feature) => code::FEATURE_UNAVAILABLE,
         Error::Invalid(Reason::Parameter) => code::INVALID_PARAMETER,
         Error::Invalid(Reason::InUse) => code::OBJECT_IN_USE,
         Error::Invalid(Reason::Access) => code::ACCESS_DENIED,
@@ -123,6 +127,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
     I,
     V,
 > {
+    /// The table copies nothing to the root's pages: hv's glue keeps that log.
+    open spec fn copies(&self) -> Seq<RootCopy> {
+        Seq::empty()
+    }
+
     open spec fn refines(&self, s: State) -> bool {
         Partitions::refines(self, s)
     }
@@ -148,11 +157,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
         *self == *old || call::kept(*self, *old)
     }
 
-    proof fn lemma_stage_a(&self, s: State) {
-        // Dormant until S15 (#2050): hv-hypercall refuses CreatePartition's FLAG_APIC with it.
-        Partitions::lemma_stage_a(self, s);
-    }
-
     proof fn lemma_kept_refl(&self) {
     }
 
@@ -170,18 +174,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> PartitionCalls
     I,
     V,
 > {
-    fn create_partition(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Status>, Ghost<State>)) {
-        let (r, post) = Partitions::create_partition(self, pre);
+    fn create_partition(&mut self, pre: Ghost<State>, apic: bool) -> (r: (
+        Result<u64, Status>,
+        Ghost<State>,
+    )) {
+        let (r, post) = Partitions::create_partition(self, apic, pre);
         match r {
             Ok(id) => {
                 proof {
-                    proofs::lemma_pool_moves(create(pre@, id as nat, false), post@);
+                    proofs::lemma_pool_moves(create(pre@, id as nat, apic), post@);
                 }
                 (Ok(id), post)
             },
             Err(e) => {
                 proof {
-                    proofs::lemma_fails(pre@, Call::CreatePartition { apic: false }, e);
+                    proofs::lemma_fails(pre@, Call::CreatePartition { apic }, e);
                 }
                 (Err(status(e)), post)
             },
@@ -443,8 +450,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> MemoryCalls fo
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// The counters of child `partition`, for the Stats call, or the status that says why it has
-    /// none: it isn't a child.
+    /// The counters of child `partition`, for the Stats call, which count it in `pre`
+    /// (`partition_counted`), or the status that says why it has none: it isn't a child.
     pub fn partition_stats(&self, Ghost(pre): Ghost<State>, partition: u64) -> (r: Result<
         PartitionStats,
         Status,
@@ -458,7 +465,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     scope: StatsScope::Partition { partition: partition as nat },
                 };
                 match r {
-                    Ok(_) => valid(pre, call),
+                    Ok(stats) => valid(pre, call) && partition_counted(
+                        pre,
+                        partition as nat,
+                        stats,
+                    ),
                     Err(status) => simple_failed(pre, pre, call, status),
                 }
             }),

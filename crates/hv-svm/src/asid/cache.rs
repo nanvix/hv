@@ -393,6 +393,31 @@ impl CacheModel for NptCache {
         npt_walk_may_write(pm, caps, s.tlb.nested, ctx, a, v)
     }
 
+    /// A write for the guest, through what `svm_may_access` lets it write, or the processor's walks'
+    /// update of the accessed and dirty bits of an entry that they read (`npt_walk_may_write`):
+    /// hv-hwspec's SVM model, word by word.
+    open spec fn writes(
+        pre: PhysMem,
+        post: PhysMem,
+        caps: NptCaps,
+        s: Caches,
+        ctx: SvmTlbContext,
+    ) -> bool {
+        forall|a: u64| #[trigger]
+            post(a) != pre(a) ==> svm_may_access(pre, caps, s.tlb, ctx, a, AccessKind::Write)
+                || npt_walk_may_write(pre, caps, s.tlb.nested, ctx, a, post(a))
+    }
+
+    proof fn lemma_writes(
+        pre: PhysMem,
+        post: PhysMem,
+        caps: NptCaps,
+        s: Caches,
+        ctx: SvmTlbContext,
+        a: u64,
+    ) {
+    }
+
     proof fn lemma_walked(mem: Map<u64, Seq<u64>>, ptr: u64, gpa: u64, tr: NptTranslation) {
         let (max_leaf, max_phys) = choose|max_leaf: nat, max_phys: u64|
             max_leaf <= 3 && max_phys <= MAX_PHYS && #[trigger] walk_wf::<Npt>(
@@ -521,6 +546,54 @@ impl CacheModel for NptCache {
             a,
             v,
         );
+    }
+
+    proof fn lemma_may_write_kept(
+        s: Caches,
+        h: Seq<Map<u64, Seq<u64>>>,
+        n: int,
+        fi: int,
+        dead: Set<u64>,
+        caps: NptCaps,
+        ctx: SvmTlbContext,
+        max_leaf: nat,
+        max_phys: u64,
+        pm: PhysMem,
+        pm2: PhysMem,
+        a: u64,
+    ) {
+        if exists|gpa: u64, t: NptTranslation| #[trigger]
+            npt_may_translate(pm2, caps, s.tlb.nested, ctx, gpa, NptResult::Translated(t)) && gpa
+                >> npt_reach(caps) == 0 && t.perms.allows(AccessKind::Write) && frame_number(
+                npt_phys_addr(t, gpa),
+            ) == frame_number(a) {
+            let (gpa, t) = choose|gpa: u64, t: NptTranslation| #[trigger]
+                npt_may_translate(pm2, caps, s.tlb.nested, ctx, gpa, NptResult::Translated(t))
+                    && gpa >> npt_reach(caps) == 0 && t.perms.allows(AccessKind::Write)
+                    && frame_number(npt_phys_addr(t, gpa)) == frame_number(a);
+            let root = npt::ncr3_root(ctx.ncr3);
+            let (under, r) = (s.under(root).nested, NptResult::Translated(t));
+            lemma_usable(s, ctx);
+            assert(Self::root(Self::ptr(ctx)) == root);
+            assert(walks_ok::<Npt>(h[n], root, max_leaf, max_phys));
+            proofs::lemma_may_translate_within(pm2, caps, ctx, s.tlb.nested, under, gpa, r);
+            npt::lemma_translate_kept(
+                s.under(root),
+                h,
+                n,
+                fi,
+                dead,
+                caps,
+                ctx,
+                max_leaf,
+                max_phys,
+                pm,
+                pm2,
+                gpa,
+                t,
+            );
+            proofs::lemma_may_translate_within(pm, caps, ctx, under, s.tlb.nested, gpa, r);
+        }
     }
 
     proof fn lemma_drops(s: Caches, s2: Caches) {

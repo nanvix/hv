@@ -3,15 +3,16 @@
 
 //! The root's identity NPT (docs/architecture/svm-events-and-paging.md, "The root's memory
 //! types"), the SVM twin of its EPT (`ept`). It maps the same frames, each at its own address,
-//! below the physical-address width that SVM discovery reports (MAXPHYADDR less what memory
-//! encryption takes), and gives each the type that the root's MTRRs, the bootstrap processor's at
-//! first, give it, as the EPT does: a leaf selects the entry of hv's PAT that holds the type
+//! below the physical-address width that SVM discovery reports (MAXPHYADDR, with memory encryption
+//! off), and gives each the type that the root's MTRRs, the bootstrap processor's at first, give
+//! it, as the EPT does: a leaf selects the entry of hv's PAT that holds the type
 //! (`hv_paging::hv::PAT`). Unlike an EPT's types, an NPT's combine with the physical MTRRs, which
 //! hv leaves as firmware set them, so a root MTRR write can't make memory that firmware made
 //! uncacheable cacheable, nor make memory write-back unless firmware's type is. Until the root
-//! writes its MTRRs, its accesses get bare metal's types, with its paging on and CR0.CD clear,
-//! but for a WC mapping of the root's over WP, WT, or WB memory, which gets WC+, write combining
-//! that also probes the caches.
+//! writes its MTRRs, its leaves keep the types that they take at boot, and its accesses get bare
+//! metal's types, with its paging on and CR0.CD clear, but for a WC mapping of the root's over WP,
+//! WT, or WB memory, which gets WC+, write combining that also probes the caches (hv-paging's
+//! `npt::proofs::lemma_mtrr_typed`, hv-hwspec's `svm::memtype::proofs::lemma_bare_metal`).
 //!
 //! AMD's firmware can also make the memory between 4 GiB and TOP_MEM2 write-back by default,
 //! through SYSCFG (APM Vol. 2 §3.2.1, §7.9.4). hv-ept's MTRR map gives those frames that type
@@ -26,7 +27,7 @@
 //! EPT under VMX (`ept::RootSpace`).
 
 use hv_boot::regions::Region as MapRegion;
-use hv_ept::root::Caps;
+use hv_ept::root::{Caps, GPA_END};
 use hv_intrinsics::{cpu, msr};
 use hv_mm::table::FrameTable;
 use hv_paging::npt::Npt;
@@ -48,6 +49,18 @@ const TOP_MEM2: u32 = 0xc001_001d;
 
 /// IA32_MTRR_DEF_TYPE's E (bit 11).
 const DEF_TYPE_E: u64 = 1 << 11;
+
+/// The address width of the root's NPT, which bounds the frames that the root may reach, as the
+/// EPT's does under VMX (`ept::ept_width`): the physical-address width that SVM discovery reports
+/// (MAXPHYADDR), and at most 48 bits, which a 4-level NPT translates (`GPA_END`). `None` where the
+/// processor lacks what hv needs from SVM.
+pub fn npt_width() -> Option<u32> {
+    // SAFETY: the bootstrap processor, which builds the frame table, loaded hv's IDT before anything
+    // else.
+    let raw = unsafe { hv_svm::cpu::read_raw() };
+    let width = hv_svm::caps::discover(&raw).ok()?.svm().phys_width;
+    Some(width.min(u64::from(GPA_END.trailing_zeros())) as u32)
+}
 
 /// Builds the root's identity NPT over the frames below the frame `table`'s limit, with the
 /// memory map's `regions`, on processors with `caps`: 2 MiB pages, 1 GiB pages where CPUID

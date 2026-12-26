@@ -22,6 +22,7 @@ fn boot_info() -> BootInfo {
         entry: Default::default(),
         root: Default::default(),
         unsafe_settings: Default::default(),
+        settings: Default::default(),
     }
 }
 
@@ -73,11 +74,11 @@ fn lays_sections_out_as_documented() {
     let (magic, boot) = record.split_at(8);
     assert_eq!(magic, b"HVBMREC1");
     let (header, boot) = boot.split_at(8);
-    assert_eq!(header, [1, 0, 0, 0, 0x38, 1, 0, 0]);
+    assert_eq!(header, [1, 0, 0, 0, 0x40, 1, 0, 0]);
     let (address, boot) = boot.split_at(8);
     assert_eq!(address, 0x7f10_0000u64.to_le_bytes());
     assert_eq!(boot[..8], *b"hvbootin");
-    let (map, rest) = boot[304..].split_at(8 + 8 + 96);
+    let (map, rest) = boot[312..].split_at(8 + 8 + 96);
     assert_eq!(
         map[..16],
         [2, 0, 0, 0, 0x68, 0, 0, 0, 48, 0, 0, 0, 1, 0, 0, 0]

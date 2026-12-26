@@ -1,0 +1,42 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# vmx-root-payloads on four cores of two threads each with SMT on (docs/PLAN.md section 9.4,
+# `perf-hardening`): hv.toml sets `smt`, so every thread runs a root vCPU, the SMT siblings included,
+# and the root's MADT lists them all: x2APIC IDs 0 to 7. The payloads start the seven APs, and run
+# every CPU's checks on all eight. vmx-root-payloads-smt runs the same with SMT off.
+#
+# This needs VT-x: it runs on the KVM lane's Intel jobs.
+timeout-secs = 300
+debug-exit = 0x20
+vmx = true
+smp = 8
+qemu-args = ["-smp", "cores=4,threads=2"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads-smt-on/hv.toml"
+
+[esp.kvm-files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads-smt-on/hv-kvm.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = [
+    "hv: warning: hv.toml's smt is set: every hardware thread runs a root vCPU",
+    "hv: 8 CPUs, SMT on: each runs a root vCPU",
+    "hv: starting the root",
+]
+com2 = [
+    "payloads: booted through the Linux boot protocol",
+    "env hv",
+    "PASS: smp: cpu 1 runs the cases",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 3 runs the cases",
+    "PASS: smp: cpu 4 runs the cases",
+    "PASS: smp: cpu 5 runs the cases",
+    "PASS: smp: cpu 6 runs the cases",
+    "PASS: smp: cpu 7 runs the cases",
+    "payloads: passed",
+]

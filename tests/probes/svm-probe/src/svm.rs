@@ -92,6 +92,8 @@ static mut IOPM: [Page; 3] = [ZERO, ZERO, ZERO];
 static mut MSRPM: [Page; 2] = [ZERO, ZERO];
 /// The nested tables: a PML4, a PDPT, a PD that maps the first GiB, and a PT for [`SMALL`].
 static mut NPT: [Page; 4] = [ZERO, ZERO, ZERO, ZERO];
+/// A page directory of 32-bit paging for L2 outside long mode.
+static mut PD32: Page = ZERO;
 
 /// A pointer to a static page's first byte.
 pub fn page<T>(page: *mut T) -> *mut u8 {
@@ -220,6 +222,17 @@ pub fn npt() -> u64 {
         pd.add((HOLE >> 21) as usize).write(0);
     }
     base
+}
+
+/// Builds [`PD32`], which maps the first GiB to itself in 4 MiB pages, and returns its address,
+/// which lies below 4 GiB.
+pub fn pd32() -> u64 {
+    let pd = page(&raw mut PD32).cast::<u32>();
+    for i in 0..256u32 {
+        // SAFETY: PD32 holds 1024 entries, which only L2's 32-bit paging uses.
+        unsafe { pd.add(i as usize).write(i << 22 | 0x83) }; // present, writable, 4 MiB
+    }
+    pd as u64
 }
 
 /// Maps guest-physical [`SMALL`] to `host` in the nested tables, without invalidating any TLB.

@@ -68,6 +68,18 @@ impl Features {
     /// `APIC` state of `GET_VP_STATE` and `SET_VP_STATE`, `ASSERT_VIRTUAL_INTERRUPT`, and
     /// `DispatchOutcome::HALTED` (docs/abi.md, "Stage B").
     pub const APIC: Self = Self(1 << 0);
+    /// The registers of the events that hv holds for a stage A VP, `RegisterName::HELD_EVENTS0` and
+    /// `RegisterName::HELD_EVENTS1` (docs/abi.md, "Registers"). An hv without them fails every
+    /// register call that names one with `UNKNOWN_REGISTER_NAME`.
+    pub const HELD_EVENTS: Self = Self(1 << 1);
+    /// The one-shot and periodic modes of the timer of hv's own local APIC, at the partition's
+    /// `Property::APIC_FREQUENCY` (docs/abi.md, "Stage B"). An hv without them fails the property's
+    /// calls with `UNKNOWN_PROPERTY`.
+    pub const APIC_FREQUENCY: Self = Self(1 << 2);
+    /// The register of a stage B VP's latched INIT and SIPI, `RegisterName::LATCHED_INIT_SIPI`
+    /// (docs/abi.md, "Stage B"). An hv without it fails every register call that names it with
+    /// `UNKNOWN_REGISTER_NAME`.
+    pub const LATCHED_INIT_SIPI: Self = Self(1 << 3);
 }
 
 /// The Hyper-V enlightenment fast paths that hv has ([`LEAF_FAST_PATHS`]): bit `n` for fast path
@@ -90,6 +102,9 @@ impl FastPaths {
     /// writes in place. An hv has it only where the TSC runs faster than 10 MHz
     /// ([`LEAF_TSC_FREQUENCY`]), so that the page's scale fits in 64 bits.
     pub const REFERENCE_TIME: Self = Self(1 << 4);
+    /// The MTRRs: hv answers a child's accesses to its MTRRs, which are the VP's registers, to
+    /// IA32_MTRRCAP, and to AMD's SYSCFG.
+    pub const MTRRS: Self = Self(1 << 5);
 }
 
 /// The call classes that a partition may use: bit `n` for class `n` ([`CallCode::class`]).

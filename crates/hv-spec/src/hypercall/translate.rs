@@ -278,6 +278,49 @@ pub open spec fn fault(
     choose|a: u64| #[trigger] reads(m, features, lr, la, a) && !readable(aspace, a as nat)
 }
 
+/// Whether `memory` holds each word that `walk` reads for guest-virtual page `gva` and the
+/// partition can read, as `walk` takes them: below page 2^52, in PAE mode, the PDPTEs; and, once
+/// they pass, each word that translation reads (`reads`). Since `mem` reads a word that `memory`
+/// lacks as 0, `walk` says nothing of a memory that leaves a word out.
+pub open spec fn read_all(
+    features: Features,
+    aspace: Map<Gfn, Mapping>,
+    regs: LinearRegs,
+    gva: nat,
+    memory: Map<nat, nat>,
+) -> bool {
+    let m = mem(aspace, memory);
+    let pae = linear::paging_kind(regs) is Pae;
+    let mode = PaeMode { nxe: bit(regs.efer, 11), maxphyaddr: features.maxphyaddr };
+    let lr = LinearRegs { pdptes: pdptes(m, regs), ..regs };
+    let la = (gva * 4096) as u64;
+    gva < 0x10_0000_0000_0000 ==> {
+        &&& pae ==> forall|k: u64|
+            k < 4 && readable(aspace, pdpte_addr(regs.cr3, k) as nat) ==> memory.contains_key(
+                #[trigger] pdpte_addr(regs.cr3, k) as nat,
+            )
+        &&& (pae ==> readable(aspace, pdpte_addr(regs.cr3, 0) as nat) && !pdptes_refused(
+            mode,
+            pdptes(m, regs),
+        )) ==> forall|a: u64| #[trigger]
+            reads(m, features, lr, la, a) && readable(aspace, a as nat) ==> memory.contains_key(
+                a as nat,
+            )
+    }
+}
+
+/// `read_all` for VP `vp`'s walk of guest-virtual page `gva`, as `vp_gva` takes it.
+pub open spec fn vp_read_all(
+    aspace: Map<Gfn, Mapping>,
+    vp: Vp,
+    gva: nat,
+    dirty: Regs,
+    memory: Map<nat, nat>,
+) -> bool {
+    let r = vp.regs.union_prefer_right(dirty);
+    read_all(features(), aspace, linear_regs(r, pkru(vp)), gva, memory)
+}
+
 /// The result code and guest-physical page of translating `la` through memory `m`, with registers
 /// `lr` on CPUs with `features`, SS's attributes `ss`, and RFLAGS `rflags`, as an access with the
 /// checks `f` would make it, where the walk reads only words that the partition can read.

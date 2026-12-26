@@ -10,7 +10,7 @@ use libhv::hv_abi::event::InterruptControl;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::memory::Access;
 use libhv::hv_abi::policy::{
-    HANDLEABLE_MSRS, HYPERVISOR_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode,
+    FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode,
 };
 use libhv::hv_abi::vp::WakeSet;
 use libhv::uapi;
@@ -23,6 +23,9 @@ pub(crate) struct Partition {
     /// Stage B: hv keeps the VPs' APICs (`CreatePartitionInput::FLAG_APIC`).
     pub(crate) apic: bool,
     pub(crate) tsc_offset: u64,
+    /// Stage B: the frequency at which the VPs' APIC timers count in their one-shot and periodic
+    /// modes.
+    pub(crate) apic_frequency: u64,
     pub(crate) msr_policy: Vec<MsrRange>,
     /// The TLFS hypercalls that hv handles for the child: none when it's created.
     pub(crate) hypercall_policy: Vec<TlfsCallCode>,
@@ -47,8 +50,8 @@ pub struct VirtualInterruptCall {
 }
 
 impl Default for Partition {
-    /// A new child, in stage A, whose MSR policy holds every MSR that hv can handle outside the
-    /// hypervisor range, where the fast paths' synthetic MSRs are.
+    /// A new child, in stage A, whose MSR policy holds every MSR that hv can handle but the fast
+    /// paths' MSRs, v0's.
     fn default() -> Self {
         let msr = |msr| MsrRange {
             first: msr,
@@ -56,11 +59,12 @@ impl Default for Partition {
         };
         let plain = HANDLEABLE_MSRS
             .into_iter()
-            .filter(|&msr| !hypervisor_msr(msr));
+            .filter(|&msr| !fast_path_msr(msr));
         Self {
             finalized: false,
             apic: false,
             tsc_offset: 0,
+            apic_frequency: 0,
             msr_policy: plain.map(msr).collect(),
             hypercall_policy: Vec::new(),
             mappings: Vec::new(),
@@ -73,9 +77,10 @@ impl Default for Partition {
     }
 }
 
-/// Whether `msr` is in the hypervisor range, where the Hyper-V interface's synthetic MSRs are.
-pub(crate) fn hypervisor_msr(msr: u32) -> bool {
-    (HYPERVISOR_MSRS.first..=HYPERVISOR_MSRS.last).contains(&msr)
+/// Whether `msr` is one of a fast path's MSRs, which a new child's policy doesn't hold: the
+/// synthetic MSRs, and fast path 5's MTRRs.
+pub(crate) fn fast_path_msr(msr: u32) -> bool {
+    FAST_PATHS.iter().any(|path| path.msrs.contains(&msr))
 }
 
 /// A guest-physical range that maps the caller's memory.

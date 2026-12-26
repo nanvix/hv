@@ -19,14 +19,15 @@
 //!   address to.
 //!
 //! Then whatever the processor may translate through what it holds there is what one of those
-//! memories translates (`lemma_translate`), and evictions and fills keep `tlb_ok` (`lemma_evict`,
-//! `lemma_fill`). So do hv's changes, which keep what `step_ok` says, once `dead` takes the tables
-//! that they drop (`lemma_step`, and `lemma_steps` for a call's changes), which read as not present
-//! (`lemma_dropped`). A dropped table leaves `dead` once no memory since the flush links it
-//! (`lemma_release`). Writes to frames that hold none of those tables keep what fills need of
-//! physical memory (`lemma_mem_kept`). What a processor translates through a memory is what hv's
-//! walk of it finds (`walked`, `lemma_translated_walk`), and its own walks, which may set accessed
-//! and dirty bits (hv-hwspec's `npt_walk_may_write`), leave hv's tables as they are
+//! memories translates (`lemma_translate`), alike in any physical memory that holds memory `n` and
+//! reads the tables in `dead` as not present (`lemma_translate_kept`), and evictions and fills keep
+//! `tlb_ok` (`lemma_evict`, `lemma_fill`). So do hv's changes, which keep what `step_ok` says, once
+//! `dead` takes the tables that they drop (`lemma_step`, and `lemma_steps` for a call's changes),
+//! which read as not present (`lemma_dropped`). A dropped table leaves `dead` once no memory since
+//! the flush links it (`lemma_release`). Writes to frames that hold none of those tables keep what
+//! fills need of physical memory (`lemma_mem_kept`). What a processor translates through a memory
+//! is what hv's walk of it finds (`walked`, `lemma_translated_walk`), and its own walks, which may
+//! set accessed and dirty bits (hv-hwspec's `npt_walk_may_write`), leave hv's tables as they are
 //! (`lemma_walk_write`). Which mappings are under a root is the ASID pool's to say (hv-svm's
 //! `Caches::under`), so `tlb_ok` reads no tag; what a processor may use under a root it walks from
 //! (`lemma_used`, `lemma_linear`) is what SVM's instance of T4's cache model reads.
@@ -327,6 +328,115 @@ pub proof fn lemma_translate(
             assert(npt_resume_from(pm, caps, c, gpa) == npt_resume_from(pn, caps, c, gpa));
             assert(translated(h[n], ncr3, gpa, t));
         }
+    }
+}
+
+/// A nested walk that resumes below a link that memory `n` still holds reads only memory `n`'s
+/// tables, so it goes the same in any two physical memories that hold memory `n`.
+proof fn lemma_resume_kept(
+    h: Seq<Map<u64, Seq<u64>>>,
+    n: int,
+    caps: NptCaps,
+    ncr3: u64,
+    max_leaf: nat,
+    max_phys: u64,
+    pm: PhysMem,
+    pm2: PhysMem,
+    c: NestedCached,
+    gpa: u64,
+)
+    requires
+        ncr3_ok(caps, max_leaf, max_phys),
+        0 <= n < h.len(),
+        walks_ok::<Npt>(h[n], ncr3_root(ncr3), max_leaf, max_phys),
+        read_from(h[n], caps, ncr3, c),
+        nested_usable(c, c.asid, gpa),
+        gpa >> npt_reach(caps) == 0,
+        !npt_is_leaf(c.entry, c.level),
+        agrees(pm, h[n]),
+        agrees(pm2, h[n]),
+    ensures
+        npt_resume_from(pm, caps, c, gpa) == npt_resume_from(pm2, caps, c, gpa),
+{
+    let root = ncr3_root(ncr3);
+    lemma_reach(caps, gpa);
+    let pn = choose|pn: PhysMem| #[trigger] agrees(pn, h[n]) && npt_root_reaches(pn, caps, ncr3, c);
+    let seen = choose|seen: u64|
+        seen >> npt_reach(caps) == 0 && #[trigger] npt_walk_reaches(
+            pn,
+            caps,
+            seen,
+            npt_levels(caps),
+            ncr3,
+            Perms::all(),
+            c,
+        );
+    lemma_npt_reaches(pn, caps, seen, 4, ncr3, Perms::all(), c);
+    lemma_reaches_covered(pn, caps, seen, gpa, 4, ncr3, Perms::all(), c);
+    lemma_npt_fresh_cached_mapping(pn, caps, ncr3, seen, gpa, c);
+    assert(walk_wf::<Npt>(h[n], root, 4, gpa, max_leaf, max_phys));
+    lemma_walk_mem(pn, caps, ncr3, h[n], gpa, max_leaf, max_phys);
+    lemma_root_entry(pn, caps, ncr3, gpa, c);
+    assert(npt_walk_reaches(pn, caps, gpa, 4, root, Perms::all(), c));
+    lemma_reaches_table(pn, caps, h[n], root, 4, gpa, Perms::all(), c, max_leaf, max_phys);
+    let (t, l) = (target(c), (c.level - 1) as nat);
+    lemma_walk_from_agree(pm, pn, caps, h[n], t, l, gpa, c.perms, max_leaf, max_phys);
+    lemma_walk_from_agree(pm2, pn, caps, h[n], t, l, gpa, c.perms, max_leaf, max_phys);
+}
+
+/// What a processor in context `ctx` may translate with nested mappings that `tlb_ok` describes
+/// reads physical memory only through hv's tables: a translation that it may make in physical
+/// memory `pm2`, it may make in any `pm` that holds the same memory `n` and reads the same dropped
+/// tables as not present. Its walk reads memory `n`, a cached translation reads no memory, a walk
+/// below a link that memory `n` holds reads memory `n` (`lemma_resume_kept`), and one below a
+/// dropped table translates nothing.
+pub proof fn lemma_translate_kept(
+    tlb: SvmTlbState,
+    h: Seq<Map<u64, Seq<u64>>>,
+    n: int,
+    fi: int,
+    dead: Set<u64>,
+    caps: NptCaps,
+    ctx: SvmTlbContext,
+    max_leaf: nat,
+    max_phys: u64,
+    pm: PhysMem,
+    pm2: PhysMem,
+    gpa: u64,
+    t: NptTranslation,
+)
+    requires
+        ncr3_ok(caps, max_leaf, max_phys),
+        0 <= fi <= n < h.len(),
+        walks_ok::<Npt>(h[n], ncr3_root(ctx.ncr3), max_leaf, max_phys),
+        tlb_ok(tlb, h, n, fi, dead, caps, ctx.ncr3),
+        agrees(pm, h[n]),
+        agrees(pm2, h[n]),
+        dead_ok(pm2, dead),
+        npt_may_translate(pm2, caps, tlb.nested, ctx, gpa, NptResult::Translated(t)),
+    ensures
+        npt_may_translate(pm, caps, tlb.nested, ctx, gpa, NptResult::Translated(t)),
+{
+    let ncr3 = ctx.ncr3;
+    lemma_reach(caps, gpa);
+    if NptResult::Translated(t) == npt_walk(pm2, caps, ncr3, gpa) {
+        assert(walk_wf::<Npt>(h[n], ncr3_root(ncr3), 4, gpa, max_leaf, max_phys));
+        lemma_walk_mem(pm, caps, ncr3, h[n], gpa, max_leaf, max_phys);
+        lemma_walk_mem(pm2, caps, ncr3, h[n], gpa, max_leaf, max_phys);
+    } else {
+        let c = choose|c: NestedCached| #[trigger]
+            tlb.nested.contains(c) && nested_usable(c, ctx.asid, gpa) && NptResult::Translated(t)
+                == npt_resume_from(pm2, caps, c, gpa);
+        assert(tlb.nested.contains(c));
+        if !npt_is_leaf(c.entry, c.level) {
+            if dead.contains(target(c)) {
+                assert(!npt_present(pm2(entry_addr(target(c), gpa, (c.level - 1) as nat))));
+                assert(npt_resume_from(pm2, caps, c, gpa) == NptResult::NotPresent);
+            } else {
+                lemma_resume_kept(h, n, caps, ncr3, max_leaf, max_phys, pm, pm2, c, gpa);
+            }
+        }
+        assert(NptResult::Translated(t) == npt_resume_from(pm, caps, c, gpa));
     }
 }
 

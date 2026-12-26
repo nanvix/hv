@@ -7,12 +7,18 @@
 //! Sondaar's font8x8 and IBM's VGA fonts, all in the public domain. Each glyph is 8 rows, top
 //! first, and in each row, bit 0 is the leftmost pixel.
 
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
 use vstd::prelude::*;
 
 verus! {
 
 /// The glyph of `byte`, or that of `?` if `byte` isn't printable ASCII.
-pub(super) fn glyph(byte: u8) -> [u8; 8] {
+pub(super) fn glyph(byte: u8) -> (glyph: [u8; 8])
+    ensures
+        glyph@ == spec::glyph(byte),
+{
     let character = match byte {
         b' '..=b'~' => byte,
         _ => b'?',

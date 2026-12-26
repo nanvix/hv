@@ -203,6 +203,7 @@ pub fn pend(
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),
         r.1@.1.key() == r.1@.0.key() + 1,
+        spec::found_wf(r.1@),
         r.1@.0.value() is None <==> r.1@.1.value() is None,
         observed(r.1@.0.value(), sender, p, r.0),
         r.0 is None ==> r.1@.1.value() == r.1@.0.value(),
@@ -243,10 +244,18 @@ pub(crate) fn pend_at(
         } ==> vector >= 16),
     ensures
         spec::receipt(r.1@, instance@.id(), vp, sender, p, destination, r.0),
+        spec::found_wf(r.1@),
 {
     let (cell, handle) = lock.acquire_write();
     let LocalCell { local: held, clock: Tracked(mut clock) } = cell;
     let tracked found = instance.borrow().observe(&clock);
+    proof {
+        if held is Some {
+            super::proofs::lemma_tied_view(held->Some_0);
+            held->Some_0.vlapic.lemma_wf();
+            held->Some_0.vlapic.lemma_ids();
+        }
+    }
     if let Some(d) = destination {
         let named = match &held {
             Some(l) => l.vlapic.is_destination(d),

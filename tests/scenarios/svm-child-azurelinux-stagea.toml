@@ -1,0 +1,59 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-azurelinux-stagea under SVM (#2052; docs/architecture/vlapic.md): the Azure Linux 4 child
+# boots through UEFI from a disk on VMBus, with its local APIC in OpenVMM whatever OpenVMM's default
+# is, as in child-azurelinux-stagea, with the Azure Linux root under SVM in hv's default build, as
+# in svm-child-azurelinux. child-azurelinux-stagea's driver case, with its lines and
+# svm-child-azurelinux's for the flush, checks each step.
+#
+# It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking. On
+# the lane's EPYC 7763 runners, with hv's dev build, the firmware overflows its stack, as
+# svm-child-azurelinux's, in stage B, does on some of them (docs/ci.md).
+timeout-secs = 900
+debug-exit = 0x72
+svm = true
+smp = 4
+memory-mib = 4096
+# As in child-azurelinux: a NIC, and the child's disk. QEMU runs in
+# target/qemu/svm-child-azurelinux-stagea.
+qemu-args = [
+    "-netdev",
+    "user,id=net0",
+    "-device",
+    "virtio-net-pci,netdev=net0",
+    "-drive",
+    "if=none,id=child,format=raw,file=../../images/child.raw,snapshot=on",
+    "-device",
+    "nvme,serial=hvchild,drive=child",
+]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/azurelinux-stagea.toml' = "tests/scenarios/child-linux/azurelinux-stagea.toml"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-azurelinux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-azurelinux-stagea'\""
+
+[serial]
+com1 = ["hv: root kernel at ", "hv: SVM enabled on 4 of 4 CPUs", "hv: starting the root"]
+# As in child-azurelinux-stagea, with svm-child-azurelinux's line for the flush.
+com2 = [
+    "hv-test: child-azurelinux-stagea: the root booted",
+    "hv-test: child-azurelinux-stagea: /dev/hv is there",
+    "hv-test: child-azurelinux-stagea: started azurelinux-stagea",
+    "the partition runs in stage A",
+    "Hyper-V: Using hypercall for remote TLB flush",
+    "hv_vmbus: Vmbus version:",
+    "scsi host0: storvsc_host_t",
+    "EXT4-fs (sda2): mounted filesystem",
+    "hv_vmbus: registering driver hv_netvsc",
+    "HV_CHILD_READY: running",
+    "hv-test: child-azurelinux-stagea: azurelinux-stagea runs in stage A",
+    "hv-test: child-azurelinux-stagea: stopped azurelinux-stagea",
+    "hv-test: child-azurelinux-stagea: passed",
+]

@@ -41,7 +41,11 @@
 //! processor reads instead of SS's DPL (§15.5.1).
 
 #[cfg(verus_only)]
+use hv_hwspec::regs::Reg as HwReg;
+#[cfg(verus_only)]
 use hv_hwspec::svm::caps::SvmCaps;
+#[cfg(verus_only)]
+use hv_hwspec::svm::regs::vmload_loads;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
@@ -59,7 +63,7 @@ use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment as Name};
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
 
-use crate::asid::Tag;
+use crate::asid::{PagingRegs, Tag, must_flush};
 use crate::filter::Filter;
 use crate::view;
 use crate::vmcb::{Save, Segment, Vmcb};
@@ -121,6 +125,10 @@ pub struct Block {
     /// The block's ASID on the processor that ran it last, which that processor's pool takes as
     /// valid while it is (`asid::Pool::assign`).
     asid: Tag,
+    /// hv-spec's report of the last exit (`ControlBlock::exit_report`), which `Cpu::enter` sets.
+    exit_report: Ghost<hv_spec::exit::ExitInfo>,
+    /// What `exit::route` read of the last exit that it routed, and the route (`exit::Routed`).
+    routed: Ghost<exit::Routed>,
 }
 
 /// What a block holds of hv-virt's view beside the VMCB but the registers, and where it stands.
@@ -161,9 +169,6 @@ struct Controls {
     /// The bits of IA32_EFER that the VP's guest may set (`GuestBits::efer`): a WRMSR that hv
     /// completes and that sets another raises #GP, as a processor without the feature would.
     efer_bits: u64,
-    /// The block's next entry uses a fresh ASID, as the processor would have flushed the guest's
-    /// TLB for an instruction that hv completed (`Block::flush_asid_on_entry`).
-    fresh_asid: bool,
     /// The guest's RIP as the block's last entry loaded it, and whether that entry kicked its own
     /// CPU for an NMI window (`Block::note_entry`), which the exit's events read.
     entry_rip: u64,
@@ -415,13 +420,14 @@ impl Block {
                 spec_ctrl: 0,
                 spec_ctrl_bits,
                 efer_bits,
-                fresh_asid: false,
                 entry_rip: 0,
                 kicked: false,
                 rewind_rip: 0,
                 iret_step: false,
             },
             asid: Tag::stale(),
+            exit_report: Ghost(arbitrary()),
+            routed: Ghost(arbitrary()),
         }
     }
 
@@ -506,14 +512,13 @@ impl Block {
         match r {
             Reg::Gpr(_) | Reg::Dr(_) | Reg::DebugCtl | Reg::PendingDebug => self.set_beside(r, v),
             Reg::SysenterCs => self.set_sysenter_cs(v),
-            Reg::SysenterEsp => self.set_sysenter_stack(false, v),
-            Reg::SysenterEip => self.set_sysenter_stack(true, v),
+            Reg::SysenterEsp | Reg::SysenterEip => self.set_sysenter_stack(r, v),
             Reg::Selector(_) | Reg::Base(_) | Reg::Limit(_) | Reg::Attributes(_) => {
                 self.set_segment(r, v)
             },
-            Reg::GdtrLimit => self.set_table_limit(false, v),
-            Reg::IdtrLimit => self.set_table_limit(true, v),
-            Reg::Cr0 | Reg::Cr2 | Reg::Cr3 | Reg::Cr4 | Reg::Dr6 | Reg::Dr7 => self.set_field(r, v),
+            Reg::GdtrLimit | Reg::IdtrLimit => self.set_table_limit(r, v),
+            Reg::Cr0 | Reg::Cr3 | Reg::Cr4 => self.set_paging(r, v),
+            Reg::Cr2 | Reg::Dr6 | Reg::Dr7 => self.set_field(r, v),
             Reg::Efer => self.set_efer(v),
             _ => self.set_state_field(r, v),
         }
@@ -565,13 +570,80 @@ impl Block {
         }
     }
 
+    /// The guest's paging registers, as the VMCB holds them.
+    fn paging(&self) -> (p: PagingRegs)
+        ensures
+            p == self.spec_paging(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let s = &ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save;
+        PagingRegs { cr0: s.cr0, cr3: s.cr3, cr4: s.cr4, efer: s.efer }
+    }
+
+    /// Gives up the block's ASID if hv must flush what the TLB caches of the guest, whose paging
+    /// registers were `was` before hv changed them (`asid::spec::must_flush`). So where the block
+    /// keeps it, what the processor caches under it still suits the guest (`asid_suits`).
+    fn flush_since(&mut self, was: &PagingRegs)
+        ensures
+            *final(self) == (Block { asid: final(self).asid, ..*old(self) }),
+            old(self).asid_given_up() ==> final(self).asid_given_up(),
+            old(self).asid_given_up() || !crate::asid::spec::must_flush(
+                old(self).asid.spec_suits(),
+                *was,
+            ) ==> final(self).asid_suits(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let now = self.paging();
+        if must_flush(was, &now) {
+            self.asid = Tag::stale();
+        }
+        proof {
+            crate::asid::proofs::lemma_must_flush(self.asid.spec_suits(), *was, now);
+        }
+    }
+
+    /// Sets register `r`, a control register that says how the guest translates its addresses, and
+    /// that a 64-bit field of the VMCB's state-save area holds whole, and flushes what the TLB caches
+    /// of the guest where the change asks for it (`flush_since`). Its proof runs in a prover of its
+    /// own, as `set_field`'s does.
+    #[verifier::spinoff_prover]
+    fn set_paging(&mut self, r: Reg, v: u64)
+        requires
+            r is Cr0 || r is Cr3 || r is Cr4,
+        ensures
+            spec::assigned(*old(self), *final(self), r, v),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let was = self.paging();
+        let s = &mut page_mut(self.vmcb, &mut self.perm).save;
+        match r {
+            Reg::Cr0 => s.cr0 = v,
+            Reg::Cr3 => s.cr3 = v,
+            _ => s.cr4 = v,
+        }
+        self.flush_since(&was);
+        proof {
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
+            reveal(spec::assigned);
+        }
+    }
+
     /// Sets register `r`, a control or debug register that a 64-bit field of the VMCB's state-save
     /// area holds whole. Its proof runs in a prover of its own, whose context holds nothing of the
     /// block's other functions, so that it stays well within the resource limit as the block grows.
     #[verifier::spinoff_prover]
     fn set_field(&mut self, r: Reg, v: u64)
         requires
-            r is Cr0 || r is Cr2 || r is Cr3 || r is Cr4 || r is Dr6 || r is Dr7,
+            r is Cr2 || r is Dr6 || r is Dr7,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
         no_unwind
@@ -581,14 +653,12 @@ impl Block {
         }
         let s = &mut page_mut(self.vmcb, &mut self.perm).save;
         match r {
-            Reg::Cr0 => s.cr0 = v,
             Reg::Cr2 => s.cr2 = v,
-            Reg::Cr3 => s.cr3 = v,
-            Reg::Cr4 => s.cr4 = v,
             Reg::Dr6 => s.dr6 = v,
             _ => s.dr7 = v,
         }
         proof {
+            assert(self.routed == old(self).routed);
             proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
@@ -627,7 +697,8 @@ impl Block {
     }
 
     /// IA32_EFER: the VMCB's with SVME set, which VMRUN requires, and the guest's own SVME bit
-    /// beside it. Its proof runs in a prover of its own, as `set_state_field`'s does.
+    /// beside it. It flushes what the TLB caches of the guest where the change asks for it
+    /// (`flush_since`). Its proof runs in a prover of its own, as `set_state_field`'s does.
     #[verifier::spinoff_prover]
     fn set_efer(&mut self, v: u64)
         ensures
@@ -637,9 +708,11 @@ impl Block {
         proof {
             use_type_invariant(&*self);
         }
+        let was = self.paging();
         self.svme = v & SVME != 0;
         let p = page_mut(self.vmcb, &mut self.perm);
         p.save.efer = v | SVME;
+        self.flush_since(&was);
         proof {
             if v & 0x1000 != 0 {
                 assert(((v | 0x1000) & !0x1000u64) | 0x1000 == v) by (bit_vector)
@@ -682,74 +755,62 @@ impl Block {
         }
     }
 
-    /// SYSENTER_EIP if `eip`, else SYSENTER_ESP: bits 31:0 in the VMCB, and bits 63:32 beside it.
-    fn set_sysenter_stack(&mut self, eip: bool, v: u64)
+    /// Sets register `r`, SYSENTER_ESP or SYSENTER_EIP: bits 31:0 in the VMCB, and bits 63:32 beside
+    /// it. Its proof runs in a prover of its own, as `set_field`'s does.
+    #[verifier::spinoff_prover]
+    fn set_sysenter_stack(&mut self, r: Reg, v: u64)
+        requires
+            r is SysenterEsp || r is SysenterEip,
         ensures
-            spec::assigned(
-                *old(self),
-                *final(self),
-                if eip {
-                    Reg::SysenterEip
-                } else {
-                    Reg::SysenterEsp
-                },
-                v,
-            ),
+            spec::assigned(*old(self), *final(self), r, v),
         no_unwind
     {
         proof {
             use_type_invariant(&*self);
         }
         let high = (v >> 32) as u32;
-        if eip {
-            self.sysenter_eip_high = high;
-        } else {
-            self.sysenter_esp_high = high;
+        match r {
+            Reg::SysenterEsp => self.sysenter_esp_high = high,
+            _ => self.sysenter_eip_high = high,
         }
-        let p = page_mut(self.vmcb, &mut self.perm);
-        if eip {
-            p.save.sysenter_eip = v & 0xffff_ffff;
-        } else {
-            p.save.sysenter_esp = v & 0xffff_ffff;
+        let s = &mut page_mut(self.vmcb, &mut self.perm).save;
+        match r {
+            Reg::SysenterEsp => s.sysenter_esp = v & 0xffff_ffff,
+            _ => s.sysenter_eip = v & 0xffff_ffff,
         }
         proof {
             assert(((((v >> 32) as u32) as u64) << 32) | ((v & 0xffff_ffff) & 0xffff_ffff) == v && v
                 & 0xffff_ffff <= 0xffff_ffff) by (bit_vector);
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
     }
 
-    /// IDTR's limit if `idt`, else GDTR's: bits 15:0 of the VMCB's field, whose other bits stay 0.
-    fn set_table_limit(&mut self, idt: bool, v: u64)
+    /// Sets register `r`, a descriptor table's limit: bits 15:0 of the VMCB's field, whose other bits
+    /// stay 0. Its proof runs in a prover of its own, as `set_field`'s does.
+    #[verifier::spinoff_prover]
+    fn set_table_limit(&mut self, r: Reg, v: u64)
         requires
+            r is GdtrLimit || r is IdtrLimit,
             v <= 0xffff,
         ensures
-            spec::assigned(
-                *old(self),
-                *final(self),
-                if idt {
-                    Reg::IdtrLimit
-                } else {
-                    Reg::GdtrLimit
-                },
-                v,
-            ),
+            spec::assigned(*old(self), *final(self), r, v),
         no_unwind
     {
         proof {
             use_type_invariant(&*self);
         }
-        let p = page_mut(self.vmcb, &mut self.perm);
-        if idt {
-            p.save.idtr.limit = v as u32;
-        } else {
-            p.save.gdtr.limit = v as u32;
+        let s = &mut page_mut(self.vmcb, &mut self.perm).save;
+        match r {
+            Reg::GdtrLimit => s.gdtr.limit = v as u32,
+            _ => s.idtr.limit = v as u32,
         }
         proof {
             assert(((v as u32) & 0xffff) as u64 == v && v as u32 <= 0xffff) by (bit_vector)
                 requires
                     v <= 0xffff,
             ;
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
     }
@@ -814,7 +875,7 @@ impl Block {
             final(self).spec_ctrl_view() == v,
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
-            final(self).guest() == old(self).guest(),
+            final(self).guest() == (Guest { spec_ctrl: v, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
@@ -843,17 +904,13 @@ impl Block {
     /// (`exits::msrs_loadable`).
     pub fn syscall_msrs(&self) -> (m: [u64; 5])
         ensures
-            m@ == self.syscall_view(),
+            Some(spec::syscall_named(m@)) == self.guest().syscall,
     {
         proof {
             use_type_invariant(self);
         }
         let s = &ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save;
-        let m = [s.star, s.lstar, s.cstar, s.sfmask & 0xffff_ffff, s.kernel_gs_base];
-        proof {
-            assert(m@ =~= self.syscall_view());
-        }
-        m
+        [s.star, s.lstar, s.cstar, s.sfmask & 0xffff_ffff, s.kernel_gs_base]
     }
 
     /// Sets the VP's SYSCALL MSRs to `m` (`syscall_msrs`), which the block's next run loads through
@@ -864,8 +921,10 @@ impl Block {
     /// block holds stays as it was.
     pub fn set_syscall_msrs(&mut self, m: [u64; 5])
         ensures
-            final(self).syscall_view() == m@.update(3, m@[3] & 0xffff_ffff),
-            final(self).guest() == old(self).guest(),
+            final(self).guest() == (Guest {
+                syscall: Some(spec::syscall_named(m@.update(3, m@[3] & 0xffff_ffff))),
+                ..old(self).guest()
+            }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
@@ -885,7 +944,6 @@ impl Block {
         p.save.kernel_gs_base = m[4];
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
-            assert(self.syscall_view() =~= m@.update(3, m@[3] & 0xffff_ffff));
         }
     }
 
@@ -994,8 +1052,10 @@ impl Block {
     /// `Processor::enter` does after every exit but one that ran nothing. Nothing else changes.
     pub(crate) fn set_launched(&mut self)
         ensures
+            final(self).spec_routed() == old(self).spec_routed(),
             final(self).placement() == (Placement { launched: true, ..old(self).placement() }),
             final(self).guest() == old(self).guest(),
+            final(self).exit_report() == old(self).exit_report(),
             final(self).canonical() == old(self).canonical(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             forall|c: SvmCaps| #[trigger]
@@ -1014,6 +1074,90 @@ impl Block {
             proofs::lemma_placed(*old(self), *self);
         }
     }
+
+    /// Keeps hv-spec's report `m` of the block's last exit (`ControlBlock::exit_report`), which
+    /// changes nothing else.
+    pub(crate) fn set_exit_report(&mut self, Ghost(m): Ghost<hv_spec::exit::ExitInfo>)
+        ensures
+            final(self).spec_routed() == old(self).spec_routed(),
+            final(self).exit_report() == m,
+            final(self).placement() == old(self).placement(),
+            final(self).guest() == old(self).guest(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::valid(c, *final(self)) == entry::spec::valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::controls_ok(c, *final(self)) == entry::spec::controls_ok(
+                    c,
+                    *old(self),
+                ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.exit_report = Ghost(m);
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Keeps `t`, what `exit::route` read of the exit that it routed, or what the run starts with,
+    /// which changes nothing else.
+    pub(crate) fn set_routed(&mut self, Ghost(t): Ghost<exit::Routed>)
+        ensures
+            final(self).spec_routed() == t,
+            final(self).exit_report() == old(self).exit_report(),
+            final(self).placement() == old(self).placement(),
+            final(self).guest() == old(self).guest(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::valid(c, *final(self)) == entry::spec::valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::controls_ok(c, *final(self)) == entry::spec::controls_ok(
+                    c,
+                    *old(self),
+                ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.routed = Ghost(t);
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Records how far the run got (`exit::Routed::end`), which changes nothing else.
+    pub(crate) fn set_end(&mut self, Ghost(e): Ghost<exit::End>)
+        ensures
+            final(self).spec_routed() == (exit::Routed { end: e, ..old(self).spec_routed() }),
+            final(self).exit_report() == old(self).exit_report(),
+            final(self).placement() == old(self).placement(),
+            final(self).guest() == old(self).guest(),
+            final(self).canonical() == old(self).canonical(),
+            final(self).exited() == old(self).exited(),
+            final(self).page() == old(self).page(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).asid_given_up() == old(self).asid_given_up(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::valid(c, *final(self)) == entry::spec::valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::controls_ok(c, *final(self)) == entry::spec::controls_ok(
+                    c,
+                    *old(self),
+                ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.routed = Ghost(exit::Routed { end: e, ..self.routed@ });
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
 }
 
 impl ControlBlock for Block {
@@ -1025,6 +1169,10 @@ impl ControlBlock for Block {
 
     open spec fn placement(&self) -> Placement {
         self.placed()
+    }
+
+    open spec fn exit_report(&self) -> hv_spec::exit::ExitInfo {
+        self.last_report()
     }
 
     open spec fn filter_view(filter: &Filter) -> Intercepted {
@@ -1043,6 +1191,35 @@ impl ControlBlock for Block {
 
     fn fixed() -> (f: Fixed) {
         Fixed { cr0: 0, cr4: 0, efer: 0 }
+    }
+
+    /// VMRUN and #VMEXIT do, or the trampoline's VMLOAD and VMSAVE, or hv-svm's own code.
+    open spec fn switches(r: HwReg, spec_ctrl: bool) -> bool {
+        spec::vmrun_switches(r) || vmload_loads(r) || spec::code_switches(r, spec_ctrl)
+    }
+
+    open spec fn held(g: Guest, r: HwReg) -> int {
+        run::regs::due(g, r)
+    }
+
+    open spec fn untouched(r: HwReg) -> bool {
+        spec::transitions_spare(r) && !spec::code_switches(r, true)
+    }
+
+    /// The VMCB holds them (`syscall_view`), for VMLOAD to load and VMSAVE to save.
+    open spec fn switches_syscall() -> bool {
+        true
+    }
+
+    fn syscall_in_block() -> (r: bool) {
+        true
+    }
+
+    proof fn lemma_syscall(&self) {
+    }
+
+    proof fn lemma_switches(r: HwReg, spec_ctrl: bool) {
+        proofs::lemma_switches(r, spec_ctrl);
     }
 
     /// The IOPM's three frames from `Filter::io_pa` and the MSRPM's two from `Filter::msr_pa` lie
@@ -1195,6 +1372,10 @@ impl ControlBlock for Block {
             use_type_invariant(self);
         }
         ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control.nested_cr3
+    }
+
+    fn vp_tag(&self) -> (t: u64) {
+        self.controls.vp_tag
     }
 
     /// nCR3 is `nested_root` itself. hv enters a block only with controls that hv-virt's

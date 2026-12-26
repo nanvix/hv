@@ -218,10 +218,11 @@ pub open spec fn child_code(regs: Regs) -> nat {
 
 /// The root VP's registers once hv returns `outcome` from its VMCALL, which is `len` bytes long
 /// (the VM exit reports the instruction's length, prefixes included); the ABI defines them
-/// (`abi::vmcall_return`). When the call completes: the status and the reps completed in RAX, a
-/// fast call's outputs in their registers, and RIP past the VMCALL. When it continues: the new rep
-/// start index in RCX, and nothing else, so the root re-executes the same call from there. Other
-/// outputs go to the output page, root memory, which the model leaves out.
+/// (`abi::vmcall_return`). When the call completes: the status and the reps completed in RAX, and RIP
+/// past the VMCALL. When it continues: the new rep start index in RCX, and nothing else, so the root
+/// re-executes the same call from there. The call's outputs go to the output page, root memory, which
+/// the model leaves out. Only DispatchVp returns one in a register (`abi::dispatch_return`,
+/// `abi::halted_return`).
 #[verifier::opaque]
 pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
     crate::abi::vmcall_return(regs, outcome, len)
@@ -361,7 +362,12 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             s.partitions.contains_key(partition) && s.partitions[partition].props.contains_key(prop)
         },
         Call::SetProperty { partition, prop, value } => {
-            partition::in_setup(s, partition) && partition::property_valid(prop, value)
+            partition::in_setup(s, partition) && partition::property_valid(
+                s,
+                partition,
+                prop,
+                value,
+            )
         },
         Call::SetMsrPolicy { partition, msrs } => {
             &&& partition::in_setup(s, partition)
@@ -417,7 +423,11 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& partition::in_setup(s, vp.partition)
             &&& s.has_vp(vp)
             &&& forall|k: CpuidKey| #[trigger]
-                entries.contains_key(k) ==> vp::cpuid_allowed(k, entries[k])
+                entries.contains_key(k) ==> vp::cpuid_allowed_in(
+                    s.partitions[vp.partition].apic,
+                    k,
+                    entries[k],
+                )
             &&& vp::pkru_saved(s.vp(vp).cpuid.union_prefer_right(entries))
         },
         Call::GetSupportedCpuid { queries: _ } => true,

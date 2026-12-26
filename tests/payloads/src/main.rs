@@ -7,7 +7,8 @@
 //! The same image boots natively, through its PVH note (QEMU's `-kernel`), and as hv's root. Its
 //! command line says where it runs, which sets what each test expects, and picks the console
 //! (`cmdline`). The payload reports every check on the console, and ends the run through QEMU's
-//! isa-debug-exit device (`exit`).
+//! isa-debug-exit device (`exit`). OpenVMM boots it too, as the kernel of one of hv's children,
+//! where it runs cases of its own and ends by powering off.
 
 #![no_std]
 #![no_main]
@@ -15,9 +16,11 @@
 mod acpi;
 mod apic;
 mod boot;
+mod button;
 mod cases;
 mod catch;
 mod chain;
+mod child;
 mod cmdline;
 mod console;
 mod exit;
@@ -46,6 +49,9 @@ struct Boot(UnsafeCell<MaybeUninit<boot::Info>>);
 unsafe impl Sync for Boot {}
 
 static BOOT: Boot = Boot(UnsafeCell::new(MaybeUninit::uninit()));
+
+/// How long a child waits before it powers off, in microseconds, so that its last line gets out.
+const LAST_LINE_US: u64 = 200_000;
 
 /// The payload's Rust entry point, which the entry code calls on the boot stack with the boot
 /// protocol and the address of its boot information.
@@ -78,11 +84,20 @@ extern "C" fn start(protocol: u32, info: usize) -> ! {
         exit::exit(false)
     }
     let mut harness = Harness::new(options.env, boot, apic::id(), true);
-    for cases in cases::BSP {
+    let own = options.child.or(options.own).map(|cases| [cases]);
+    let lists: &[_] = own.as_ref().map_or(&cases::BSP, |cases| cases);
+    for cases in lists {
         harness.run(cases);
     }
     let passed = harness.summary().report();
     println!("payloads: {}", if passed { "passed" } else { "failed" });
+    if options.child.is_some() {
+        // OpenVMM copies the console from a socket to its output in a process that exits once the
+        // child has powered off, and loses what it hasn't read by then (#3052). The UART can't say
+        // when it has: its transmitter is empty as soon as the bytes are in the socket.
+        let _ = time::delay(LAST_LINE_US);
+        cases::power_off(boot);
+    }
     exit::exit(passed)
 }
 

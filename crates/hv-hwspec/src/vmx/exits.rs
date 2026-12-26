@@ -7,7 +7,8 @@
 //! masks and read shadows and the CR3 and CR8 controls select (§28.1.3, §27.6.6, §27.6.7); and
 //! the other instructions that exit unconditionally or through their controls (§28.1.2,
 //! §28.1.3). It also models how the masks and shadows change the accesses that don't exit, and
-//! which instructions raise #UD because the controls that enable them are 0 (§28.3).
+//! which instructions raise #UD because the controls that enable them are 0 (§28.3), and says which
+//! exceptions cause VM exits, by the exception bitmap and the page-fault fields (§27.6.3, §28.2).
 //!
 //! The predicates describe executions that pass the checks with priority over VM exits
 //! (§28.1.1), such as the CPL 0 requirement of RDMSR, WRMSR, and MOV CR and the I/O-permission
@@ -369,6 +370,33 @@ pub open spec fn instruction_exits(
 /// the PLE window, which depends on their timing.
 pub open spec fn pause_may_exit(c: VmcsControls, cpl: u64) -> bool {
     c.pause_exiting() || (cpl == 0 && c.pause_loop_exiting())
+}
+
+/// The fields that decide which exceptions cause VM exits (§27.6.3): the exception bitmap, and the
+/// page-fault error-code mask and match.
+pub struct ExceptionControls {
+    pub bitmap: u32,
+    pub pf_error_code_mask: u32,
+    pub pf_error_code_match: u32,
+}
+
+/// Whether exception `vector` that occurs in VMX non-root operation causes a VM exit, for fields `e`
+/// (§28.2): when its bit in the exception bitmap is 1. A page fault (vector 14), whose error code is
+/// `error_code`, is special: if `error_code`, masked, isn't the match, it exits when its bit is 0.
+///
+/// The exceptions of INT1, INT3, INTO, BOUND, and the UD instructions count. An INT n, an external
+/// interrupt, and an NMI aren't exceptions, whatever their vectors. An exception that VM entry
+/// injects doesn't exit by these fields, but one that occurs while an event is delivered does,
+/// before the two can combine into a double fault (§29.6.1, §30.2.4).
+pub open spec fn exception_exits(e: ExceptionControls, vector: u64, error_code: u32) -> bool
+    recommends
+        vector < 32,
+{
+    if vector == 14 && error_code & e.pf_error_code_mask != e.pf_error_code_match {
+        !bit(e.bitmap as u64, vector)
+    } else {
+        bit(e.bitmap as u64, vector)
+    }
 }
 
 } // verus!

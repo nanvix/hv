@@ -1,0 +1,45 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-events under SVM (#2805): the same two children, with the Azure Linux root under SVM in hv's
+# default build, which picks SVM on AMD's processors, as in svm-child-linux. hv does without SVM's
+# virtual NMIs, so it tracks a child's NMI blocking itself (docs/architecture/svm-events-and-paging.md,
+# "Events without virtual NMIs"). child-events' driver, with its lines, checks each step.
+#
+# It runs on the KVM lane's AMD jobs. TCG can't run it: it has neither XSAVEC nor XSAVES, without
+# which hv runs no children.
+timeout-secs = 300
+debug-exit = 0x30
+svm = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-events/driver.sh"
+'hv-test/stage-a.toml' = "tests/scenarios/child-events/stage-a.toml"
+'hv-test/stage-b.toml' = "tests/scenarios/child-events/stage-b.toml"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+
+[esp.kernels]
+'hv-test/payloads' = "payloads"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-events'\""
+
+[serial]
+com1 = ["hv: root kernel at ", "hv: SVM enabled on 4 of 4 CPUs", "hv: starting the root"]
+# As in child-events.
+com2 = [
+    "hv-test: child-events: the root booted",
+    "hv-test: child-events: /dev/hv is there",
+    "hv-test: child-events: started stage-a",
+    "hv-test: child-events: started stage-b",
+    "hv-test: child-events: stage-a ran in stage A, took each of its 5 NMIs once, and passed its EOI checks",
+    "hv-test: child-events: stage-b ran in stage B, took each of its 5 NMIs once, and passed its EOI checks",
+    "hv-test: child-events: passed",
+]

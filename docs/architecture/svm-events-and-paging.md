@@ -31,7 +31,25 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
     runs in v0 uses them, and ModRM's addressing forms can join the decoder if one does.
   - On AMD, LOCK MOV CR0 is the alternate encoding of MOV CR8, so a CR8 exit may carry LOCK.
 - **Refusal:** if the fetch fails, or the bytes aren't an instruction of the kind that the exit names, the exit is
-  unsupported. The guest runs no further, and nothing outside it is affected.
+  unsupported. The guest runs no further, and nothing outside it is affected. The run hands hv's wiring what it knew
+  of the exit before it puts the state back, so for the root's, which stops hv, hv logs the exit's code and
+  EXITINFO words, the root's CS:RIP and code size, an MSR exit's MSR and direction, why the run gave up, the bytes
+  that it fetched and what they decode to, and, where the root's fetch port refused its last read, the word's
+  address and why: no NPT leaf there, a write-combining leaf, or memory that isn't the root's RAM. In 64-bit mode, hv
+  then logs RIP's guest-physical address, whether the translation denies the fetch, and the run's fetch's own reads,
+  in order, page-table entries included, each with its address and word: the wiring keeps the port's last 32 reads,
+  and the fetch's are the last run of them that hv-guest's fetch, replayed over them in order, makes whole and gets
+  the run's bytes from. It then fetches the same bytes again, a moment later, through the same walk and port, and
+  logs them with whether they differ from the run's, where the run fetched them for the exit, the port's reason
+  where it refuses the re-read, and the re-read's address and reads. It does neither, and logs the port's last reads
+  as they are, outside 64-bit mode and where the state after the exit failed the entry checks, whose registers may
+  not be those that the fetch took.
+  In the nested WHPX setup, on an AMD host whose CPUs are saturated, the platform below hv can show the fetch other
+  bytes than the root's for a moment. Where that hits the root's fetch, bytes that aren't an instruction of the
+  exit's kind are refused, the exit is unsupported, and hv stops the root and logs them; bytes that are one are
+  completed on the root's state, as an older instruction would be. A stop is the platform's only where the same bytes
+  read as the root's a moment later through the same translation ([testing](../testing.md), "Wrong reads under
+  nested WHPX").
 - **Checks that the intercept comes before:** some intercepts precede an invalid LOCK's #UD, or the checks of the
   CPL and of virtual-8086 mode, which VMX makes before its exits (Table 15-7; hv-hwspec's
   `svm::intercepts::lock_may_exit` and `privilege_may_exit`). For an instruction that hv completes, the backend
@@ -46,10 +64,11 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
   decoder's prefix rules: a LOCK gets #UD, and a fetch that fails makes the exit unsupported. A one-byte IN or OUT
   has no prefix, and needs no fetch.
 - **Stability:** the fetch reads the guest's memory after the exit, so another VP, or a child's VMM, can rewrite the
-  instruction in between, which is cross-modifying code without the synchronization that the architecture asks for.
-  The decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the
-  guest's memory held at the fetch, so its length and operands are that instruction's, and its effects stay within
-  the guest's own state, as with KVM's emulation.
+  instruction in between, which is cross-modifying code without the synchronization that the architecture asks for. The
+  decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the guest's memory
+  held at the fetch, so its length and operands are that instruction's, and its effects stay within the guest's own
+  state, as with KVM's emulation. `Processor::enter`'s contract says so: hv-svm decodes only what it fetched at this
+  guest's RIP after the processor's last VMRUN (`processor::chain::At`).
 - **Reserved bits:** hv-guest's walker checks the reserved bits of the processor's vendor. AMD's, which SVM's
   processors have, include bit 8 of a PML4E or PML5E, which Intel's ignore (APM §5.4.1). So the fetch stops at such
   an entry, where the guest's own fetch takes #PF. The same walk serves the TranslateVirtualAddress hypercall, which
@@ -70,7 +89,9 @@ instructions as on VMX.
     that untaken injection: every block intercepts NMIs, and such a block sets V_IRQ only with the VINTR intercept,
     so its guest receives no other. Elsewhere the guest must also still be at the RIP that its entry loaded, KVM's
     test, whose premise is that the guest didn't take the injection and then raise the same event at the same RIP
-    within the run. Where it fails, the outcome stays within the guest;
+    within the run. hv-svm proves the first from hv-hwspec's model of event delivery (`svm::delivery`), and the
+    second from it given that premise, which the model leaves open, and nothing else. Where it fails, the outcome
+    stays within the guest;
   - otherwise, the event that EXITINTINFO reports. A software event of the guest's own, INT n or INT3's and INTO's
     exceptions, needs its instruction's length, which EXITINTINFO lacks. A fault during its delivery leaves RIP at
     the instruction, as hv-hwspec's exit model reads §15.7 (`first_exit_rip_ok`, which the owner reviews with the
@@ -79,7 +100,7 @@ instructions as on VMX.
     unsupported. ICEBP always exits on its own intercept ([exits](svm-control-blocks.md#exits)), so a #DB there
     that isn't the backend's own injection is a hardware one, and needs no fetch.
 - **Interrupt window:** a virtual interrupt request (V_IRQ, with TPR ignored) and the VINTR intercept exit as soon as
-  the guest can take an interrupt (the probe's check 14).
+  the guest can take an interrupt (the probe's check 14), as hv-hwspec's model of virtual interrupts says.
 - **NMI blocking and the NMI window:** without vNMI, the CPU doesn't track a guest's NMI blocking across exits, so hv
   does, and reports it as the view's blocking:
   - set when an injected NMI's delivery completes;
@@ -89,6 +110,9 @@ instructions as on VMX.
     an NMI window; it's taken before the IRET executes (Table 15-7), and the backend then steps the guest over the
     IRET, with the guest's exceptions intercepted for the step. If the IRET faults, the blocking and the IRET
     intercept stay, so the handler's IRET is caught too; a nested fault during the step leaves the IRET to run again.
+    Only the end of that step clears the blocking: `Processor::enter` promises that an NMI that the guest took, or
+    one that blocked NMIs at the entry, still blocks them at the exit unless the run stepped over an IRET
+    (`iret_ran`) or reports the NMI's delivery as interrupted (`processor::spec::ran_on`, #3037).
   - **The NMI window** opens once the guest can take an NMI: hv tracks no blocked NMI, no interrupt shadow holds,
     and no event is being delivered. VMX exits there before the guest's next instruction. The backend finds that
     point from the state that it enters the guest with, and checks again after each step:
@@ -187,7 +211,8 @@ instructions as on VMX.
     interrupt, #BP, or #OF, whatever hv uses. So on those CPUs the backend sets next-RIP to the RIP that it enters
     with at every entry that injects, as KVM learned to: past the instruction for an event injected past one, and
     where the guest is for any other, which covers a VMM's #BP or #OF injected as a hardware exception. The backend
-    never reads the field.
+    never reads the field. Either way, an injection pushes the RIP that its entry loaded, as hv-hwspec's model of the
+    return address says.
   - **A v0 deviation:** such a #BP or #OF still gets INT3's or INTO's privilege check, which VMX's hardware
     exceptions skip, since SVM can't inject either without it. A guest whose #BP and #OF gates allow CPL 3, as
     Linux's do, can't tell.
@@ -219,17 +244,19 @@ instructions as on VMX.
     window then waits for that run's exit: an NMI is never lost and never goes ahead of the #DB;
   - with a delivery planned, a redelivery or the VMM's event 0, the backend discards every pending bit, enabled or
     not, as VMX's vectoring entry clears the whole field (§29.7.3), so that none waits for DR7 to enable it later;
-  - a software event's delivery in an interrupt shadow is unsupported, though: VMX's entry keeps the #DB where MOV SS
-    made the shadow and discards it where STI did, and the view's one shadow bit can't tell them apart. INT1's, which
-    hv redelivers as a software exception, is refused too, though VMX discards the #DB for it, a privileged software
-    exception, under either shadow: that fails closed. Only a VMM's SetVpRegisters builds that state, since the
-    backend's own completions leave no #DB pending beside a delivery. The run ends with an unsupported exit (reason
-    41h) before it enters the guest, which DispatchVp reports as it does any other unsupported exit, so the VP shuts
-    down;
-  - a #DB pending in an interrupt shadow with nothing planned is unsupported too: VMX's entry holds it until after
-    the next instruction where MOV SS made the shadow, and delivers it at once where STI did (§29.7.3), which the
-    view's one bit can't tell apart. Only a VMM-set state reaches it, since the backend's completions clear the
-    shadow, and the run ends with the same unsupported exit;
+  - a breakpoint that DR7 doesn't enable is discarded with nothing planned too: no entry delivers it, and VMX's exit
+    clears it (§30.3.4). It goes at the entry, not at the end of the run, which can enter several times: a guest that
+    enabled the breakpoint in between would take a #DB that never happened. One difference stays: where a guest exits
+    in a MOV SS shadow right after the entry, VMX may keep the bit, and a VMM can read it back;
+  - in an interrupt shadow, the entry checks refuse such a #DB (`entry::spec::debug_in_shadow`), so DispatchVp fails and
+    the VP keeps its state. The backend can't tell when the #DB comes: where MOV SS made the shadow, VMX's entry holds
+    it until after the next instruction, and keeps it over a software event's delivery; where STI did, it delivers the
+    #DB at once, or discards it for that delivery (§29.7.3). The view's one shadow bit doesn't say which. This check
+    reads the guest's state alone, as the interface asks, so it also refuses the #DB where the next entry wouldn't
+    deliver it: before a hardware exception's or INT1's delivery, which would discard it under either shadow, and for a
+    stage B VP that's asleep, or that has an INIT latched, which would clear it: DispatchVp's check comes first. Only a
+    VMM's SetVpRegisters builds that state: nothing is pending while the guest runs, and hv's completions, which leave
+    a single step pending, end the shadow;
   - **A residual:** a #DB that the processor itself holds after MOV SS or POP SS, for a breakpoint on the load, is
     lost where an exit cuts short the delivery of the software interrupt that follows it (CVE-2018-8897's sequence):
     the VMCB doesn't hold it, and the APM doesn't say that it survives the #VMEXIT, so the backend can't see it. VMX
@@ -268,8 +295,11 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   EPT type, an NPT type also combines with the MTRRs that firmware set and hv leaves alone (hv-hwspec's
   `svm::memtype`, with paging on and CR0.CD clear). So firmware's MTRRs cap the cacheability of the root's types:
   memory that they keep uncacheable stays uncacheable, and memory is write-back only where their type is write-back
-  too, whatever the root writes, where EPT's type would replace the MTRRs. Below that cap, a root MTRR write changes
-  the effective type as on EPT. The kernel doesn't widen types by itself at run time, but an administrator can,
+  too, whatever the root writes, where EPT's type would replace the MTRRs. Until the root writes its MTRRs, which
+  under SVM are hv's shadow of the bootstrap processor's at boot, the leaves keep their boot-time types, and the
+  root's accesses get bare metal's types, but for its write-combining over WT, WP, or WB memory, which gets WC+
+  (hv-paging's `lemma_mtrr_typed`, with hv-hwspec's `lemma_bare_metal`). Below firmware's cap, a root MTRR write
+  changes the effective type as on EPT. The kernel doesn't widen types by itself at run time, but an administrator can,
   through /proc/mtrr, and under NPT such a change doesn't reach past firmware's types; KVM on NPT ignores its guests'
   MTRRs altogether.
 - **The root's fetch while its MTRRs are off:** Linux turns its MTRRs off on each CPU while it programs them, which
@@ -298,9 +328,29 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   ([open points](svm-backend.md#open-points)).
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
-- **Width:** the physical-address width, less what memory encryption takes when it's on, which capability discovery
-  requires to be at least 36 bits, as EPT's is, and at most 48 bits for four levels. hv's nested entries never set the
-  encryption bit. The width caps the frame table, as EPT's does.
+- **Width:** the physical-address width, which capability discovery requires to be at least 36 bits, as EPT's is, and of
+  which four levels translate at most 48. It caps the frame table (`root::npt_width`), as EPT's does, so hv starts on
+  processors with more than 48 bits, such as the EPYC 9004 and 9005 series, which have 52. The root reaches no address
+  past it, and its CPUID shows it no more than 48 bits ([CPUID policy](root-partition.md#cpuid-policy)). MMIO that
+  firmware puts there is out of its reach, and hv refuses memory there ([what hv
+  refuses](../bare-metal.md#what-hv-refuses-on-bare-metal)).
+- **Memory encryption** must be off, with one key (SME) or with several (SME-MK). hv-hwspec's model of nested paging
+  covers no other host (`svm::npt`), and with SME-MK, the width's top bits hold a key ID, so that each frame has an
+  address for every key. So each CPU's capability discovery reads SYSCFG (bits 23 and 26), whatever CPUID says, which
+  enumerates the two in different leaves. That covers SEV-SNP too, which SYSCFG takes only with SME (bit 24 with bit
+  23, APM Vol. 2 §3.2.1). hv runs no root where firmware turned the encryption on, and the root can't turn it on later,
+  since hv drops its writes of SYSCFG. Supporting it takes a model of it first, which the owner approves.
+- **Addresses past the walk's reach:** where the CPU has more than 48 physical-address bits, a guest can put addresses
+  of up to 52 bits in its own tables, but the nested walk's four levels translate 48. The APM doesn't say what the CPU
+  then does, so hv-hwspec's `svm::npt` allows both answers: the access faults, or goes where the address's low 48 bits
+  lead. Either way the guest reaches only what hv mapped for it. What hv makes of a fault there depends on what the
+  CPU reports:
+  - The whole address: hv finds no page there (`hv-ept`'s `lookup_in`), and reports an unmapped one to a child's VMM,
+    as for any other address that maps nothing.
+  - Only its low 48 bits: hv may find the page that they name, take the fault for a spurious one, and run the guest
+    again. That costs only the guest's own time.
+  - A reserved bit (EXITINFO1's RSV): hv walks its own tables for the address, finds no entry that sets one, and
+    reports an unmapped address to a child's VMM ([exits](exits-and-interrupts.md)).
 - **Large pages:** 2 MiB always, and 1 GiB where CPUID reports it. The iTLB-multihit rule is for affected Intel
   CPUs, so NPT keeps its large leaves wherever EPT would split them.
 
@@ -317,6 +367,12 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   (TLB_CONTROL 1). That happens when the CPU runs out of ASIDs, which starts a new generation, and for a flush of
   everything. A CPU hands out at most 255 ASIDs per generation, whatever its ASID count, so a small table records
   exactly what each one stands for; the cost is a flush of every ASID per 255 fresh ones.
+- **A change of a guest's paging registers takes a fresh ASID too,** where hv must flush for it: VMRUN loads CR0, CR3,
+  CR4, and EFER without flushing. The APM has a VMM flush where it changes CR0's PG, CD, NW, or WP, CR3, CR4's PGE,
+  PAE, or PSE, or EFER's NXE, LMA, or LME (§15.16), and a processor also flushes where a MOV sets CR4.PKE or clears
+  CR4.PCIDE (§5.5.3). The block gives up its ASID with the change itself (`Block::write`), so it holds whoever makes
+  the change: the backend as it completes a guest's write, `hv-vp`, the VMM, or an INIT. A guest that toggles CR4.PGE
+  to flush thus takes one ASID a toggle. Linux does that only on CPUs without INVPCID.
 - **The deferral is sound** only because nothing runs in a guest ASID before the CPU's next VMRUN. The backend's
   flush states and proves it, so a later path into a guest can't break it silently. hv's own translations aren't in
   a guest ASID and are flushed as today.
@@ -407,10 +463,23 @@ processor model, and `o1` takes them from a cache model generic over the backend
     dropped table's entries aren't present, so those writes change nothing (`npt::cache::lemma_walk_write`).
   - EPT's walks write nothing, since hv leaves EPT's accessed and dirty flags off (EPTP bit 6, hv-hwspec's `ept`).
 
-The invalidation protocol's steps keep their meaning. hv keeps no CPU's nested roots at hand, so each of the protocol's
-flushes, a CPU's own before it enters a partition and a purge, which another CPU asks for by NMI, flushes every
-partition that the CPU caches (`shootdown`'s `OwnTlb`):
-- **VMX:** INVEPT all-context, in hv or in the NMI.
+  The model names the hardware relation of one such write (`writes`): hv-hwspec's `guest_writes` under VMX, and under
+  SVM, word by word, `svm_may_access`'s writes or `npt_walk_may_write`. Each word that one changes is one that
+  `may_write` or `walk_write` allows (`lemma_writes`). And what a guest may write reads physical memory only through
+  hv's tables: two physical memories that hold the current memory and read the dropped tables as not present let it
+  write the same frames (`lemma_may_write_kept`, which is `lemma_translate_kept` under each root), so a run of writes
+  that miss the tables is judged against the memory before it. hv-partition does so over a trace of such writes
+  (`cpus_wrote`, `lemma_cpus_wrote`), and `lemma_system_writes` takes a trace whose steps are such writes, devices'
+  writes, or writes that miss every table (`memory_steps`). That memory changes in no other way while no CPU holds the
+  partition table's lock is trusted (docs/TRUSTED.md, hv's run loop through a hold, its clause (5)).
+
+The invalidation protocol's steps keep their meaning. Each CPU's part of the protocol keeps the nested root that it
+took for each partition, the root of the block that it enters the partition with, under which its proofs show the
+processor caches the partition's translations alone. A CPU's own flush of a partition before it enters it names
+that root, and a purge, which another CPU asks for by NMI, flushes every partition that the CPU caches
+(`shootdown`'s `OwnTlb`):
+- **VMX:** INVEPT single-context with that root's pointer for a partition's flush, or all-context where the processor
+  refuses that, and all-context for a purge, in hv or in the NMI.
 - **SVM:** a store of a request for a flush of every ASID in the CPU's flush cell (#1828), since the NMI can't touch
   the pool, which hv may be using when it comes. Only the CPU itself stores its own request. Before each VMRUN, a
   re-entry's included, the CPU takes the request with GIF clear, before its `assign` (`Cpu::take_flush_request`,

@@ -19,7 +19,7 @@ use hv_abi_verus::policy::{
 #[cfg(verus_only)]
 use hv_abi_verus::{event::call_code::ASSERT_INTERRUPT, vp::call_code::SET_VP_STATE};
 use hv_abi_verus::{
-    event::call_code::TRANSLATE_GVA,
+    event::call_code::{ASSERT_VIRTUAL_INTERRUPT, TRANSLATE_GVA},
     policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID},
     vp::call_code::{CREATE_VP, DELETE_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS},
 };
@@ -28,7 +28,7 @@ use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::control;
 #[cfg(verus_only)]
 use hv_hypercall::handler::Model;
-use hv_hypercall::handler::VpCalls;
+use hv_hypercall::handler::{VpCallResult, VpCalls};
 use hv_hypercall::page::{Page, read_u16, read_u32, read_u64, write_u64};
 use hv_hypercall::vmcall::VmcallRegs;
 #[cfg(verus_only)]
@@ -45,8 +45,6 @@ use hv_spec::abi::encode::{cpuid_results, le_bytes};
 use hv_spec::abi::reset_value;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
-#[cfg(verus_only)]
-use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
@@ -61,6 +59,8 @@ use hv_spec::prim::{Regs, VpRef};
 use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::{CpuidKey, Vp};
+#[cfg(verus_only)]
+use hv_spec::system::lock::{runs_lag, runs_settle};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -71,6 +71,7 @@ use crate::partition::Reason;
 #[cfg(verus_only)]
 use crate::partition::vp::spec::{addressed_at, valid_all};
 use crate::partition::{Error, Partitions};
+use crate::ports::interrupt::{FinalizedInterrupts, SetupInterrupts};
 #[cfg(verus_only)]
 use crate::ports::spec::cpuid_of;
 use crate::ports::vps::CpuidEntry;
@@ -244,7 +245,7 @@ fn write_u32(page: &mut Page, off: usize, v: u32)
     page[off + 2] = (v >> 16u32) as u8;
     page[off + 3] = (v >> 24u32) as u8;
     proof {
-        proofs::lemma_le_u32_bytes(v);
+        hv_spec::abi::encode::proofs::lemma_le_u32_bytes(v);
         assert(page@ =~= old(page)@.take(off as int) + le_bytes(v as nat, 4) + old(page)@.skip(
             off + 4,
         ));
@@ -294,6 +295,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         proof {
             proofs::lemma_max_vps();
+            super::proofs::lemma_abi_properties();
         }
         let (r, post) = self.create_vp(p, index, run_page, pre);
         proof {
@@ -626,7 +628,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).refines(r.1@),
             final(self).kept(old(self)),
             runs_settle(pre@, r.2@, me as nat),
-            r.3@ == r.1@ || runs_settle(r.1@, r.3@, me as nat),
+            r.3@ == r.1@ || runs_lag(r.1@, r.3@, me as nat),
             forall|i: Inputs|
                 i.rdx == rdx && i.r8 == r8 && call_code(i.rcx) == value(DELETE_VP) ==> simple_ran(
                     r.2@,
@@ -679,7 +681,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            r.5@ == r.2@ || runs_lag(r.2@, r.5@, me as nat),
             forall|i: Inputs|
                 i.page == input@ && i.registers == r.6@ && i.guest == r.7@ && call_code(i.rcx)
                     == value(TRANSLATE_GVA) ==> {
@@ -883,6 +885,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -940,6 +943,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -1002,6 +1006,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             // The class 2 codes left are the state calls'.
@@ -1051,6 +1056,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -1099,6 +1105,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -1169,6 +1176,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
             vp_checked(pre@, regs),
             call_code(regs.rcx as nat) / 0x100 == 3,
+            call_code(regs.rcx as nat) != value(ASSERT_VIRTUAL_INTERRUPT),
         ensures
             final(self).refines(r.2@),
             final(self).kept(old(self)),
@@ -1184,6 +1192,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             control: Seq::empty(),
             registers: Seq::empty(),
             guest: Map::empty(),
+            tsc: 0,
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -1214,8 +1223,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The policy calls (class 4), which `vp_call` hands over, by call code.
-    // Four adapters' contracts over hv-spec's whole decoding need more than the crate's budget.
-    #[verifier::rlimit(30)]
     fn policy_call(
         &mut self,
         pre: Ghost<State>,
@@ -1238,65 +1245,56 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, _cpu@, regs, input@, final(output)@, r),
     {
-        proof {
-            lemma_runs_settle_refl(pre@, _cpu@);
-        }
         let code = control::code(regs.rcx);
-        let ghost w = Inputs {
-            rcx: regs.rcx as nat,
-            rdx: regs.rdx as nat,
-            r8: regs.r8 as nat,
-            page: input@,
-            state: Seq::empty(),
-            control: Seq::empty(),
-            registers: Seq::empty(),
-            guest: Map::empty(),
-        };
+        let ghost w = proofs::policy_inputs(regs, input@);
         proof {
             proofs::lemma_vp_codes(pre@, w);
         }
         if code == GET_SUPPORTED_CPUID.0 {
             let (st, len, out) = self.supported_cpuid_call(pre, input, output);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_vp_ran(pre@, pre@, pre@, _cpu@, w, hc, st, out@, output@, len as nat);
+                proofs::lemma_policy_ran(
+                    pre@,
+                    _cpu@,
+                    regs,
+                    input@,
+                    output@,
+                    (st, len, pre, out, pre, pre),
+                );
             }
             (st, len, pre, out, pre, pre)
         } else if code == SET_VP_CPUID.0 {
             let (st, post) = self.cpuid_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         } else if code == SET_MSR_POLICY.0 {
             let (st, post) = self.msr_policy_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         } else {
             let (st, post) = self.hypercall_policy_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         }
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Partitions<
-    A,
-    S,
-    E,
-    I,
-    V,
-> {
+impl<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: SetupInterrupts + FinalizedInterrupts,
+> VpCalls for Partitions<A, S, E, I, V> {
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
@@ -1304,18 +1302,29 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Pa
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (r: VpRan) {
+    ) -> (r: VpCallResult) {
         proof {
             V::lemma_abi();
             proofs::lemma_values_valid::<V>();
         }
-        if control::code(regs.rcx) < 0x300 {
+        if control::code(regs.rcx) == ASSERT_VIRTUAL_INTERRUPT.0 {
+            let r = self.virtual_interrupt_call(pre, cpu, input, output);
+            proof {
+                proofs::lemma_asserted(pre@, cpu as nat, regs, input@, output@, r);
+            }
+            return r;
+        }
+        let r = if control::code(regs.rcx) < 0x300 {
             self.object_call(pre, cpu, regs, input, output)
         } else if control::code(regs.rcx) < 0x400 {
             self.event_call(pre, cpu, regs, input, output)
         } else {
             self.policy_call(pre, Ghost(cpu as nat), regs, input, output)
+        };
+        proof {
+            proofs::lemma_no_holds(cpu as nat, regs, input@, output@, r);
         }
+        (r.0, r.1, r.2, r.3, r.4, r.5, Ghost(Map::empty()))
     }
 }
 

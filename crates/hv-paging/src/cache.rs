@@ -25,7 +25,9 @@
 //! - a guest-linear mapping (`linear`) reaches the frame of such a translation (`lemma_linear`);
 //! - a guest's write goes through one of those (`may_write`, `lemma_may_write`), and the
 //!   processor's own writes to the tables that it walks leave hv's as they are (`walk_write`,
-//!   `lemma_walk_write`).
+//!   `lemma_walk_write`). Each write that the processor makes for its guest is one of those, as
+//!   its backend's hardware model says (`writes`, `lemma_writes`), and what a guest may write
+//!   reads physical memory only through hv's tables (`lemma_may_write_kept`).
 //!
 //! hv's entry into a guest makes its context's tags stand for its root (`enters`, `lemma_enters`),
 //! and while the guest runs, the processor's fills and its own evictions (`drops`) keep them so
@@ -502,6 +504,41 @@ pub trait CacheModel {
         v: u64,
     ) -> bool;
 
+    /// Whether physical memory `post` can follow `pre` through one write that a processor that runs
+    /// a guest in context `ctx`, caching `s`, makes, as its backend's hardware model says: the
+    /// guest's, explicit or implicit in its instructions, or the processor's own walks'.
+    spec fn writes(
+        pre: PhysMem,
+        post: PhysMem,
+        caps: Self::Caps,
+        s: Self::State,
+        ctx: Self::Ctx,
+    ) -> bool;
+
+    /// Each word that such a write changes is in a frame that the guest may write (`may_write`),
+    /// or is one that the processor's walks may write (`walk_write`).
+    proof fn lemma_writes(
+        pre: PhysMem,
+        post: PhysMem,
+        caps: Self::Caps,
+        s: Self::State,
+        ctx: Self::Ctx,
+        a: u64,
+    )
+        requires
+            Self::writes(pre, post, caps, s, ctx),
+            post(a) != pre(a),
+        ensures
+            Self::may_write(pre, caps, s, ctx, a) || Self::walk_write(
+                pre,
+                caps,
+                s,
+                ctx,
+                a,
+                post(a),
+            ),
+    ;
+
     /// What the processor's walk translates `gpa` to is what the format's walk of the memory finds:
     /// the page that holds `phys(tr, gpa)`, with `tr`'s rights, by a walk that reads only
     /// well-formed entries, of an address below 2^48.
@@ -665,6 +702,45 @@ pub trait CacheModel {
             Self::walk_write(pm, caps, s, ctx, a, v),
         ensures
             v == pm(a),
+    ;
+
+    /// What a guest may write reads physical memory only through hv's tables: what physical memory
+    /// `pm2`, which also holds the current memory and reads the tables in `dead` as not present,
+    /// lets it write, `pm` does too. Its walks read the current memory, and what it resumes below a
+    /// cached link reads the current memory or a dropped table.
+    proof fn lemma_may_write_kept(
+        s: Self::State,
+        h: Seq<Map<u64, Seq<u64>>>,
+        n: int,
+        fi: int,
+        dead: Set<u64>,
+        caps: Self::Caps,
+        ctx: Self::Ctx,
+        max_leaf: nat,
+        max_phys: u64,
+        pm: PhysMem,
+        pm2: PhysMem,
+        a: u64,
+    )
+        requires
+            Self::ptr_ok(Self::ptr(ctx), caps, max_leaf, max_phys),
+            0 <= fi <= n < h.len(),
+            forall|k: int|
+                fi <= k <= n ==> #[trigger] walks_ok::<Self::F>(
+                    h[k],
+                    Self::root(Self::ptr(ctx)),
+                    max_leaf,
+                    max_phys,
+                ),
+            Self::ok(s, h, n, fi, dead, caps, Self::ptr(ctx)),
+            Self::current(s, ctx),
+            agrees(pm, h[n]),
+            Self::dead_ok(pm, dead),
+            agrees(pm2, h[n]),
+            Self::dead_ok(pm2, dead),
+            Self::may_write(pm2, caps, s, ctx, a),
+        ensures
+            Self::may_write(pm, caps, s, ctx, a),
     ;
 
     /// The processor's own evictions only evict.

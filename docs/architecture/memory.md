@@ -50,7 +50,7 @@ direct map uses 1 GiB and 2 MiB pages wherever its ranges allow, with 4 KiB page
 go through IA32_PAT, which hv sets before it loads the tables. Its entries 0 to 3 hold their power-up types (WB,
 WT, UC-, and UC), and entries 4 and 5 hold WC and WP, so that NPT's leaves, which take their memory types from
 this PAT, can have every type. hv's own entries use only entry 0, WB, and entry 3, UC. The entry tables map
-everything through entry 0 too, so the MTRRs keep deciding the types of
+all memory through entry 0 too, and only MMIO past it through entry 3, so the MTRRs keep deciding the types of
 the memory that both map: no page goes from write-back, the only type that can leave dirty cache lines, to another
 type, and the switch needs no cache flush. The AP start-up pages aren't executable in hv's tables: only the APs'
 start-up tables run them.
@@ -87,6 +87,16 @@ that the root may reach, each run with the EPT memory type that the host's physi
 frame maps at its own guest-physical address, readable, writable, and executable, with IPAT clear, so the
 root's PAT combines with the EPT memory type as it would with MTRRs. The tables are 4-level, below 256 TiB, and
 use 1 GiB and 2 MiB pages wherever the processor and the runs allow.
+
+The map reaches each frame at one address, even where memory encryption gives it several. Where firmware turned on
+Intel's multi-key memory encryption (TME-MK), the top bits of a physical address choose the key, and only the bits
+below them choose the memory (SDM Vol. 3C §35.2), so every frame answers at an address for each key, programmed or
+not. hv leaves all of those bits out of its physical-address width, as VMX discovery counts them in
+`IA32_TME_ACTIVATE` (hv-vmx's `caps::spec::keyid_bits`). So the frame table ends below them, and the EPT maps no
+address with one of them set, at which hv's own frames would pass for MMIO. The root can't change the count, since
+its writes of that MSR raise #GP, and a CPU with another count than the bootstrap processor's runs no guests. Where
+the key IDs leave fewer than 36 bits, the least that a child's EPT takes, hv runs no root. Under SVM, it runs none
+with memory encryption on ([nested paging](svm-events-and-paging.md#nested-paging)).
 
 What's verified: the builder's check accepts exactly the runs that it can map (aligned, sorted, disjoint, below
 MAXPHYADDR and 256 TiB, with a memory type that EPT defines), and the builder returns tables whose view maps
@@ -179,7 +189,9 @@ RMRRs and ACPI ranges `Reserved`, and the MMIO it keeps `Hv`. The table takes 2 
 the first 4 GiB, or up to the end of RAM and hv's own memory if that's higher, holes included. Every frame above the
 span is `Reserved` and takes nothing, including the reserved and MMIO ranges that a memory map may list above its
 RAM, such as the HyperTransport hole that AMD platforms reserve just below 1 TiB, which would otherwise cost the
-table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. If MMIO that hv must keep,
+table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. The table ends where the
+root's EPT or NPT does, at 48 address bits at most. hv leaves out what reaches past that end and holds no memory, but
+it refuses memory there ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). If MMIO that hv must keep,
 such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
 root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
 when an RMRR shares a frame with an IOMMU's registers, which hv keeps from the devices that the RMRR serves, or when
@@ -310,8 +322,8 @@ Why it's safe: a dispatch publishes which CPU runs the VP before it reads the pa
 unmap bumps the generation before it looks for running CPUs. So either the unmap sees a CPU and kicks it, or that
 CPU sees the new generation and flushes before it enters the child. An idle CPU's stale entries are tagged with P's
 EPT root (its EPTRTA) and can't be used outside P, and an EPT root is reused only after the retire protocol has
-invalidated it on every CPU (T4). The VPID doesn't keep partitions apart: all children share one
-([world switch](partitions-and-world-switch.md#vmcs-migration)).
+invalidated it on every CPU (T4). The VPID doesn't keep partitions apart: VPs of partitions 255 identifiers apart
+share VPIDs ([world switch](partitions-and-world-switch.md#vmcs-migration)).
 Process teardown follows the same path.
 
 - The reps of one VMCALL execution share one invalidation, which hv carries out before the execution returns and
@@ -327,10 +339,13 @@ Process teardown follows the same path.
 - A CPU acks from hv's NMI handler too, which refreshes the partition that the CPU publishes: the root, from a
   root exit until the next entry, so a CPU that waits in hv, for the lock for example, still acks. The CPU that
   waits serves itself rather than kick itself, and an NMI that interrupts a CPU's own check before an entry
-  leaves its work to the CPU, which does it right after. In v0 a CPU that is behind invalidates all of its EPT
-  translations (INVEPT, all contexts), since hv keeps no CPU's EPT roots at hand. A purge round asks each CPU with
-  a flag and a kick, and the deleting CPU purges for a CPU that wasn't online when hv started the protocol, which
-  never runs a partition.
+  leaves its work to the CPU, which does it right after. A CPU that is behind invalidates the partition's EPT root
+  alone (INVEPT, single context): before each entry, it hands its part of the protocol the nested root of the
+  block that it enters, which keeps it as the partition's, and its proofs show that the CPU caches the
+  partition's translations under that root alone. The processor refusing a single-context INVEPT, which hv
+  requires of every CPU that runs guests, would make it invalidate every context instead. A purge round asks each
+  CPU with a flag and a kick to invalidate every context, and the deleting CPU purges for a CPU that wasn't online
+  when hv started the protocol, which never runs a partition.
 
 ## Deposits and withdrawals
 
@@ -390,7 +405,9 @@ sequenceDiagram
   So whatever takes a page for metadata initializes it.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, the root's metadata, and a fixed slot for each partition up to the cap that `hv.toml`
-  sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state.
+  sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state, which
+  holds 8 bytes on each CPU for the generation that the CPU last flushed and 8 for the root that it took, so 1 KiB
+  on hv's most CPUs, 64, beside the partition's generation word and slot.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
   hypercall path never allocates, and returning a page to the pool can't fail. By default, the capacity is 1/64 of
   the root's RAM frames, and an `hv.toml` key overrides it: with 64 GiB of RAM, the pool holds up to 1 GiB. The

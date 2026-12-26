@@ -17,7 +17,7 @@ use std::fmt::Write;
 
 use anyhow::{Context, Result};
 use hv_acpi::madt::Madt;
-use hv_smp::topology::{self, MAX_CPUS};
+use hv_smp::topology::{self, Leaves, Level, MAX_CPUS, UnknownTopology};
 use serde::Serialize;
 
 use crate::Ctx;
@@ -33,22 +33,25 @@ pub const STOPPED: &str = "hv stops before this check";
 
 /// hv's refusal checks, in the order that hv runs them (docs/bare-metal.md, "Check ids"), each
 /// with whether its refusal stops hv, and why it's `unknown` if no area predicts it.
-const CHECKS: [(&str, bool, &str); 26] = [
+const CHECKS: [(&str, bool, &str); 29] = [
     ("bootinfo", true, REPLAY),
     ("locks-host-bridge", true, REPLAY),
     ("locks-closed", true, REPLAY),
     ("locks-smrr-tseg", true, REPLAY),
     ("acpi-tables", true, LATER),
+    ("acpi-wsmt", true, LATER),
     ("survey-smt", false, LATER),
-    ("survey-cpus", false, LATER),
+    ("survey-cpus", true, LATER),
     ("survey-tsc", true, LATER),
-    ("acpi-sleep", true, LATER),
     ("dmar-present", true, REPLAY),
     ("dmar-table", true, REPLAY),
     ("dmar-units", true, REPLAY),
     ("dmar-unit-count", true, REPLAY),
     ("dmar-unit-window", true, REPLAY),
+    ("dmar-own-units", true, REPLAY),
+    ("acpi-sleep", true, LATER),
     ("frame-table", true, REPLAY),
+    ("x2apic", true, LATER),
     ("vtd-pool-reach", true, REPLAY),
     ("vtd-clflush", true, REPLAY),
     ("vtd-units", true, REPLAY),
@@ -58,8 +61,8 @@ const CHECKS: [(&str, bool, &str); 26] = [
     ("root-maxphyaddr", true, REPLAY),
     ("root-ept", true, REPLAY),
     ("acpi-root-view", false, LATER),
-    ("x2apic", true, LATER),
     ("locks-smrr-cpus", true, LATER),
+    ("mitigations", true, LATER),
 ];
 
 /// An area of checks: its predictions, and the ids that it predicts, which are `unknown` if it
@@ -151,8 +154,8 @@ pub struct Cpus {
     pub ids: Option<Vec<u32>>,
     /// The bootstrap processor's x2APIC ID.
     pub bsp: u32,
-    /// The low ID bits that number a core's threads, if CPUID gives them.
-    pub thread_bits: Option<u32>,
+    /// The low ID bits that number a core's threads, if CPUID gives them, or why it doesn't.
+    pub thread_bits: Result<u32, UnknownTopology>,
     /// How many more processors the MADT lists than hv runs on, once `ids` lists them.
     pub more: usize,
     /// How many enabled processors the MADT lists.
@@ -160,9 +163,10 @@ pub struct Cpus {
 }
 
 impl Cpus {
-    /// Whether the CPU whose x2APIC ID is `id` runs a root vCPU.
+    /// Whether the CPU whose x2APIC ID is `id` runs a root vCPU with SMT off: no `hv.toml` that
+    /// xtask writes on a ladder stick sets `smt`, and the probe reads none.
     pub fn root(&self, id: u32) -> bool {
-        topology::runs_root_with(id, self.bsp, self.thread_bits)
+        topology::runs_root_with(id, self.bsp, self.thread_bits.ok())
     }
 
     /// Why the probe predicts nothing that hv's list of CPUs decides, when it has no list.
@@ -178,9 +182,16 @@ pub fn cpus_of(ctx: &Ctx, madt: &Madt) -> Result<Cpus> {
         (ctx.cpu.cpuid(0, leaf, 0))
             .with_context(|| format!("failed to read CPUID leaf {leaf:#x} on CPU 0"))
     };
-    let (max, leaf_1, [eax, ebx, ecx, edx]) = (leaf(0)?[0], leaf(1)?, leaf(0xb)?);
-    let thread_bits = topology::thread_bits_from_cpuid(max, eax, ebx, ecx);
-    let bsp = topology::apic_id_from_cpuid(max, ebx, edx, leaf_1[1]);
+    let (max, leaf_1, leaf_0b) = (leaf(0)?[0], leaf(1)?, leaf(0xb)?);
+    let level = |[eax, ebx, ecx, _]: [u32; 4]| Level { eax, ebx, ecx };
+    let thread_bits = topology::thread_bits_from_cpuid(&Leaves {
+        max_basic: max,
+        max_extended: leaf(0x8000_0000)?[0],
+        leaf_0b: level(leaf_0b),
+        leaf_1f: level(leaf(0x1f)?),
+        leaf_8000_0026: level(leaf(0x8000_0026)?),
+    });
+    let bsp = topology::apic_id_from_cpuid(max, leaf_0b[1], leaf_0b[3], leaf_1[1]);
     let processors: Vec<u32> = (madt.entries())
         .filter_map(|entry| entry.enabled_processor())
         .collect();
@@ -193,7 +204,7 @@ pub fn cpus_of(ctx: &Ctx, madt: &Madt) -> Result<Cpus> {
     };
     if processors.len() <= MAX_PROCESSORS {
         let mut ids = vec![0; MAX_CPUS];
-        let (count, more) = topology::list(&processors, bsp, thread_bits, &mut ids);
+        let (count, more) = topology::list(&processors, bsp, thread_bits.ok(), &mut ids);
         ids.truncate(count);
         (cpus.ids, cpus.more) = (Some(ids), more);
     }

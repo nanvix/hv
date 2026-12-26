@@ -64,13 +64,16 @@ pub struct Inputs {
     /// that it read, by guest-physical address. The model doesn't track memory contents, so, like
     /// the pages above, this is an input; the walk's result is a function of it (`translate`).
     pub guest: Map<nat, nat>,
+    /// For the calls on a VP's `APIC` state, the host's TSC as hv read it, which the timer's clock
+    /// follows (`apic::timer_clock`). The model leaves out the host's TSC, so it may be any value.
+    pub tsc: u64,
 }
 
 /// The shape of a call's encoding.
 pub enum Form {
     /// The input is in the input page, and the output, if `output`, in the output page.
     Simple { output: bool },
-    /// The inputs and outputs are in RDX and R8.
+    /// In registers: the inputs in RDX and R8, and DispatchVp's outcome in RDX.
     Fast,
     /// Up to `max` reps. The input page holds a header of `header` bytes and then, if `element`,
     /// 8 bytes per rep; the output page, if `output`, holds 8 bytes per rep.

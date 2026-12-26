@@ -39,10 +39,15 @@ use hv_hwspec::svm::npt::NptCaps;
 use hv_hwspec::svm::tlb::SvmTlbState;
 use hv_hwspec::tlb::TlbState;
 
+use crate::msr::Written;
+#[cfg(verus_only)]
+use crate::msr::switched;
 use crate::svm::{Entry as SvmEntry, Gprs as SvmGprs, Kick, Switch as SvmSwitch};
 use crate::vmx::{
     Entry as VmxEntry, Gprs as VmxGprs, InveptType, InvvpidType, Switch as VmxSwitch, VmFail,
 };
+#[cfg(verus_only)]
+use crate::vmx::{gave, invept_ran, invvpid_ran, wrote};
 #[cfg(verus_only)]
 use hv_hwspec::addr::AccessKind;
 #[cfg(verus_only)]
@@ -223,7 +228,7 @@ pub ghost enum Activity {
     Host,
     /// A guest in VMX non-root operation, with the processor's current VMCS.
     Guest,
-    /// A guest under SVM (APM §15.5): `vmrun` ran the VMCB at `vmcb` with controls `controls`,
+    /// A guest under SVM (APM §15.5): `vmrun_guest` ran the VMCB at `vmcb` with controls `controls`,
     /// and loads back the state that VMLOAD moves from the VMCB at `host` at #VMEXIT. VMRUN saved
     /// the host's state `saved`, and `entered` tells whether its checks passed and the guest ran.
     SvmGuest { vmcb: PhysAddr, host: PhysAddr, saved: Saved, entered: bool, controls: SvmControls },
@@ -1343,7 +1348,7 @@ impl State {
     }
 
     /// A VMRUN through `svm_enter` of the VMCB at `vmcb`, with the host's VMLOAD state in the VMCB
-    /// at `host`, and with outcome `outcome` (`vmrun`). The trampoline clears GIF, and sets it
+    /// at `host`, and with outcome `outcome` (`vmrun_guest`). The trampoline clears GIF, and sets it
     /// again if a gate keeps it from entering. Otherwise it may send an NMI and write
     /// IA32_SPEC_CTRL and IA32_DEBUGCTL, which change nothing that the model tracks, loads the
     /// guest's VMLOAD state, and sets RFLAGS.IF; then VMRUN saves the host's state in the host
@@ -2147,7 +2152,9 @@ pub fn wbinvd()
     unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
 }
 
-/// Sets XCR0 to `value` (`xsetbv` with ECX = 0).
+/// Sets XCR0 to `value` (`xsetbv` with ECX = 0). Verified code can't call it: hv's proofs take what a
+/// processor holds in XCR0 from a token (hv-virt's `Held`), which only the calls that take it along
+/// may change (T6). Those are hv's glue's, which isn't verified.
 ///
 /// Modeled by `State::xsetbv`.
 ///
@@ -2158,6 +2165,8 @@ pub fn wbinvd()
 /// the XSAVE states that `value` enables: they change what `xsave` and its variants write.
 #[verifier::external_body]
 pub unsafe fn xsetbv(value: u64)
+    requires
+        false,
     opens_invariants none
     no_unwind
 {
@@ -2258,7 +2267,8 @@ pub unsafe fn read_msr(msr: u32) -> u64
     (u64::from(high) << 32) | u64::from(low)
 }
 
-/// Writes `value` to the MSR `msr`.
+/// Writes `value` to the MSR `msr`, and returns the write's record. IA32_DEBUGCTL (1D9H) takes only 0
+/// here, hv's own value, on which the guests' entries under SVM count.
 ///
 /// Modeled by `State::write_msr`.
 ///
@@ -2270,7 +2280,13 @@ pub unsafe fn read_msr(msr: u32) -> u64
 /// task-state segment, its stacks, and the GS base, which locates its per-CPU data. hv has no user
 /// mode and runs neither SYSCALL nor SYSENTER, so their MSRs aren't part of that state.
 #[verifier::external_body]
-pub unsafe fn write_msr(msr: u32, value: u64)
+pub unsafe fn write_msr(msr: u32, value: u64) -> (w: Tracked<Written>)
+    requires
+        !switched(msr),
+        msr == 0x1d9 ==> value == 0,
+    ensures
+        w@.msr() == msr,
+        w@.value() == value,
     opens_invariants none
     no_unwind
 {
@@ -2286,6 +2302,7 @@ pub unsafe fn write_msr(msr: u32, value: u64)
             options(nostack, preserves_flags),
         );
     }
+    Tracked::assume_new()
 }
 
 /// Writes `value` to the MSR `msr` if the processor takes it, and returns whether it did. A write
@@ -2302,6 +2319,8 @@ pub unsafe fn write_msr(msr: u32, value: u64)
 /// the fixups.
 #[verifier::external_body]
 pub unsafe fn try_write_msr(msr: u32, value: u64) -> bool
+    requires
+        !switched(msr),
     opens_invariants none
     no_unwind
 {
@@ -2891,11 +2910,14 @@ pub unsafe fn vmptrld(vmcs: u64) -> Result<(), VmFail>
     vmx_status(cf, zf)
 }
 
-/// Reads the field with encoding `field` of the current VMCS (§33.3 VMREAD, Appendix B).
+/// Reads the field with encoding `field` of the current VMCS (§33.3 VMREAD, Appendix B), and
+/// shows that the read gave its value (`gave`).
 ///
 /// Modeled by `State::vmread`.
 #[verifier::external_body]
-pub fn vmread(field: u32) -> Result<u64, VmFail>
+pub fn vmread(field: u32) -> (r: Result<u64, VmFail>)
+    ensures
+        r matches Ok(value) ==> gave(field, value),
     opens_invariants none
     no_unwind
 {
@@ -2917,7 +2939,7 @@ pub fn vmread(field: u32) -> Result<u64, VmFail>
 }
 
 /// Writes `value` to the field with encoding `field` of the current VMCS (§33.3 VMWRITE,
-/// Appendix B).
+/// Appendix B), and shows that it did (`wrote`).
 ///
 /// Modeled by `State::vmwrite`.
 ///
@@ -2927,7 +2949,9 @@ pub fn vmread(field: u32) -> Result<u64, VmFail>
 /// guest-state fields keep every guest within what it may use: memory (EPT), ports and MSRs (the
 /// bitmaps), and events.
 #[verifier::external_body]
-pub unsafe fn vmwrite(field: u32, value: u64) -> Result<(), VmFail>
+pub unsafe fn vmwrite(field: u32, value: u64) -> (r: Result<(), VmFail>)
+    ensures
+        r is Ok ==> wrote(field, value),
     opens_invariants none
     no_unwind
 {
@@ -3025,11 +3049,14 @@ fn vmx_entry(r: u64) -> Result<VmxEntry, VmFail> {
 }
 
 /// Invalidates the translations derived from EPT that `kind` names, on this processor (§33.3
-/// INVEPT); `eptp` is the EPT pointer of a single-context invalidation.
+/// INVEPT); `eptp` is the EPT pointer of a single-context invalidation. It shows that it did
+/// (`invept_ran`).
 ///
 /// Modeled by `State::invept`.
 #[verifier::external_body]
-pub fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail>
+pub fn invept(kind: InveptType, eptp: u64) -> (r: Result<(), VmFail>)
+    ensures
+        r is Ok ==> invept_ran(kind, eptp),
     opens_invariants none
     no_unwind
 {
@@ -3058,11 +3085,13 @@ pub fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail>
 }
 
 /// Invalidates the translations by VPID that `kind` names, on this processor (§33.3 INVVPID):
-/// those under `vpid`, or at linear address `addr` under it.
+/// those under `vpid`, or at linear address `addr` under it. It shows that it did (`invvpid_ran`).
 ///
 /// Modeled by `State::invvpid`.
 #[verifier::external_body]
-pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> Result<(), VmFail>
+pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> (r: Result<(), VmFail>)
+    ensures
+        r is Ok ==> invvpid_ran(kind, vpid, addr),
     opens_invariants none
     no_unwind
 {
@@ -3144,7 +3173,7 @@ pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> Result<(), VmFail>
 ///
 /// # Safety
 ///
-/// As for its caller, `vmrun`.
+/// As for its caller, `vmrun_guest`.
 #[verifier::external]
 // `#[unsafe(naked)]`, spelled so that verusfmt 0.7.4 can parse it.
 #[cfg_attr(all(), unsafe(naked))]
@@ -3364,8 +3393,9 @@ unsafe extern "sysv64" fn svm_enter(
 /// Runs the guest of the VMCB at physical address `vmcb`, with its general-purpose registers from
 /// `gprs` (§15.5), unless `gate` holds a value other than 0 (`None` for no gate), with the
 /// mitigations that `switch` turns on, and kicking this CPU itself with `kick` (`None` for no
-/// kick), as `svm_enter` describes. Returns `Gated` if the gate kept hv from entering, and
-/// otherwise `Exited` at the guest's next #VMEXIT (§15.6), with:
+/// kick), as `svm_enter` describes. The names of both are restricted (docs/TRUSTED.md). Returns
+/// `Gated` if the gate kept hv from entering, and otherwise `Exited` at the guest's next #VMEXIT
+/// (§15.6), with:
 /// - the guest's registers in `gprs`, but for RAX and RSP, which #VMEXIT saved in the VMCB;
 /// - the state that VMLOAD and VMSAVE move (§15.5.2) saved in the VMCB, and hv's loaded back from
 ///   the VMCB at `host`;
@@ -3389,7 +3419,9 @@ unsafe extern "sysv64" fn svm_enter(
 ///   trampoline's own CLGI then leaves as it is.
 /// - `vmcb` is the 4-KByte-aligned physical address of a VMCB whose controls and state keep the
 ///   guest within what it may use, and which no other CPU uses until this returns. With `kick`,
-///   its controls intercept NMIs.
+///   its controls intercept NMIs. If they intercept SMIs, all of the guest's port I/O exits: with
+///   an SMI pending that one of its I/O instructions raised, "the effect of executing STGI in the
+///   hypervisor is undefined" (§15.22.3).
 /// - `host` is the 4-KByte-aligned physical address of this CPU's host VMCB, which holds hv's
 ///   state as `vmsave` stored it on this CPU.
 /// - The processor supports what `switch` turns on: IA32_SPEC_CTRL, which holds
@@ -3401,7 +3433,7 @@ unsafe extern "sysv64" fn svm_enter(
 /// - With `kick`, the local APIC is in x2APIC mode, `kick.apic_id` is its x2APIC ID, and
 ///   `kick.flag` is the CPU's kick flag.
 #[verifier::external_body]
-pub unsafe fn vmrun(
+pub unsafe fn vmrun_guest(
     gprs: &mut SvmGprs,
     vmcb: u64,
     host: u64,
@@ -3470,8 +3502,8 @@ pub unsafe fn vmsave(vmcb: u64)
 ///
 /// # Safety
 ///
-/// EFER.SVME is set, and the caller reaches `vmrun` on every path from here, without waiting for
-/// anything that an NMI, an interrupt, or an SMI would bring.
+/// EFER.SVME is set, and the caller reaches `vmrun_guest` on every path from here, without waiting
+/// for anything that an NMI, an interrupt, or an SMI would bring.
 #[verifier::external_body]
 pub unsafe fn clgi()
     opens_invariants none
@@ -3640,6 +3672,180 @@ macro_rules! nmi_entry {
             bhb = sym $bhb,
             spec_ctrl = const $crate::hardware::IA32_SPEC_CTRL,
             handle = sym $handle,
+        );
+    };
+}
+
+/// Defines hv's stubs for the root's accesses to the SMI command port (T2, #3123), with `smi` the
+/// offset from the GS base of the CPU's word that says what its NMI handler is to do:
+/// - `hv_smi_hold`, which the NMI handler of a CPU that another one holds calls: it puts the
+///   registers that hv's NMI entry hasn't on the stack, clears every general-purpose register but
+///   RSP, sets the word to `held`, waits until it changes or `stopping` is set, and takes the
+///   registers back;
+/// - `hv_smi_exception`, which hv's exception entry calls: on the CPU whose word is `access`, it
+///   counts down from `spins`, as after an access, and on one that's held, it waits as
+///   `hv_smi_hold` does;
+/// - `hv_smi_out8` and the eleven like it, each of which makes one IN or OUT, at `port` or at the
+///   one in DX, with the general-purpose registers and RFLAGS (at offset `rflags`) that it's given,
+///   counts down from `spins`, and stores what the firmware's SMI handler left there.
+///
+/// hv invokes it once.
+///
+/// Modeled by `State::unchanged`, as port I/O is: the stubs give hv's registers and RFLAGS back.
+#[macro_export]
+macro_rules! smi_stubs {
+    (
+        smi = $smi:expr,
+        held = $held:expr,
+        access = $access:expr,
+        stopping = $stopping:path,
+        spins = $spins:expr,
+        rflags = $rflags:expr,
+        port = $port:expr $(,)?
+    ) => {
+        ::core::arch::global_asm!(
+            // An SMI's handler may change every register but RSP, and the flags, so what waits for
+            // one keeps nothing in a register, and looks twice before it goes on: a command's SMI
+            // comes to each CPU at most once, so it can't come between both comparisons and their
+            // jumps, and no other SMI changes a register or the flags.
+            //
+            // hv's NMI entry has RAX, RCX, RDX, RSI, RDI, and R8 to R11 on the stack by now, below
+            // the processor's frame.
+            ".global hv_smi_hold",
+            "hv_smi_hold:",
+            ".irp register, rbx,rbp,r12,r13,r14,r15",
+            "push \\register",
+            ".endr",
+            "pushfq",
+            ".irp register, eax,ebx,ecx,edx,esi,edi,ebp,r8d,r9d,r10d,r11d,r12d,r13d,r14d,r15d",
+            "xor \\register, \\register",
+            ".endr",
+            "mov dword ptr gs:[{smi}], {held}",
+            "call hv_smi_wait",
+            "popfq",
+            ".irp register, r15,r14,r13,r12,rbp,rbx",
+            "pop \\register",
+            ".endr",
+            "ret",
+            // hv's exception entry has every register on the stack by now. If this CPU makes the
+            // access, it counts down as after one, and then `hv_smi_wait` returns at once, as on a
+            // CPU that isn't held.
+            ".global hv_smi_exception",
+            "hv_smi_exception:",
+            "cmp dword ptr gs:[{smi}], {access}",
+            "je 2f",
+            "cmp dword ptr gs:[{smi}], {access}",
+            "jne hv_smi_wait",
+            "2:",
+            "push {spins}",
+            "3:",
+            "dec dword ptr [rsp]",
+            "jns 3b",
+            "dec dword ptr [rsp]",
+            "jns 3b",
+            "lea rsp, [rsp + 8]",
+            // Waits while this CPU is held and hv isn't stopping.
+            "hv_smi_wait:",
+            "pause",
+            "cmp dword ptr [rip + {stopping}], 0",
+            "jne 4f",
+            "cmp dword ptr gs:[{smi}], {held}",
+            "je hv_smi_wait",
+            "4:",
+            "cmp dword ptr [rip + {stopping}], 0",
+            "jne 5f",
+            "cmp dword ptr gs:[{smi}], {held}",
+            "je hv_smi_wait",
+            "5:",
+            "ret",
+            // Each access's function calls `hv_smi_enter`, which puts hv's registers and RFLAGS on
+            // the stack, with the address of the access's below them, and then the countdown, and
+            // loads the access's. From there to the end of `hv_smi_leave`'s stores, hv finds
+            // everything by RSP alone.
+            "hv_smi_enter:",
+            "pop rax",
+            ".irp register, rbx,rbp,r12,r13,r14,r15",
+            "push \\register",
+            ".endr",
+            "pushfq",
+            "push rdi",
+            "push {spins}",
+            "push rax",
+            "push qword ptr [rdi + {rflags}]",
+            "popfq",
+            "mov rax, qword ptr [rdi]",
+            "mov rcx, qword ptr [rdi + 8]",
+            "mov rdx, qword ptr [rdi + 16]",
+            "mov rbx, qword ptr [rdi + 24]",
+            "mov rbp, qword ptr [rdi + 40]",
+            "mov rsi, qword ptr [rdi + 48]",
+            "mov r8, qword ptr [rdi + 64]",
+            "mov r9, qword ptr [rdi + 72]",
+            "mov r10, qword ptr [rdi + 80]",
+            "mov r11, qword ptr [rdi + 88]",
+            "mov r12, qword ptr [rdi + 96]",
+            "mov r13, qword ptr [rdi + 104]",
+            "mov r14, qword ptr [rdi + 112]",
+            "mov r15, qword ptr [rdi + 120]",
+            "mov rdi, qword ptr [rdi + 56]",
+            "ret",
+            // The access is made. DEC, MOV, XCHG, LEA, and POP leave CF as the handler left it.
+            "hv_smi_leave:",
+            "6:",
+            "dec dword ptr [rsp]",
+            "jns 6b",
+            "dec dword ptr [rsp]",
+            "jns 6b",
+            "lea rsp, [rsp + 8]",
+            "xchg rdi, qword ptr [rsp]",
+            "mov qword ptr [rdi], rax",
+            "mov qword ptr [rdi + 8], rcx",
+            "mov qword ptr [rdi + 16], rdx",
+            "mov qword ptr [rdi + 24], rbx",
+            "mov qword ptr [rdi + 40], rbp",
+            "mov qword ptr [rdi + 48], rsi",
+            "mov qword ptr [rdi + 64], r8",
+            "mov qword ptr [rdi + 72], r9",
+            "mov qword ptr [rdi + 80], r10",
+            "mov qword ptr [rdi + 88], r11",
+            "mov qword ptr [rdi + 96], r12",
+            "mov qword ptr [rdi + 104], r13",
+            "mov qword ptr [rdi + 112], r14",
+            "mov qword ptr [rdi + 120], r15",
+            "pop qword ptr [rdi + 56]",
+            "pushfq",
+            "pop qword ptr [rdi + {rflags}]",
+            "popfq",
+            ".irp register, r15,r14,r13,r12,rbp,rbx",
+            "pop \\register",
+            ".endr",
+            "ret",
+            ".macro smi_access name, access:vararg",
+            ".global hv_smi_\\name",
+            "hv_smi_\\name:",
+            "call hv_smi_enter",
+            "\\access",
+            "jmp hv_smi_leave",
+            ".endm",
+            "smi_access out8, out {port}, al",
+            "smi_access out16, out {port}, ax",
+            "smi_access out32, out {port}, eax",
+            "smi_access out8_dx, out dx, al",
+            "smi_access out16_dx, out dx, ax",
+            "smi_access out32_dx, out dx, eax",
+            "smi_access in8, in al, {port}",
+            "smi_access in16, in ax, {port}",
+            "smi_access in32, in eax, {port}",
+            "smi_access in8_dx, in al, dx",
+            "smi_access in16_dx, in ax, dx",
+            "smi_access in32_dx, in eax, dx",
+            smi = const $smi,
+            held = const $held,
+            access = const $access,
+            stopping = sym $stopping,
+            spins = const $spins,
+            rflags = const $rflags,
+            port = const $port,
         );
     };
 }

@@ -14,18 +14,19 @@ use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::reg_value;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
+use hv_virt::caps::Caps;
 use hv_virt::guest::{CHILD_CR0, Reg, Segment};
 use hv_virt::processor::Processor;
 
 use super::Record;
 use super::spec::{
-    checkable, deliverable, determined, enterable, msrs_ok, reg_of, run_of, segment_value,
-    state_of, table_value,
+    checkable, child_guest, deliverable, determined, enterable, msrs_ok, ready, reg_of, run_of,
+    segment_value, state_of, table_value,
 };
 use crate::child::{both_pending, spec_delivery_ok};
 use crate::dispatch::{CR0_PG, CR4_PAE, EFER_LMA, spec_pae_paging};
-use crate::exits::{MsrRules, msr_values_ok};
-use crate::switch::alike::{lemma_plan_inputs, redo_wf};
+use crate::exits::{MsrRules, OWNED_CR0, msr_values_ok};
+use crate::switch::alike::lemma_plan_inputs;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     held, interrupt_bits, loc, name_of, names, plain, segment_at, segment_bits, segment_index,
@@ -177,7 +178,7 @@ proof fn lemma_segment_of<B: ControlBlock>(rec: Record<B>, s: Segment)
 
 /// A record whose guest state its view determines holds register `r` as `reg_of` reads it from
 /// the view.
-proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
+pub(crate) proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
     requires
         determined(rec.block.guest(), B::spec_fixed()),
     ensures
@@ -255,10 +256,10 @@ pub proof fn lemma_state_of<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
 /// pending interruption, has deliveries that DispatchVp takes exactly where its view does
 /// (`spec::deliverable`): the view's pending interruption and pending event 0 are the record's,
 /// and the VP runs with the CR0.PE that it reads, since hv doesn't own PE.
-proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
+pub(crate) proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
         determined(rec.block.guest(), B::spec_fixed()),
-        redo_wf(rec.redo),
+        rec.wf(),
     ensures
         deliverable(rec.view(events).regs) == (!both_pending(rec) && spec_delivery_ok(
             rec.block.guest().reg(Reg::Cr0),
@@ -324,7 +325,7 @@ proof fn lemma_msrs<B: ControlBlock>(rec: Record<B>, events: Set<Event>, rules: 
 /// `rules` wouldn't load (`exits::msrs_loadable`), exactly when hv-spec's `state_valid` fails for
 /// the record's view on a platform whose enterable set is `spec::enterable` of the CPU's entry
 /// capabilities and those rules. Its delivery to redo reads back from its pending interruption
-/// (`switch::alike::redo_wf`).
+/// (`switch::alike::redo_wf`), as every record's does (`Record::wf`).
 pub proof fn lemma_refused<P: Processor>(
     cpu: &P,
     rec: Record<P::Block>,
@@ -333,7 +334,7 @@ pub proof fn lemma_refused<P: Processor>(
 )
     requires
         checkable(rec, cpu.caps()),
-        redo_wf(rec.redo),
+        rec.wf(),
     ensures
         (both_pending(rec) || !spec_delivery_ok(
             rec.block.guest().reg(Reg::Cr0),
@@ -352,6 +353,7 @@ pub proof fn lemma_refused<P: Processor>(
             (rec.view(events).regs, rec.view(events).activity),
         ),
 {
+    reveal(ready);
     let g = rec.block.guest();
     let v = rec.view(events);
     lemma_state_of(rec, events);
@@ -367,6 +369,33 @@ pub proof fn lemma_refused<P: Processor>(
         cpu.entry_caps(),
         g.state(),
     ) && !g.state().pae() && deliverable(v.regs) && msrs_ok(v.regs, rules)));
+}
+
+/// A ready record keeps its guest as `child_guest` says: `determined` holds IA32_DEBUGCTL at 0 and
+/// hv's CR0 bits at `OWNED_CR0`, which leaves PE to the child.
+pub proof fn lemma_child_guest<B: ControlBlock>(rec: Record<B>, caps: Caps)
+    requires
+        ready(rec.block, caps),
+    ensures
+        child_guest(rec),
+        determined(rec.block.guest(), B::spec_fixed()),
+{
+    reveal(ready);
+    assert(OWNED_CR0 & 1 == 0) by (compute_only);
+}
+
+/// The VP of a ready record is active unless it's shut down, as a child's run needs it
+/// (`child::run`): a ready block is never halted (`determined`), and no record's waits for a SIPI
+/// (`Record::wf`).
+pub proof fn lemma_active<B: ControlBlock>(rec: Record<B>, caps: Caps)
+    requires
+        rec.wf(),
+        ready(rec.block, caps),
+        !(rec.block.guest().activity is Shutdown),
+    ensures
+        rec.block.guest().activity is Active,
+{
+    reveal(ready);
 }
 
 } // verus!

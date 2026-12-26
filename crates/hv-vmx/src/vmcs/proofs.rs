@@ -3,20 +3,26 @@
 
 //! VM entry accepts the real-mode guest states (`spec::real_mode`) under unrestricted guest. Also
 //! what an entry's controls, which it takes from the processor that runs it (`spec::adopted`),
-//! show hv-virt of a block (`lemma_adopted_view`).
+//! show hv-virt of a block (`lemma_adopted_view`), that they set ENCLS exiting wherever the
+//! processor allows it (`lemma_encls`), and that they switch every register that hv leaves to a
+//! backend, but for those that hv-vmx's own code does (`lemma_switches`).
 
 use hv_hwspec::bits::{bit, bits, mask};
 use hv_hwspec::memtype::pat_memory_type;
+use hv_hwspec::regs::Reg;
 use hv_hwspec::vmx::caps::{
     VmxCaps, canonical, cr0_fixed_ok, cr3_ok, cr4_fixed_ok, efer_ok, pat_ok,
 };
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::*;
 use hv_hwspec::vmx::host::CR0_NW_CD;
+use hv_virt::block::spec::{backend_switched, backend_untouched, syscall_msr};
 use vstd::prelude::*;
 
 use super::spec::*;
+use crate::block::Block;
 use crate::caps::spec::{fixed_ok, requirements_met};
+use crate::cpu::Cpu;
 use crate::offer::spec::forced;
 use crate::view::spec as view;
 
@@ -157,7 +163,7 @@ pub proof fn lemma_reset_pat()
 
 /// With the fixed bits that hv requires (`caps::spec::fixed_ok`), the CR0 and CR4 that RESET, INIT,
 /// and a new VP give a guest in VMX operation pass the fixed-bit checks of real mode: CR0 with ET
-/// and NE, and CD and NW as `cache` has them, and CR4 with VMXE alone.
+/// and NE, and CD and NW as `cache` has them, and CR4 with VMXE, and a child's with MCE too.
 pub proof fn lemma_real_crs(caps: VmxCaps, cache: u64)
     requires
         fixed_ok(caps),
@@ -165,26 +171,29 @@ pub proof fn lemma_real_crs(caps: VmxCaps, cache: u64)
     ensures
         cr0_fixed_ok(caps, 0x30 | cache, CR0_NW_CD | 0x8000_0001),
         !bit(0x30 | cache, 0) && !bit(0x30 | cache, 31),
-        cr4_fixed_ok(caps, 0x2000),
+        cr4_fixed_ok(caps, 0x2000) && cr4_fixed_ok(caps, 0x2040),
         !bit(0x2000, 17) && !bit(0x2000, 23) && !bit(0x2000, 32),
+        !bit(0x2040, 17) && !bit(0x2040, 23) && !bit(0x2040, 32),
 {
     let (f0, f1, g0, g1) = (caps.cr0_fixed0, caps.cr0_fixed1, caps.cr4_fixed0, caps.cr4_fixed1);
     let cr0 = 0x30 | cache;
     assert(CR0_NW_CD | 0x8000_0001u64 == 0xe000_0001u64) by (compute);
+    assert(0x30u64 | 0x5_000eu64 == 0x5_003eu64) by (bit_vector);
     assert(f0 & !cr0 & !0xe000_0001u64 == 0 && cr0 & !f1 & !0xe000_0001u64 == 0 && cr0 & (1u64
         << 0u64) == 0 && cr0 & (1u64 << 31u64) == 0) by (bit_vector)
         requires
             f0 & !0x8000_0031u64 == 0,
-            f1 & 0x30u64 == 0x30,
+            f1 & 0x5_003eu64 == 0x5_003e,
             cache & !0x6000_0000u64 == 0,
             cr0 == 0x30 | cache,
     ;
-    assert(g0 & !0x2000u64 == 0 && 0x2000u64 & !g1 == 0) by (bit_vector)
+    assert(g0 & !0x2040u64 == 0 && 0x2000u64 & !g1 == 0 && 0x2040u64 & !g1 == 0) by (bit_vector)
         requires
             g0 & !0x2000u64 == 0,
-            g1 & 0x2000u64 == 0x2000,
+            g1 & 0x2040u64 == 0x2040,
     ;
     assert(!bit(0x2000, 17) && !bit(0x2000, 23) && !bit(0x2000, 32)) by (compute);
+    assert(!bit(0x2040, 17) && !bit(0x2040, 23) && !bit(0x2040, 32)) by (compute);
 }
 
 /// With the fixed bits that hv requires (`caps::spec::fixed_ok`), `real_mode_guest`'s CR0 and CR4,
@@ -208,18 +217,19 @@ pub proof fn lemma_fixed_crs(caps: VmxCaps)
     let cr0 = ((f0 & !0x8000_0001u64) | 0x10u64) & f1;
     let cr4 = g0 & g1;
     assert(CR0_NW_CD | 0x8000_0001u64 == 0xe000_0001u64) by (compute);
+    assert(0x30u64 | 0x5_000eu64 == 0x5_003eu64) by (bit_vector);
     assert(f0 & !cr0 & !0xe000_0001u64 == 0 && cr0 & !f1 & !0xe000_0001u64 == 0 && cr0 & (1u64
         << 0u64) == 0 && cr0 & (1u64 << 31u64) == 0) by (bit_vector)
         requires
             f0 & !0x8000_0031u64 == 0,
-            f1 & 0x30u64 == 0x30,
+            f1 & 0x5_003eu64 == 0x5_003e,
             cr0 == ((f0 & !0x8000_0001u64) | 0x10u64) & f1,
     ;
     assert(g0 & !cr4 == 0 && cr4 & !g1 == 0 && cr4 & (1u64 << 17u64) == 0 && cr4 & (1u64 << 23u64)
         == 0 && cr4 & (1u64 << 32u64) == 0) by (bit_vector)
         requires
             g0 & !0x2000u64 == 0,
-            g1 & 0x2000u64 == 0x2000,
+            g1 & 0x2040u64 == 0x2040,
             cr4 == g0 & g1,
     ;
 }
@@ -250,7 +260,7 @@ pub proof fn lemma_adopted_view(
     c: VmcsControls,
     root: u64,
     tag: u64,
-    user_wait: bool,
+    root_vp: bool,
     efer: u64,
     exceptions: u32,
 )
@@ -259,7 +269,7 @@ pub proof fn lemma_adopted_view(
         forced(caps).within(view::intercepts(c.pin, c.proc1, c.proc2, exceptions)),
     ensures
         ({
-            let a = view::in_mode(adopted(caps, c, root, tag, user_wait), efer);
+            let a = view::in_mode(adopted(caps, c, root, tag, root_vp), efer);
             &&& view::intercepts(a.pin, a.proc1, a.proc2, exceptions) == view::intercepts(
                 c.pin,
                 c.proc1,
@@ -274,8 +284,8 @@ pub proof fn lemma_adopted_view(
 {
     let (fp, f1, f2) = (caps.pinbased, caps.procbased, caps.procbased2);
     let (pin, proc1, proc2) = (c.pin, c.proc1, c.proc2);
-    let a = adopted(caps, c, root, tag, user_wait);
-    let (ap, a1, a2, n) = (a.pin, a.proc1, a.proc2, native(user_wait));
+    let a = adopted(caps, c, root, tag, root_vp);
+    let (ap, a1, a2, n) = (a.pin, a.proc1, a.proc2, optional(root_vp));
     assert({
         &&& (ap & 1 != 0) == (pin & 1 != 0) && (ap & 8 != 0) == (pin & 8 != 0)
         &&& (a1 & 0x80 != 0) == (proc1 & 0x80 != 0) && (a1 & 0x400 != 0) == (proc1 & 0x400 != 0)
@@ -295,7 +305,7 @@ pub proof fn lemma_adopted_view(
                 0
             })) as u32,
             a2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
-            n == 0x0410_1008u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            n == 0x8000u64 | 0x0410_1008u64 || n == 0x8000u64 | (0x0410_1008u64 & !0x0400_0000u64),
             fp & (1u64 << 0u64) != 0 ==> pin & 1 != 0,
             fp & (1u64 << 3u64) != 0 ==> pin & 8 != 0,
             f1 & (1u64 << 7u64) != 0 ==> proc1 & 0x80 != 0,
@@ -306,6 +316,107 @@ pub proof fn lemma_adopted_view(
             f1 & 0xffff_ffff & !0xf600_65f2u64 == 0,
             f2 & 0xffff_ffff & !0xa2u64 == 0,
     ;
+}
+
+/// Every entry of hv's, a root VP's (`root_vp`) and a child's alike, sets "enable ENCLS exiting",
+/// with the secondary controls active, exactly where the processor allows it
+/// (IA32_VMX_PROCBASED_CTLS2[47], `Caps::encls_exiting`). With it, `run` writes the all-ones
+/// ENCLS-exiting bitmap, under which every leaf of ENCLS exits (`run::proofs::lemma_encls_exits`).
+pub proof fn lemma_encls(
+    caps: VmxCaps,
+    c: VmcsControls,
+    root: u64,
+    tag: u64,
+    root_vp: bool,
+    efer: u64,
+)
+    requires
+        requirements_met(caps),
+    ensures
+        view::in_mode(adopted(caps, c, root, tag, root_vp), efer).encls_exiting() == bit(
+            caps.procbased2,
+            47,
+        ),
+{
+    let (f1, f2, proc1, proc2) = (caps.procbased, caps.procbased2, c.proc1, c.proc2);
+    let a = view::in_mode(adopted(caps, c, root, tag, root_vp), efer);
+    let (a1, a2, n) = (a.proc1, a.proc2, optional(root_vp));
+    assert((a1 as u64) & (1u64 << 31u64) != 0 && ((a2 as u64) & (1u64 << 15u64) != 0) == (f2 & (1u64
+        << 47u64) != 0)) by (bit_vector)
+        requires
+            n == 0x8000u64 | 0x0410_1008u64 || n == 0x8000u64 | (0x0410_1008u64 & !0x0400_0000u64),
+            a1 == ((f1 & 0xffff_ffff) | 0x9200_0008 | (proc1 as u64 & 0x6040_0c84) | (if proc1
+                & 0x18_0000 == 0x18_0000 {
+                0x18_0000u64
+            } else {
+                0
+            })) as u32,
+            a2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
+            f2 & 0xffff_ffff & !0xa2u64 == 0,
+    ;
+}
+
+/// The controls with which processor `cpu` enters `block` are among those that `entered` names, so
+/// what `lemma_switches` says of VMX's transitions holds of each entry of hv's.
+pub proof fn lemma_entry_controls(cpu: &Cpu, block: &Block)
+    ensures
+        entered(cpu.entry_controls(block)),
+{
+}
+
+/// The controls that hv enters with load and save the debug controls, IA32_PAT, and IA32_EFER, on
+/// VM entry and on VM exit alike.
+pub proof fn lemma_entered(e: VmcsControls)
+    requires
+        entered(e),
+    ensures
+        e.load_debug_controls() && e.save_debug_controls(),
+        e.entry_load_pat() && e.save_pat() && e.exit_load_pat(),
+        e.entry_load_efer() && e.save_efer() && e.exit_load_efer(),
+{
+    let (caps, c, root, tag, root_vp, efer) = choose|
+        caps: VmxCaps,
+        c: VmcsControls,
+        root: u64,
+        tag: u64,
+        root_vp: bool,
+        efer: u64,
+    |
+        e == #[trigger] view::in_mode(adopted(caps, c, root, tag, root_vp), efer);
+    let (fx, fe, x, m) = (caps.exit, caps.entry, e.exit, e.entry);
+    assert((x as u64) & (1u64 << 2u64) != 0 && (x as u64) & (1u64 << 18u64) != 0 && (x as u64) & (
+    1u64 << 19u64) != 0 && (x as u64) & (1u64 << 20u64) != 0 && (x as u64) & (1u64 << 21u64) != 0)
+        by (bit_vector)
+        requires
+            x == ((fx & 0xffff_ffff) | 0x3c_0204) as u32,
+    ;
+    assert((m as u64) & (1u64 << 2u64) != 0 && (m as u64) & (1u64 << 14u64) != 0 && (m as u64) & (
+    1u64 << 15u64) != 0) by (bit_vector)
+        requires
+            m == ((fe & 0xffff_ffff) | 0xc004) as u32 | 0x200 || m == ((fe & 0xffff_ffff)
+                | 0xc004) as u32 & !0x200,
+    ;
+}
+
+/// hv-vmx switches every register that hv leaves to a backend, and leaves alone the ones that hv
+/// switches around a child's runs, the SYSCALL MSRs and IA32_KERNEL_GS_BASE among them
+/// (`ControlBlock::lemma_switches`). Its own code switches only registers that VMX's transitions
+/// leave alone, so neither undoes what the other does.
+pub proof fn lemma_switches(r: Reg, spec_ctrl: bool)
+    ensures
+        backend_switched(r, spec_ctrl) ==> transitions_switch(r) || code_switches(r, spec_ctrl),
+        backend_untouched(r) || syscall_msr(r) ==> transitions_spare(r) && !code_switches(r, true),
+        code_switches(r, spec_ctrl) ==> transitions_spare(r),
+        !(transitions_spare(r) && transitions_switch(r)),
+{
+    assert forall|e: VmcsControls| #[trigger] entered(e) implies e.load_debug_controls()
+        && e.save_debug_controls() && e.entry_load_pat() && e.save_pat() && e.exit_load_pat()
+        && e.entry_load_efer() && e.save_efer() && e.exit_load_efer() by {
+        lemma_entered(e);
+    }
+    // Some entry has controls, so the transitions can't both switch and spare a register.
+    let e = view::in_mode(adopted(arbitrary(), arbitrary(), 0, 0, true), 0);
+    assert(entered(e));
 }
 
 } // verus!

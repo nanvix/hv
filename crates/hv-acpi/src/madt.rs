@@ -27,7 +27,8 @@ pub const PCAT_COMPAT: u32 = 1 << 0;
 /// `Flags` of a local APIC or x2APIC: the processor is usable.
 pub const ENABLED: u32 = 1 << 0;
 
-/// `Flags` of a local APIC or x2APIC: the processor isn't usable yet, but can be brought online.
+/// `Flags` of a local APIC or x2APIC without `ENABLED`: the platform can turn the processor on while
+/// the operating system runs. Revision 5 of the MADT (ACPI 6.3) introduced it.
 pub const ONLINE_CAPABLE: u32 = 1 << 1;
 
 /// A validated MADT: its interrupt controller structures are well formed.
@@ -125,6 +126,7 @@ impl MadtEntry {
     /// xAPIC and 0xffff_ffff for an x2APIC, which no processor has.
     pub fn enabled_processor(&self) -> (r: Option<u32>)
         ensures
+            r == spec::enabled_processor(*self),
             r matches Some(id) ==> id != u32::MAX,
     {
         match *self {
@@ -143,6 +145,20 @@ impl MadtEntry {
                 }
             },
             _ => None,
+        }
+    }
+
+    /// Whether the entry describes a processor that the platform can turn on later: a local APIC
+    /// or x2APIC entry with `ONLINE_CAPABLE` and without `ENABLED` (ACPI 6.5 §5.2.12.2), whatever
+    /// its ID says.
+    pub fn comes_later(&self) -> (r: bool)
+        ensures
+            r == spec::comes_later(*self),
+    {
+        match *self {
+            MadtEntry::LocalApic { flags, .. } | MadtEntry::LocalX2Apic { flags, .. } => flags
+                & ENABLED == 0 && flags & ONLINE_CAPABLE != 0,
+            _ => false,
         }
     }
 }

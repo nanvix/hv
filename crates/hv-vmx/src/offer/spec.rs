@@ -52,8 +52,9 @@ pub open spec fn available(c: VmxCaps) -> Intercepts {
     }
 }
 
-/// What the backend offers on a processor with capabilities `c`, which runs under another
-/// hypervisor if `hypervisor`:
+/// What the backend offers on a processor with capabilities `c`, on which the top `keyid_bits` of a
+/// physical address choose an encryption key (`caps::spec::keyid_bits`), and which runs under
+/// another hypervisor if `hypervisor`:
 /// - the exits that it forces on and allows;
 /// - no guest timer;
 /// - the HLT activity state where IA32_VMX_MISC[6] reports it, and no other hypervisor runs hv.
@@ -62,8 +63,9 @@ pub open spec fn available(c: VmxCaps) -> Intercepts {
 /// - RDTSCP, INVPCID, XSAVES and XRSTORS, and the user-wait instructions where their secondary
 ///   controls (bits 3, 12, 20, and 26) can be 1, since hv's VMCSs then set them;
 /// - none of the optional features;
-/// - MAXPHYADDR less TME's key-ID bits as the physical-address width, and 16-bit VPIDs.
-pub open spec fn offer(c: VmxCaps, hypervisor: bool) -> Caps {
+/// - as the physical-address width, the bits that address memory: CPUID's less the key ID's, so
+///   that the key ID gives no frame a second address below 2^width; and 16-bit VPIDs.
+pub open spec fn offer(c: VmxCaps, keyid_bits: u64, hypervisor: bool) -> Caps {
     Caps {
         forced: forced(c),
         available: available(c),
@@ -79,8 +81,8 @@ pub open spec fn offer(c: VmxCaps, hypervisor: bool) -> Caps {
         posted_interrupts: false,
         shadowing: false,
         dirty_logging: false,
-        phys_width: if c.tme_keyid_bits <= c.maxphyaddr {
-            (c.maxphyaddr - c.tme_keyid_bits) as u64
+        phys_width: if keyid_bits <= c.maxphyaddr {
+            (c.maxphyaddr - keyid_bits) as u64
         } else {
             0
         },

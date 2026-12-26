@@ -5,18 +5,23 @@
 //! hv-vp's `dispatch`, as DispatchVp does for the root, on every CPU in turn, so that the VP
 //! migrates from CPU to CPU. The child is a real-mode guest whose nested tables map only its code
 //! page, with a child's control block (its forced intercepts: external interrupts, NMIs, #AC, #DB,
-//! RDPMC, and CR8, and hv's ownership of the child's bits of CR0 and CR4) and a filter that sends
-//! every port access to its VMM. Its code writes port E9h, which goes to the VMM (the smoke test,
-//! which completes it), halts, which goes to the VMM too, and then loops on CPUID, which hv handles
-//! itself, so every later dispatch returns once hv has handled 64 exits in a row, which the smoke
-//! counts. The bootstrap processor builds the child and dispatches it three times, each AP
-//! dispatches it once as it starts, and the bootstrap processor dispatches it once more after the
+//! RDPMC, and CR8, and hv's ownership of its bits of CR0 and CR4, `hv_vp::exits::OWNED_CR0` and
+//! `OWNED_CR4`) and the children's filter, which sends every port access to its VMM. Its code
+//! writes port E9h, which goes to the VMM (the smoke test, which completes it), halts, which goes
+//! to the VMM too, and then loops on CPUID, which hv handles itself, so every later dispatch
+//! returns once hv has handled 64 exits in a row, which the smoke counts. The bootstrap processor
+//! builds the child and dispatches it three times, each AP dispatches it once as it starts, and
+//! the bootstrap processor dispatches it once more after the
 //! APs. Then it dispatches the child's second VP, whose #DB deliveries each raise another #DB (a
 //! data breakpoint on its interrupt table's entry), a delivery loop that hv's bounds still end, and
 //! last the first VP again with an interrupt waiting, which ends the run with an external-interrupt
-//! exit before any CPUID, and stays for the root. The test is generic over the backend that runs
-//! the child (`SmokeBackend`), and checks its exits by kind, since their reason codes are the
-//! backend's.
+//! exit before any CPUID, and stays for the root. That last return counts the flushes of the VP's
+//! tag that it took: none under VMX, whose VPs take VPIDs of their own, since the VP last ran on
+//! the same CPU. At the end, under VMX, another CPU kicks this one while the first VP runs, and
+//! hv-vmx, in this test's builds, takes the child for halted in the state that the kick's exit
+//! saves: hv must refuse that state and give the exit up, and still take the kick (`give_up`). The
+//! test is generic over the backend that runs the child (`SmokeBackend`), and checks its exits by
+//! kind, since their reason codes are the backend's.
 //!
 //! That's its run under VMX. Under SVM (`svm`, the `svm-child-smoke` scenario), a guest runs only
 //! with hv's mitigations, which the bootstrap processor shares once the APs are online, too late
@@ -27,29 +32,43 @@ mod svm;
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_abi::vp::WakeSet;
+use hv_guest::memo::RawReader;
+use hv_guest::regs::Features;
+use hv_hypercall::page::Page as HypercallPage;
 use hv_intrinsics::msr;
+use hv_paging::mem::DirectRam;
+use hv_partition::ports::vps::CpuidEntry;
+use hv_partition::ports::{NestedRoot, Stores};
 use hv_smp::x2apic::Icr;
 use hv_virt::block::ControlBlock;
-use hv_virt::caps::Intercepts;
-use hv_virt::event::Injection;
-use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
-use hv_virt::filter::FilterPolicy;
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
+use hv_virt::caps::{Caps, Intercepts};
+use hv_virt::exit::{Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
+use hv_virt::flush::{CheckSlot, Flush, Refreshed};
+use hv_virt::guest::{CHILD_MCE, Owned, Reg, Segment};
+use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
-use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows};
-use hv_vp::directory::events::Entry;
+use hv_vmx::run::SMOKE_HALT;
+use hv_vp::child::calls::Calls;
+use hv_vp::child::fetch::Port;
+use hv_vp::child::{ApicBus, Host, Stop, Windows};
+use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, CHILD_VP_TAG, dispatch};
+use hv_vp::dispatch::{Binding, dispatch};
+use hv_vp::exits::{MsrRules, OWNED_CR0, OWNED_CR4};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
-use hv_vp::record::{Record, XsaveArea};
+use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use hv_vp::root::complete;
+use hv_vp::switch::ChildFilter;
+use hv_vp::switch::held::RootHeld;
+use hv_vp::tags::child_vp_tag;
+use hv_vp::vps::Blocks;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
@@ -58,7 +77,7 @@ use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::PerCpu;
 use crate::vmx::physical;
-use crate::{apic, smp, stop};
+use crate::{apic, percpu, smp, stop, tsc};
 
 /// A 4-KByte page of the child's setup.
 #[repr(C, align(4096))]
@@ -119,10 +138,31 @@ static mut AREA: Area = Area([0; 4096]);
 
 static mut LOOP_AREA: Area = Area([0; 4096]);
 
+/// The frame of the VPs' CPUID table, which `park` leaves empty: the run answers the child's CPUID
+/// from it (`hv_vp::child::cpuid_exit`), with the empty table's results.
+#[repr(C, align(4096))]
+struct Table(CpuidTable);
+
+static mut TABLE: Table = Table(
+    [const {
+        CpuidEntry {
+            leaf: 0,
+            subleaf: 0,
+            significant: false,
+            result: [0; 4],
+        }
+    }; CPUID_ENTRIES],
+);
+
 static BUILT: AtomicBool = AtomicBool::new(false);
 
 /// The child's code, at the start of its page: OUT E9h, AL; HLT; then CPUID in a loop.
 const CHILD_CODE: [u8; 7] = [0xe6, 0xe9, 0xf4, 0x0f, 0xa2, 0xeb, 0xfc];
+
+/// Where the first VP runs for `give_up`, and its code there: MOV AX, 1; then, at `SMOKE_HALT`,
+/// JMP $.
+const SPIN_IP: u64 = SMOKE_HALT - 3;
+const SPIN_CODE: [u8; 5] = [0xb8, 0x01, 0x00, 0xeb, 0xfe];
 
 /// Where the second VP's code and its interrupt table are in the code page. Its stack ends at the
 /// page's end.
@@ -168,18 +208,67 @@ impl<B> Records<Record<B>> for Image {
     }
 }
 
-/// A filter policy that sends every port access to the VMM, and no MSR access.
-struct Ports;
-
-impl FilterPolicy for Ports {
-    fn msr_exits(&self, _msr: u32, _write: bool) -> bool {
-        false
+/// hv's side of the child's VPs that the smoke's runs reach: their blocks' filter, which each
+/// dispatch asks for, and the run's CPUID answer, which asks hv's CPUs only for the XSAVE
+/// components beyond SSE that the VP enables. The smoke's VPs keep XCR0 and IA32_XSS at reset, so
+/// every other call here is a bug.
+impl<B: ControlBlock> Blocks<B> for Image {
+    fn child_filter() -> ChildFilter {
+        FILTER
     }
 
-    fn port_exits(&self, _port: u16) -> bool {
-        true
+    unsafe fn fresh(_: u64) -> B {
+        stop::fatal(|| error!("child: the smoke builds its blocks itself"))
+    }
+
+    fn forced() -> Intercepts {
+        stop::fatal(|| error!("child: the smoke builds its blocks itself"))
+    }
+
+    fn read_root(_: u64, _: &mut HypercallPage) {
+        stop::fatal(|| error!("child: the smoke's VPs have no run page"))
+    }
+
+    unsafe fn write_root(_: u64, _: &[u8]) {
+        stop::fatal(|| error!("child: the smoke's VPs have no run page"))
+    }
+
+    unsafe fn write_root_word(_: &mut Stores, _: usize, _: u64) {
+        stop::fatal(|| error!("child: the smoke's VPs have no run page"))
+    }
+
+    fn hypercall_instruction() -> [u8; 3] {
+        stop::fatal(|| error!("child: the smoke's partition has no hypercall page"))
+    }
+
+    fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4] {
+        stop::fatal(|| {
+            error!("child: the smoke's VPs ask no CPUID {leaf:#x}.{subleaf} of hv's CPUs")
+        })
+    }
+
+    fn tsc() -> u64 {
+        stop::fatal(|| error!("child: the smoke's VPs read no TSC"))
+    }
+
+    fn kick_runner(_: usize) {
+        stop::fatal(|| error!("child: the smoke's partition has no APICs"))
+    }
+
+    fn defer_tsc_rearms(_: &[u64], _: RearmCpus) {
+        stop::fatal(|| error!("child: the smoke's partition has no APICs"))
+    }
+
+    type Ram = DirectRam;
+
+    fn ram() -> DirectRam {
+        stop::fatal(|| error!("child: the smoke translates no address"))
     }
 }
+
+/// The children's filter, as hv builds every child's block with it (`hv_vp::switch::ChildFilter`),
+/// where hv doesn't switch IA32_SPEC_CTRL: every port access goes to the VMM.
+const FILTER: ChildFilter = ChildFilter { spec_ctrl: false };
 
 /// What the smoke test needs of a backend beyond `Backend`. The bootstrap processor builds the
 /// child before the children's statics exist, and under VMX before it shares what the CPUs'
@@ -207,7 +296,7 @@ pub trait SmokeBackend: Backend {
     unsafe fn with<R>(cpu: &PerCpu, f: impl FnOnce(&mut Self::Processor) -> R) -> Option<R>;
 
     /// New control blocks for the child's two VPs, from the bootstrap processor, `processor`, each
-    /// in the backend's frame for it, with a filter that `Ports` describes.
+    /// in the backend's frame for it, with the children's filter (`FILTER`).
     ///
     /// # Safety
     ///
@@ -235,7 +324,7 @@ impl SmokeBackend for Vmx {
         let bitmaps = &raw mut BITMAPS;
         // SAFETY: as the caller guarantees, no CPU runs the child yet, so nothing reads the
         // bitmaps.
-        unsafe { (*bitmaps).fill(&Ports) };
+        unsafe { (*bitmaps).fill(&FILTER) };
         // SAFETY: the bitmaps don't change from now on, and they're in hv's image, at this address.
         let filter = unsafe { Filter::new(&*bitmaps, physical(bitmaps as u64)) };
         [&raw mut VMCS, &raw mut LOOP_VMCS].map(|region| {
@@ -254,10 +343,10 @@ impl SmokeBackend for Vmx {
 }
 
 /// hv's side of the child's runs under backend `K`: no VMM inputs, no state that hv switches in
-/// software (the child uses none of it), no events or windows, translations that never change,
-/// NMIs that go to hv's NMI handler, and CPUID, which hv answers with zeros. It counts, in a
-/// dispatch, the CPUIDs that it answered, the entries, and the exits that reached the processor,
-/// and keeps the kind of the last of those exits.
+/// software (the child uses none of it), no windows (and no events: nothing asserts any in the
+/// child's slot), translations that never change, NMIs that go to hv's NMI handler, and an empty
+/// CPUID table, whose results the run answers CPUID with. It counts, in a dispatch, the CPUIDs that the run answered, the entries, and the exits
+/// that reached the processor, and keeps the kind of the last of those exits.
 struct Smoke<K> {
     cpuids: u32,
     entries: u32,
@@ -278,6 +367,19 @@ impl<K> Smoke<K> {
     }
 }
 
+/// The child's memory, which the smoke's run never fetches an instruction from: it reads nothing.
+impl<K> RawReader for Smoke<K> {
+    fn read(&self, _: u64) -> Option<u64> {
+        None
+    }
+}
+
+impl<K> Port for Smoke<K> {
+    fn read_on<P: Processor>(&self, _: u64, _: &P) -> Option<u64> {
+        None
+    }
+}
+
 impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     type Memory = Image;
     type Kicks = smp::VpKicks;
@@ -292,22 +394,31 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn took(&mut self) {}
 
-    fn enter(&mut self, _: &mut Record<K::Block>) {}
+    // The smoke's VPs use none of the registers that hv switches itself, so it leaves the CPU's in place
+    // around their runs, though `Host`'s contract says that it switches them. No proof is about it.
+    fn enter(
+        &mut self,
+        _: &mut Record<K::Block>,
+        _: Ghost<MsrRules>,
+        _: &mut Tracked<Held>,
+        _: &mut Tracked<RootHeld>,
+    ) {
+    }
 
-    fn leave(&mut self, _: &mut Record<K::Block>) {}
+    fn leave(
+        &mut self,
+        _: &mut Record<K::Block>,
+        _: &mut Tracked<Held>,
+        _: &mut Tracked<RootHeld>,
+    ) {
+    }
+
+    fn publish(&mut self, _: &Record<K::Block>) {}
 
     // The smoke reads the dispatch's outcome itself, and the child has no run page to write.
     fn refused(&mut self) {}
 
     fn ended(&mut self, _: Stop, _: Option<u8>, _: u64, _: WakeSet) {}
-
-    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
-        let events = Events {
-            nmi: false,
-            interrupt: None,
-        };
-        (events, Tracked::assume_new())
-    }
 
     fn windows(&self) -> Windows {
         Windows {
@@ -317,12 +428,21 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         }
     }
 
-    fn take(&mut self, _: Injection) {}
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows()
+    }
 
-    fn assert(&mut self, _: Injection) {}
-
-    fn refresh(&mut self) -> bool {
-        true
+    /// No other CPU changes the child's tables, so what the CPU caches of them stays current.
+    fn refresh<'a>(
+        &mut self,
+        _: u64,
+        _: u64,
+        _: Ghost<K::Block>,
+        _: Tracked<&NestedRoot>,
+        _: &'a mut CheckSlot,
+        _: &mut Tracked<Calls>,
+    ) -> Option<Tracked<Refreshed<'a>>> {
+        Some(Tracked::assume_new())
     }
 
     fn tsc_offset(&self) -> u64 {
@@ -339,28 +459,46 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         0
     }
 
+    // Nor do they have an APIC timer of hv's, whose interrupts this would space out.
+    fn nested(&self) -> bool {
+        false
+    }
+
     fn armed(&self) -> u64 {
         0
     }
 
     // The smoke's runs are short, and its CPUs aren't the root's yet, so neither the watchdog nor
     // the exit statistics follow them.
-    fn entering(&mut self) {
+    fn entering(&mut self, _: &mut Tracked<Calls>) {
         self.entries += 1;
     }
 
-    fn exited(&mut self, info: &ExitInfo) {
+    fn exited(&mut self, info: &ExitInfo, _: &mut Tracked<Calls>) {
         self.exits += 1;
         self.last = Some(info.exit);
+        // The run answers every CPUID that reaches the processor (`hv_vp::child::cpuid_exit`).
+        if info.exit == Exit::Cpuid {
+            self.cpuids += 1;
+        }
     }
 
-    fn nmi(&mut self) {
+    fn nmi(&mut self, _: &mut Tracked<Calls>) {
         // SAFETY: the loop calls this right after the NMI's exit, before anything unblocks NMIs.
         unsafe { K::take_nmi() };
     }
 
+    // The smoke test's processors have no gate, and hv runs no root yet that it could owe anything.
+    fn reopen(&mut self) -> bool {
+        true
+    }
+
     fn covered(&self, _: u32) -> bool {
         false
+    }
+
+    fn syscfg(&self) -> bool {
+        stop::fatal(|| error!("child: the smoke's VPs access no SYSCFG"))
     }
 
     // The smoke test's partition covers no MSR, so its run never calls these.
@@ -376,16 +514,46 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         false
     }
 
-    fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {
-        if info.exit != Exit::Cpuid {
-            return Handled::Vmm;
+    fn malformed(&mut self, _: u64) -> bool {
+        false
+    }
+
+    fn fast_call(&self, _: u16) -> bool {
+        false
+    }
+
+    fn xmm(&self) -> [u128; 6] {
+        [0; 6]
+    }
+
+    fn read_input(&mut self, _: u64, _: u64, _: &mut [u8; 4096]) -> bool {
+        false
+    }
+
+    fn features(&self) -> Features {
+        // The child's memory reads nothing, so no fetch walks with these.
+        Features {
+            maxphyaddr: 52,
+            page_1g: false,
+            pse36: false,
+            amd: false,
         }
-        self.cpuids += 1;
-        for r in 0..4 {
-            rec.block.set_reg(Reg::Gpr(r), 0);
-        }
-        complete(&mut rec.block, info.insn_len);
-        Handled::Done
+    }
+
+    fn xsetbv(&mut self, _: u64, _: &mut Tracked<Held>) {
+        stop::fatal(|| error!("child: the smoke's VPs set no XCR0"))
+    }
+
+    fn clear_xss(&mut self, _: &mut Tracked<Held>) {
+        stop::fatal(|| error!("child: the smoke's VPs write no IA32_XSS"))
+    }
+
+    fn has_ibpb(&self) -> bool {
+        stop::fatal(|| error!("child: the smoke's VPs access no IA32_PRED_CMD"))
+    }
+
+    fn ibpb(&mut self, _: &mut Tracked<Calls>) {
+        stop::fatal(|| error!("child: the smoke's VPs write no IA32_PRED_CMD"))
     }
 }
 
@@ -410,6 +578,8 @@ fn build<K: SmokeBackend>(processor: &K::Processor) {
     // SAFETY: as above.
     let bytes = unsafe { &mut *(&raw mut (*pages)[CODE]).cast::<[u8; 4096]>() };
     bytes[..CHILD_CODE.len()].copy_from_slice(&CHILD_CODE);
+    let at = SPIN_IP as usize;
+    bytes[at..at + SPIN_CODE.len()].copy_from_slice(&SPIN_CODE);
     let at = LOOP_IP as usize;
     bytes[at..at + LOOP_CODE.len()].copy_from_slice(&LOOP_CODE);
     let entry = (CODE_GPA + LOOP_IVT + 4) as u32;
@@ -420,13 +590,14 @@ fn build<K: SmokeBackend>(processor: &K::Processor) {
         1,
         crate::percpu::cpus().len() as u64,
         crate::world::msr_rules::<K>(),
+        K::OWN_VP_TAGS,
     );
     let vps = K::vps();
     // SAFETY: only the addresses are taken.
     let (record, loop_record) = unsafe { (&raw mut (*vps).record, &raw mut (*vps).loop_record) };
-    let first = child_block(processor, first);
+    let first = child_block::<K>(processor, first, 0);
     park(&directory, 0, record, &raw mut AREA, first);
-    let mut looping = child_block(processor, looping);
+    let mut looping = child_block::<K>(processor, looping, 1);
     looping.set_reg(Reg::Rip, LOOP_IP);
     looping.set_reg(Reg::Base(Segment::Ss), CODE_GPA);
     looping.set_reg(Reg::Gpr(4), 0x1000);
@@ -438,12 +609,17 @@ fn build<K: SmokeBackend>(processor: &K::Processor) {
     BUILT.store(true, Ordering::Release);
 }
 
-/// A child VP's control block, `block`, new from the backend, on the bootstrap processor,
-/// `processor`: with the child's nested tables, forced intercepts, HLT exiting, which a CPU may
-/// allow without forcing it, and hv's ownership of its CR0 and CR4 bits, in real mode with its code
-/// segment at `CODE_GPA`.
-fn child_block<P: Processor>(processor: &P, mut block: P::Block) -> P::Block {
-    block.set_translation(page(PML4), CHILD_VP_TAG);
+/// The control block of the child's VP `vp`, `block`, new from the backend, on the bootstrap
+/// processor, `processor`: with the child's nested tables, the VP's tag, which CreateVp would give
+/// it (`hv_vp::tags::child_vp_tag`), forced intercepts, HLT exiting, which a CPU may allow without
+/// forcing it, and hv's ownership of its CR0 and CR4 bits, in real mode with its code segment at
+/// `CODE_GPA`.
+fn child_block<K: SmokeBackend>(
+    processor: &K::Processor,
+    mut block: K::Block,
+    vp: u32,
+) -> K::Block {
+    block.set_translation(page(PML4), child_vp_tag(K::OWN_VP_TAGS, 0, vp));
     // The child's HLT must exit, as `run` expects.
     block.set_intercepts(
         Intercepts {
@@ -454,7 +630,8 @@ fn child_block<P: Processor>(processor: &P, mut block: P::Block) -> P::Block {
         .for_child(),
     );
     let owned = |mask| Owned { mask, shadow: 0 };
-    block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
+    block.set_cr_ownership(owned(OWNED_CR0), owned(OWNED_CR4));
+    block.set_reg(Reg::Cr4, block.reg(Reg::Cr4) | CHILD_MCE);
     block.set_reg(Reg::Base(Segment::Cs), CODE_GPA);
     block
 }
@@ -470,13 +647,14 @@ fn park<B: ControlBlock>(
 ) {
     // SAFETY: the frame is the VP's area, and nothing reads it yet.
     unsafe { (*area).0 = reset_area(RESET_FEATURES) };
-    // The smoke's host answers CPUID itself, so the record names no run page or CPUID table.
+    // The smoke's VPs have no run page, and share the empty CPUID table, which nothing writes.
     let record_of = Record::new(
         block,
+        Tracked::assume_new(),
         [0; 2],
         physical(area as u64),
         Tracked::assume_new(),
-        0,
+        physical(&raw const TABLE as u64),
         Tracked::assume_new(),
         false,
     );
@@ -484,7 +662,7 @@ fn park<B: ControlBlock>(
     unsafe { (*record).0.write(record_of) };
     let slot = directory.slot(0, i);
     // The record's frame holds the record, and the directory owns it from now on.
-    let Ok((vp, _)) = slot.create(physical(record as u64), Tracked::assume_new()) else {
+    let Ok((vp, ..)) = slot.create(physical(record as u64), Tracked::assume_new()) else {
         stop::fatal(|| error!("child: slot {i} isn't empty"));
     };
     slot.park(vp);
@@ -504,14 +682,76 @@ fn directory<K: SmokeBackend>() -> &'static Directory<Record<K::Block>, Image> {
 }
 
 /// What a dispatch did: why hv stopped, how many CPUIDs hv answered, the kind of the last exit that
-/// reached the processor, if any did, and whether its last entry ran the VP, which then exited for
-/// an exception.
+/// reached the processor, if any did, whether its last entry ran the VP, which then exited for
+/// an exception, how many times it flushed a VP's tag (VMX: INVVPID), what its last entry gave up,
+/// and the RIP of a VP that shut down.
 #[derive(Clone, Copy, Debug)]
 struct Ran {
     stop: Stop,
     cpuids: u32,
     last: Option<Exit>,
     by_exception: bool,
+    vp_flushes: u32,
+    given_up: Option<GivenUp>,
+    shut_at: Option<u64>,
+}
+
+/// The flushes of VP tags that the test's dispatches made, on every CPU.
+static VP_FLUSHES: AtomicU32 = AtomicU32::new(0);
+
+/// A CPU's processor for the child's runs, `inner`, for one dispatch, which counts the flushes of
+/// VP tags that the dispatch makes, and passes everything on.
+struct Counted<'a, P> {
+    inner: &'a mut P,
+    vp_flushes: u32,
+}
+
+impl<P: Processor> Processor for Counted<'_, P> {
+    type Block = P::Block;
+    type EntryCaps = P::EntryCaps;
+
+    type Run = P::Run;
+    type On = P::On;
+
+    fn capabilities(&self) -> Caps {
+        self.inner.capabilities()
+    }
+
+    fn spec_ctrl_switched(&self) -> bool {
+        self.inner.spec_ctrl_switched()
+    }
+
+    fn check(&self, block: &P::Block) -> bool {
+        self.inner.check(block)
+    }
+
+    fn load(&mut self, block: &mut P::Block) {
+        self.inner.load(block);
+    }
+
+    fn clear(&mut self, block: &mut P::Block) {
+        self.inner.clear(block);
+    }
+
+    fn enter(
+        &mut self,
+        block: &mut P::Block,
+        check: Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> ExitInfo {
+        self.inner.enter(block, check, held)
+    }
+
+    fn given_up(&self) -> Option<GivenUp> {
+        self.inner.given_up()
+    }
+
+    fn flush(&mut self, f: Flush) {
+        if let Flush::Vp(_) = f {
+            self.vp_flushes += 1;
+        }
+        self.inner.flush(f);
+    }
 }
 
 /// Dispatches the child's VP `vp` on the CPU with index `index`, `processor`, which remembers the
@@ -525,26 +765,30 @@ fn go_vp<K: SmokeBackend>(
     let directory = directory::<K>();
     let slot = directory.slot(0, vp);
     let mut host = Smoke::<K>::new();
-    // The child is partition 0, and `vp` one of its two VPs.
-    let bus = ApicBus {
-        directory,
-        partition: 0,
-        vp: vp as u8,
-        cpu: binding.cpu,
-        kicks: &smp::VpKicks,
+    let mut counted = Counted {
+        inner: processor,
+        vp_flushes: 0,
     };
-    let (outcome, shut) = dispatch(
-        processor,
+    // The child is partition 0, and `vp` one of its two VPs.
+    let bus = ApicBus::new(directory, 0, vp as u8, binding.cpu, &smp::VpKicks);
+    let (outcome, shut, _) = dispatch(
+        &mut counted,
         binding,
         &bus,
         &mut host,
         directory.msr_rules(),
         Ghost::assume_new(),
+        &mut hv_virt::flush::check_slot(Ghost::assume_new()),
+        &mut Tracked::assume_new(),
+        &mut Tracked::assume_new(),
+        &mut Tracked::assume_new(),
     );
-    if let Some(claim) = shut {
-        let _token = slot.park_shut(claim);
-        stop::fatal(|| error!("child: CPU {index}: the VP shut down"));
-    }
+    VP_FLUSHES.fetch_add(counted.vp_flushes, Ordering::Relaxed);
+    let shut_at = shut.map(|claim| {
+        let rip = claim.get().block.reg(Reg::Rip);
+        let _token = slot.park_shut(claim, Tracked::assume_new());
+        rip
+    });
     match outcome {
         Ok(stop) => Ran {
             stop,
@@ -552,6 +796,9 @@ fn go_vp<K: SmokeBackend>(
             last: host.last,
             by_exception: host.entries == host.exits
                 && matches!(host.last, Some(Exit::Exception { .. })),
+            vp_flushes: counted.vp_flushes,
+            given_up: counted.given_up(),
+            shut_at,
         },
         Err(refused) => stop::fatal(|| error!("child: CPU {index}: refused: {refused:?}")),
     }
@@ -576,9 +823,10 @@ fn stopped_for(stop: Stop, expected: Stop) -> bool {
     }
 }
 
-/// Dispatches the child's VP until hv returns for something other than a physical interrupt, an
-/// NMI, or a held-back entry, and checks that it's `expected`. A return that `expected` names as
-/// `Interrupted` counts only after `HANDLED_LIMIT` CPUIDs, the bound that it checks.
+/// Dispatches the child's VP until hv returns for something other than a physical interrupt, a
+/// held-back entry, or a second NMI in a row, and checks that it's `expected`. A return that
+/// `expected` names as `Interrupted` counts only after `HANDLED_LIMIT` CPUIDs, the bound that it
+/// checks: an NMI's exit counts towards it too, and leaves fewer.
 fn expect<K: SmokeBackend>(
     index: u32,
     processor: &mut K::Processor,
@@ -738,11 +986,13 @@ fn interrupt_runs<K: SmokeBackend>(
     }
     // An entry that the gate held back left nothing behind but the interrupt: try again.
     let mut ran = go::<K>(index, processor, binding);
+    let mut flushes = ran.vp_flushes;
     for _ in 0..16 {
         if ran.stop != Stop::Interrupted || ran.last.is_some() {
             break;
         }
         ran = go::<K>(index, processor, binding);
+        flushes += ran.vp_flushes;
     }
     // The run's only exit must be the interrupt's, with no CPUID answered first.
     if ran.stop != Stop::Interrupted
@@ -753,6 +1003,15 @@ fn interrupt_runs<K: SmokeBackend>(
         stop::fatal(|| error!("child: CPU {index}: {ran:?} with the interrupt sent"));
     }
     info!("child: CPU {index}: a physical interrupt ended the run, and waits for the root");
+    // The first VP last ran on this CPU, and nothing set its registers since, so under a VP tag of
+    // its own, its return here needs no flush of the tag. Under the children's shared one it takes
+    // one: the second VP ran here since, unless TCG skipped its loop, and the stage's binding is new
+    // (`on`).
+    info!(
+        "child: CPU {index}: the first VP's return here flushed its VP tag {flushes} times; the \
+         test's dispatches flushed VP tags {} times",
+        VP_FLUSHES.load(Ordering::Relaxed)
+    );
 }
 
 /// How many times the bootstrap processor dispatches the second VP, in its #DB delivery loop.
@@ -797,8 +1056,8 @@ pub unsafe fn delivery_loop<K: SmokeBackend>(cpu: &PerCpu) {
 /// `delivery_loop`'s dispatches, on the CPU with index `index`, `processor`, which `binding`
 /// describes.
 fn loop_runs<K: SmokeBackend>(index: u32, processor: &mut K::Processor, binding: &mut Binding) {
-    // A physical interrupt, an NMI, or a held-back entry can end a dispatch too: only the
-    // dispatches that hv's bounds ended, after an exception's exit, count, and the others go again.
+    // A physical interrupt, a held-back entry, or a second NMI in a row can end a dispatch too: only
+    // the dispatches that ended after an exception's exit count, and the others go again.
     let mut runs = 0;
     for _ in 0..LOOP_RUNS * 16 {
         let ran = go_vp::<K>(index, processor, binding, 1);
@@ -833,4 +1092,90 @@ fn loop_runs<K: SmokeBackend>(index: u32, processor: &mut K::Processor, binding:
         "child: CPU {index}: a #DB delivery loop returned to the root {LOOP_RUNS} times, after \
          {deliveries} deliveries"
     );
+}
+
+/// How long CPU 1 gets to say that hv took its kicks, in microseconds: far longer than a busy host
+/// leaves a vCPU waiting.
+const KICK_US: u64 = 10_000_000;
+
+/// Whether the bootstrap processor wants CPU 1's kicks (`give_up`).
+static WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether hv has taken all of CPU 1's kicks, and it sends no more.
+static TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// CPU 1's part in `give_up`, once it's online: it kicks the bootstrap processor while that wants
+/// it, and waits each time until hv has taken the kick.
+pub fn kick(cpu: &PerCpu) {
+    if cpu.index != 1 {
+        return;
+    }
+    while !WANTED.load(Ordering::Acquire) {
+        hv_intrinsics::cpu::pause();
+    }
+    while WANTED.load(Ordering::Acquire) {
+        // Far longer than the bootstrap processor takes to enter the child, which spins at once.
+        tsc::delay(1_000);
+        smp::send(&percpu::cpus()[0], smp::kind::PING);
+    }
+    TAKEN.store(true, Ordering::Release);
+}
+
+/// Has hv give up the exit of a kick's NMI on `cpu`, the bootstrap processor (#3249): the child spins
+/// at `SMOKE_HALT`, CPU 1 kicks this CPU, and hv-vmx reads a halted child from the state that the
+/// kick's exit saves. No child of hv's halts, since its HLT exits, so hv-vmx refuses that state
+/// (`child_kept`) and puts back the one from before the entry, and hv shuts the VP down. The exit
+/// consumed the NMI, so hv must still take the kick, or no other would reach the CPU. Under SVM, an
+/// NMI's exit leaves the NMI pending, so this is for VMX alone.
+///
+/// # Safety
+///
+/// As for `migrate`.
+pub unsafe fn give_up(cpu: &PerCpu) {
+    // SAFETY: as the caller guarantees.
+    unsafe { on::<Vmx>(cpu, given_up_runs) };
+}
+
+/// `give_up`'s dispatches, on the CPU with index `index`, `processor`, which `binding` describes.
+fn given_up_runs(index: u32, processor: &mut Cpu, binding: &mut Binding) {
+    // SAFETY: the local APIC is in x2APIC mode, where this is an MSR.
+    let priority = unsafe { msr::read(apic::TPR_MSR) };
+    // SAFETY: as above. This priority holds back the interrupt that waits for the root (`interrupt`),
+    // which would end the run first, and hv needs no other here.
+    unsafe { msr::write(apic::TPR_MSR, 0xf0) };
+    WANTED.store(true, Ordering::Release);
+    let slot = directory::<Vmx>().slot(0, 0);
+    let mut tries = 0;
+    let ran = loop {
+        let Ok(mut vp) = slot.hold(u64::from(index)) else {
+            stop::fatal(|| error!("child: the VP isn't idle"));
+        };
+        vp.get_mut().block.set_reg(Reg::Rip, SPIN_IP);
+        slot.park(vp);
+        let ran = go::<Vmx>(index, processor, binding);
+        // After a kick that comes before the child spins, the run goes on, and the next one finds the
+        // child there. A second one in a row before that ends the run: try again.
+        tries += 1;
+        if ran.stop != Stop::Interrupted || tries == 16 {
+            break ran;
+        }
+    };
+    WANTED.store(false, Ordering::Release);
+    // SAFETY: as above, and this is the priority that the CPU had.
+    unsafe { msr::write(apic::TPR_MSR, priority) };
+    // The VP is back where it entered, not where the exit found it.
+    if ran.stop != Stop::Shutdown
+        || ran.given_up != Some(GivenUp::Nmi)
+        || ran.shut_at != Some(SPIN_IP)
+    {
+        stop::fatal(|| error!("child: CPU {index}: {ran:?}, where a kick finds the child halted"));
+    }
+    info!(
+        "child: CPU {index}: hv gave up an NMI's exit, which saved a halted child, and shut the VP \
+         down"
+    );
+    if !tsc::wait(KICK_US, || TAKEN.load(Ordering::Acquire)) {
+        stop::fatal(|| error!("child: CPU {index}: that NMI was a kick, and hv lost it"));
+    }
+    info!("child: CPU {index}: that NMI was a kick, and hv took it");
 }

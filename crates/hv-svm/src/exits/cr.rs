@@ -9,17 +9,18 @@
 //! `clts_exits`): reads, which see the shadow's bits where hv owns them, and writes that leave
 //! every owned bit as its shadow has it. Every other access to CR0 or CR4, and every access to
 //! another control register, is the interface's CR-access exit (`proofs::lemma_exits`), and one
-//! that hv-virt's interface allows (`Guest::cr_exit_ok`, `proofs::lemma_cr_exit_ok`).
+//! that hv-virt's interface allows (`Guest::cr_exit_ok`, `proofs::lemma_cr_exit_ok`), but for an
+//! access to CR0 outside CPL 0 (`Guest::cpl0`), where the processor faults before the intercept
+//! (APM Vol. 2 Table 15-7), which hv refuses.
 //!
 //! A completed write does what the processor would have done, by hv-hwspec's model of a guest's
 //! CR0 and CR4 writes under SVM (`svm::cr`), against the VMCB's registers, which the processor
 //! checked before the intercept (APM Vol. 2 Table 15-7). hv refuses a write whose outcome the APM
 //! leaves open, or on which the processor should already have faulted, and one whose register
-//! value, with hv's bits in it, the model wouldn't take either (`spec::access`). CR0 takes ET,
-//! EFER.LMA follows PG under LME, and the VP gets a fresh ASID where the write would flush its TLB
-//! natively, or where §15.16 makes a VMM that changes the register flush; LMSW and CLTS never need
-//! one (`proofs::lemma_low_cr0_writes`). No access reads the PDPTEs: under SVM, the processor
-//! checks them as it translates.
+//! value, with hv's bits in it, the model wouldn't take either (`spec::access`). CR0 takes ET, and
+//! EFER.LMA follows PG under LME. The block flushes what the TLB caches of the guest where the
+//! change asks for it, as for every write of its registers (`Block::write`). No access reads the
+//! PDPTEs: under SVM, the processor checks them as it translates.
 
 use hv_hwspec::insn::{Insn, Mode};
 use hv_hwspec::svm::caps::SvmCaps;
@@ -47,8 +48,9 @@ verus! {
 /// Completes or reports an intercepted access to a control register, `insn`: a MOV to or from
 /// CR0, CR4, or CR8, CLTS, LMSW from a register, or SMSW into one, which the guest's code gave
 /// `len` bytes and operand size `size` (SMSW's), on a processor with capabilities `caps`, as
-/// `access` decides it from the block. A LOCK that the instruction can't take never reaches it:
-/// the exit layer raises the #UD first.
+/// `access` decides it from the block (`spec::cr_handled`, which says what it wrote). A LOCK that
+/// the instruction can't take never reaches it: the exit layer raises the #UD first.
+#[verifier::spinoff_prover]
 pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8) -> (h: Handled)
     requires
         old(block).guest().injection is None,
@@ -56,6 +58,7 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
     ensures
         handled(*old(block), *final(block), h),
         h matches Handled::Exit(e) ==> old(block).guest().cr_exit_ok(e),
+        spec::cr_handled(*caps, *old(block), *final(block), insn, len, size, h),
 {
     let n = match insn {
         Insn::MovToCr { gpr, .. } => gpr,
@@ -82,10 +85,20 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
     let mode = block.mode();
     let ghost g = block.guest();
     proof {
+        assert(r == spec::regs(g) && n == spec::operand(insn));
         proofs::lemma_writes_keep_owned(*caps, r, owned, mode, insn, gpr, size);
     }
     match access(caps, &r, owned, mode, insn, gpr, size) {
         Access::Exit(e) => {
+            // An access to CR0 exits only at CPL 0 (`Guest::cr_exit_ok`): the processor checks
+            // the CPL before the intercepts, so hv refuses one that reports another.
+            let cr0 = match e {
+                Exit::CrAccess { cr, .. } => cr == 0,
+                _ => false,
+            };
+            if cr0 && !cpl0(block) {
+                return Handled::Unsupported;
+            }
             proof {
                 proofs::lemma_cr_exit_ok(*caps, r, g, insn, n, size);
             }
@@ -96,6 +109,10 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
         // that leaves long mode changes the width that `complete_insn` wraps RIP at.
         Access::Read { gpr: d, value } => {
             block.complete_insn(len);
+            proof {
+                // NMIs stay as blocked as they were (`handled`), said before the registers change.
+                assert(block.guest().nmi_blocked == g.nmi_blocked);
+            }
             block.set_reg(Reg::Gpr(d), value);
             proof {
                 lemma_completed_runs(g, len);
@@ -103,14 +120,14 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
             }
             Handled::Completed
         },
-        Access::Write { cr0: c0, cr4: c4, efer, flush } => {
+        Access::Write { cr0: c0, cr4: c4, efer } => {
             block.complete_insn(len);
+            proof {
+                assert(block.guest().nmi_blocked == g.nmi_blocked);
+            }
             block.set_reg(Reg::Cr0, c0);
             block.set_reg(Reg::Cr4, c4);
             block.set_reg(Reg::Efer, efer);
-            if flush {
-                block.flush_asid_on_entry();
-            }
             proof {
                 let done = completed(g, len);
                 assert(done.reg(Reg::Cr0) == g.reg(Reg::Cr0) && done.reg(Reg::Cr4) == g.reg(
@@ -122,6 +139,15 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
             Handled::Completed
         },
     }
+}
+
+/// Whether `block`'s guest runs at CPL 0, outside virtual-8086 mode (`Guest::cpl0`): SS's DPL is
+/// the VMCB's CPL field.
+fn cpl0(block: &Block) -> (r: bool)
+    ensures
+        r == block.guest().cpl0(),
+{
+    block.reg(Reg::Attributes(Segment::Ss)) & 0x60 == 0 && block.reg(Reg::Rflags) & 0x2_0000 == 0
 }
 
 /// The VMCB's registers that completing an access to CR0 or CR4 reads.
@@ -145,9 +171,8 @@ pub enum Access {
     Exit(Exit),
     /// hv completes a read: general register `gpr` gets `value`.
     Read { gpr: u8, value: u64 },
-    /// hv completes a write: the VMCB's CR0, CR4, and EFER after it, and whether the VP needs a
-    /// fresh ASID.
-    Write { cr0: u64, cr4: u64, efer: u64, flush: bool },
+    /// hv completes a write: the VMCB's CR0, CR4, and EFER after it.
+    Write { cr0: u64, cr4: u64, efer: u64 },
     /// hv refuses the access, as unsupported.
     Refused,
 }
@@ -195,7 +220,7 @@ pub fn access(
                 Access::Exit(Exit::CrAccess { cr: 0, op: CrOp::Clts })
             } else {
                 let new = written(cr0, r.cr0, cr0.visible(r.cr0) & !0x8u64);
-                Access::Write { cr0: new, cr4: r.cr4, efer: r.efer, flush: flush(r, new, r.cr4) }
+                Access::Write { cr0: new, cr4: r.cr4, efer: r.efer }
             }
         },
         Insn::Lmsw { .. } => {
@@ -209,7 +234,7 @@ pub fn access(
                     r.cr0,
                     (view & !0xfu64) | (source as u64 & 0xf) | (view & 1),
                 );
-                Access::Write { cr0: new, cr4: r.cr4, efer: r.efer, flush: flush(r, new, r.cr4) }
+                Access::Write { cr0: new, cr4: r.cr4, efer: r.efer }
             }
         },
         Insn::Smsw { gpr: n } => {
@@ -298,17 +323,6 @@ fn cr4_ok(caps: &SvmCaps, r: &Regs, value: u64) -> (ok: bool)
     !faults && !open
 }
 
-/// Whether a write that leaves CR0 `new_cr0` and CR4 `new_cr4` in the VMCB, whose registers were
-/// `r`, needs a fresh ASID (`spec::flush`).
-fn flush(r: &Regs, new_cr0: u64, new_cr4: u64) -> (f: bool)
-    ensures
-        f == spec::flush(*r, new_cr0, new_cr4),
-{
-    (r.cr0 & (1u64 << 31u64) != 0) != (new_cr0 & (1u64 << 31u64) != 0) || (r.cr4 ^ new_cr4) & 0xb0
-        != 0 || r.cr4 & (1u64 << 22u64) == 0 && new_cr4 & (1u64 << 22u64) != 0 || r.cr4 & (1u64
-        << 17u64) != 0 && new_cr4 & (1u64 << 17u64) == 0 || (r.cr0 ^ new_cr0) & 0xe001_0000 != 0
-}
-
 /// What hv does with a guest's MOV of `value` to CR0 that doesn't exit (`spec::cr0_write`).
 fn cr0_write(r: &Regs, owned: Owned, value: u64) -> (a: Access)
     ensures
@@ -321,7 +335,7 @@ fn cr0_write(r: &Regs, owned: Owned, value: u64) -> (a: Access)
         } else {
             r.efer & !0x400u64
         };
-        Access::Write { cr0: new, cr4: r.cr4, efer, flush: flush(r, new, r.cr4) }
+        Access::Write { cr0: new, cr4: r.cr4, efer }
     } else {
         Access::Refused
     }
@@ -334,7 +348,7 @@ fn cr4_write(caps: &SvmCaps, r: &Regs, owned: Owned, value: u64) -> (a: Access)
 {
     let new = written(owned, r.cr4, value);
     if cr4_ok(caps, r, value) && cr4_ok(caps, r, new) {
-        Access::Write { cr0: r.cr0, cr4: new, efer: r.efer, flush: flush(r, r.cr0, new) }
+        Access::Write { cr0: r.cr0, cr4: new, efer: r.efer }
     } else {
         Access::Refused
     }

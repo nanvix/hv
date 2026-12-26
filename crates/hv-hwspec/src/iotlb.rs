@@ -243,8 +243,9 @@ pub open spec fn accesses_frame(o: DmaOutcome, pa: PhysAddr) -> bool {
 /// Whether request `req` may access the frame that contains `pa`, with the tags of domain-id
 /// `did`, when the remapping unit has the root table at `rta` and caches `cache` (§6.2.7):
 /// through a context entry that the hardware may use and a translation that it may compute,
-/// or, for an untranslated request, through a usable IOTLB entry. An untranslated request to
-/// the interrupt address range never accesses memory (§3.15).
+/// or, for an untranslated request, through a usable IOTLB entry. A request with PASID never
+/// accesses memory, whatever the caches hold (Table 30: RTA.2), and neither does an untranslated
+/// request to the interrupt address range (§3.15).
 pub open spec fn dma_may_access(
     mem: PhysMem,
     caps: VtdCaps,
@@ -254,6 +255,7 @@ pub open spec fn dma_may_access(
     did: u64,
     pa: PhysAddr,
 ) -> bool {
+    &&& !req.pasid
     &&& req.translated || !in_interrupt_range(req.addr)
     &&& {
         ||| exists|ctx: ContextEntry, t: Option<SsTranslation>| #[trigger]
@@ -306,7 +308,8 @@ pub open spec fn vtd_evicts(pre: VtdCache, post: VtdCache) -> bool {
 
 /// A request that the hardware allowed to access frame `frame` with the tags of domain-id `did`
 /// (see `dma_may_access`), and that hasn't reached memory yet: a non-committed request, which
-/// may still access the frame until it commits (§6.5.4).
+/// may still access the frame until it commits (§6.5.4). §6.5.4's draining covers requests to
+/// memory; one to a peer destination, such as another device's registers, may stay pending.
 pub struct PendingDma {
     pub did: u64,
     pub req: DmaRequest,
@@ -425,7 +428,8 @@ pub open spec fn ss_inv_covers(caps: VtdCaps, inv: IotlbInvalidation, c: SsCache
 /// Whether IOTLB invalidation `inv` drains pending request `p` (§6.5.4): an untranslated
 /// request with the tags of the domain-id, to an address in the range if `inv` is
 /// page-selective, of a kind that the drain hints `h` make the unit drain. Draining translated
-/// requests takes a device-TLB invalidation.
+/// requests takes a device-TLB invalidation. §6.5.4 drains only requests to memory, so this holds
+/// of a request to a peer destination too, which the hardware may leave pending.
 pub open spec fn iotlb_inv_drains(
     caps: VtdCaps,
     inv: IotlbInvalidation,

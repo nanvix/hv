@@ -5,6 +5,9 @@
 //! and asserted interrupts.
 use vstd::prelude::*;
 
+use hv_abi_verus::partition::property::APIC_FREQUENCY;
+
+use crate::exit::time::rate;
 use crate::exit::{
     CHILD_CODE_ATTRIBUTES, Halt, SIPI_SIGNAL, child_init_state, cpuid_result, is_init, is_sipi,
     sipi_state,
@@ -49,12 +52,23 @@ pub open spec fn tsc_register() -> RegId {
     crate::abi::reg(hv_abi_verus::register::register_name::TSC)
 }
 
-/// Whether hv accepts `result` for `key` in a child VP's CPUID table: any results in the
-/// hypervisor leaves, which the VMM emulates, and elsewhere only what hv can virtualize, such as
-/// the XSAVE components that hv switches (`abi::features_supported`).
+/// Whether hv accepts `result` for `key` in a child VP's CPUID table, whatever the partition's
+/// stage: any results in the hypervisor leaves, which the VMM emulates, and elsewhere only what hv
+/// can virtualize, such as the XSAVE components that hv switches and the features of its own local
+/// APIC (`abi::features_supported`). The VP port checks this; SetVpCpuid also checks the stage
+/// (`cpuid_allowed_in`).
 #[verifier::opaque]
 pub open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     crate::exit::hypervisor_leaf(key.leaf) || crate::abi::features_supported(key, result)
+}
+
+/// Whether hv accepts `result` for `key` in the CPUID table of a VP of a stage B partition if
+/// `apic`, else of a stage A one (docs/abi.md, "Stage B"): what `cpuid_allowed` accepts, but in
+/// stage A no feature of hv's own local APIC (`abi::has_apic_features`), TSC-deadline mode, since
+/// a stage A VP's APIC is the VMM's. SetVpCpuid requires it of each entry.
+#[verifier::opaque]
+pub open spec fn cpuid_allowed_in(apic: bool, key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+    cpuid_allowed(key, result) && (apic || !crate::abi::has_apic_features(key, result))
 }
 
 /// Whether CPUID table `table` keeps a VP's PKRU: it reports protection keys
@@ -101,9 +115,19 @@ pub open spec fn run_page_valid(s: State, run_page: Set<Frame>) -> bool {
         )
 }
 
+/// The rate of the clock that the APIC timers of a stage B partition's VPs count on in their
+/// one-shot and periodic modes (`abi::apic::timer_clock`), on a host whose TSC runs at `hz` Hz: the
+/// frequency for them that the partition's properties `props` have, over the TSC's, so 0 if its VMM
+/// set none.
+#[verifier::opaque]
+pub open spec fn timer_rate(props: Map<nat, int>, hz: nat) -> nat {
+    rate(props[APIC_FREQUENCY.0 as nat] as nat, hz)
+}
+
 /// Creating VP `v` of a child, with run page `run_page`: idle, active, in its reset state, with
-/// an empty CPUID table, and with nothing pending. In a stage B partition, its APIC starts in
-/// xAPIC mode, with its index as its ID (`abi::apic::defaults`).
+/// an empty CPUID table, and with nothing pending. In a stage B partition, its APIC starts in xAPIC
+/// mode, with its index as its ID, and its timer counts at the partition's frequency for it
+/// (`abi::apic::defaults`, `timer_rate`).
 pub open spec fn create(s: State, v: VpRef, run_page: Set<Frame>) -> State {
     s.with_vp(
         v,
@@ -111,7 +135,10 @@ pub open spec fn create(s: State, v: VpRef, run_page: Set<Frame>) -> State {
             run: RunState::Idle,
             activity: Activity::Active,
             regs: if s.partitions[v.partition].apic {
-                crate::abi::apic::defaults(v.index)
+                crate::abi::apic::defaults(
+                    v.index,
+                    timer_rate(s.partitions[v.partition].props, s.platform.tsc_frequency),
+                )
             } else {
                 Map::empty()
             },
@@ -333,11 +360,12 @@ pub open spec fn input_events(apic: bool, events: Set<Event>, event: Option<nat>
 /// The VMM sets the state of an idle VP. Writing the TSC sets the partition's TSC offset to
 /// `offset` instead: hv computes it from the host's TSC, which the model leaves out, so
 /// SetVpState's output reports it. Writing the hypercall page's registers sets the partition's
-/// page (`set_page`), which hv keeps for the partition as a whole. In a stage B partition, a write
-/// of the internal activity state or of the `APIC` state drops the VP's latched INIT and SIPI
-/// (`unlatched`). The IRR's words stand for the VP's events: they replace the vLAPIC's events of
-/// their vectors, but not the PIC's (`abi::apic::set_irr`), and the VP stores the other registers
-/// (`abi::apic::kept`).
+/// page (`set_page`), which hv keeps for the partition as a whole. In a stage B partition, the
+/// latched INIT and SIPI and the IRR's words stand for the VP's events: they replace its latches
+/// (`abi::latched::write`), and the vLAPIC's events of the words' vectors, but not the PIC's
+/// (`abi::apic::set_irr`), and the VP stores the other registers (`abi::apic::kept`). In a stage A
+/// partition, the held events' registers stand for the VP's events (`abi::held::write`), and the VP
+/// stores the others (`abi::held::kept`).
 pub open spec fn set_state(
     s: State,
     v: VpRef,
@@ -349,12 +377,12 @@ pub open spec fn set_state(
     let stored = if apic {
         crate::abi::apic::kept(regs)
     } else {
-        regs
+        crate::abi::held::kept(regs)
     };
     let events = if apic {
-        crate::abi::apic::set_irr(unlatched(s.vp(v).events, regs), regs)
+        crate::abi::apic::set_irr(crate::abi::latched::write(s.vp(v).events, regs), regs)
     } else {
-        s.vp(v).events
+        crate::abi::held::write(s.vp(v).events, regs)
     };
     let t = s.with_vp(
         v,
@@ -388,31 +416,6 @@ pub open spec fn set_state(
             v.partition,
             Partition { hypercall_page: set_page(part.hypercall_page, regs), ..part },
         )
-    }
-}
-
-/// A stage B SetVpState of `regs` replaces the VP's latched INIT and SIPI (`exit::latched`): it
-/// writes the internal activity state, which the decoding keeps even when the VP already has that
-/// activity, or the `APIC` state, which `abi::apic::APIC_BLOB` marks (docs/abi.md, "Stage B"). No
-/// other write does, not even `ApicBase`'s, whose change of mode may reset the vLAPIC: its fold
-/// names neither.
-pub open spec fn clears_latches(regs: Regs) -> bool {
-    ||| regs.contains_key(
-        crate::abi::reg(hv_abi_verus::register::register_name::INTERNAL_ACTIVITY_STATE),
-    )
-    ||| regs.contains_key(crate::abi::apic::APIC_BLOB)
-}
-
-/// A stage B VP's pending events `events` once SetVpState of `regs` drops its latched INIT and
-/// SIPI, if the write replaces them (`clears_latches`): a VP that the VMM leaves waiting for a SIPI
-/// then waits for a new one. It's opaque, as the latches' other steps are, so that SetVpState's
-/// effect doesn't bring its filter into every proof that unfolds the calls' effects.
-#[verifier::opaque]
-pub open spec fn unlatched(events: Set<Event>, regs: Regs) -> Set<Event> {
-    if clears_latches(regs) {
-        events.filter(|e: Event| !(is_init(e) || is_sipi(e)))
-    } else {
-        events
     }
 }
 
@@ -462,16 +465,17 @@ pub open spec fn own_regs(regs: Regs) -> Regs {
 
 /// What GetVpState reads of registers `ids` of VP `v`, with the register page's dirty fields
 /// `dirty` over the VP's own: the VP's registers, and the synthetic MSRs' from its partition. A
-/// read of none of those reads the VP's alone. In a stage B partition, CR8, IA32_TSC_DEADLINE,
-/// and the internal activity state read as the VP's APIC and activity give them
-/// (`abi::apic::derived`).
+/// read of none of those reads the VP's alone. In a stage B partition, CR8, IA32_TSC_DEADLINE, the
+/// internal activity state, and the latched INIT and SIPI read as the VP's APIC, activity, and
+/// events give them (`abi::apic::derived`), and in a stage A one, the held events' registers read
+/// as the VP's pending events give them (`abi::held::read`).
 pub open spec fn read_regs(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs) -> Regs {
     let own = if s.partitions[v.partition].apic {
         s.vp(v).regs.union_prefer_right(dirty).union_prefer_right(
             crate::abi::apic::derived(s.vp(v)),
         )
     } else {
-        s.vp(v).regs.union_prefer_right(dirty)
+        crate::abi::held::read(s.vp(v).regs.union_prefer_right(dirty), s.vp(v).events, ids)
     };
     if ids.disjoint(page_registers()) {
         own.restrict(ids)

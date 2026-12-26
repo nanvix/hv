@@ -1,5 +1,6 @@
 use super::*;
 use crate::madt::{Madt, MadtEntry};
+use crate::mcfg::{Mcfg, McfgAllocation};
 use crate::rsdt::Rsdt;
 use crate::testing::{Memory, fix_checksum, table as new_table};
 use crate::xsdt::Xsdt;
@@ -59,7 +60,7 @@ fn xsdt_copy_hides_the_dmar_and_the_ivrs_and_lists_the_madt_copy() {
     let xsdt = new_table(b"XSDT", 1, &entries);
     tables.push((0x5000, xsdt.clone()));
     let mut out = vec![0xcc; 8 + xsdt.len()];
-    let n = copy_root(&Memory(tables), 0x5000, true, MADT_COPY, &mut out, 8).unwrap();
+    let n = copy_root(&Memory(tables), 0x5000, true, MADT_COPY, None, &mut out, 8).unwrap();
     assert!(out[..8].iter().all(|&b| b == 0xcc));
     let (orig, copy) = (
         Xsdt::parse(&xsdt).unwrap(),
@@ -86,7 +87,7 @@ fn rsdt_copy_drops_a_trailing_partial_entry() {
     entries.extend_from_slice(&[0xee, 0xee]);
     tables.push((0x5000, new_table(b"RSDT", 1, &entries)));
     let mut out = vec![0; 64];
-    let n = copy_root(&Memory(tables), 0x5000, false, MADT_COPY, &mut out, 0).unwrap();
+    let n = copy_root(&Memory(tables), 0x5000, false, MADT_COPY, None, &mut out, 0).unwrap();
     assert_eq!(n, 36 + 3 * 4);
     assert_eq!(
         Rsdt::parse(&out[..n])
@@ -105,11 +106,43 @@ fn root_copy_fails_on_an_invalid_table_or_too_little_memory() {
     tables.push((0x6000, new_table(b"XSDT", 1, &addresses[0].to_le_bytes())));
     let memory = Memory(tables);
     let mut out = vec![0; 64];
-    let copy = |root, wide, out: &mut [u8]| copy_root(&memory, root, wide, MADT_COPY, out, 0);
+    let copy = |root, wide, out: &mut [u8]| copy_root(&memory, root, wide, MADT_COPY, None, out, 0);
     assert_eq!(copy(0x5000, true, &mut out), Err(Error::Address));
     assert_eq!(copy(0x6000, false, &mut out), Err(Error::Signature));
     assert_eq!(copy(0x6000, true, &mut out[..43]), Err(Error::Space));
     assert_eq!(copy(0x6000, true, &mut out[..44]), Ok(44));
+}
+
+#[test]
+fn root_copy_swaps_the_mcfg_for_hv_ctls_tables() {
+    let (mut tables, addresses) = tables();
+    tables.push((0x4c00, new_table(b"MCFG", 1, &[0; 8])));
+    let listed = [addresses[0], 0x4c00, addresses[3]];
+    let added = Some(Added {
+        mcfg: 0xa000,
+        ssdt: 0xb000,
+    });
+    let xsdt = new_table(b"XSDT", 1, &listed.map(u64::to_le_bytes).concat());
+    let rsdt = listed.map(|a| u32::try_from(a).unwrap().to_le_bytes());
+    tables.push((0x5000, xsdt.clone()));
+    tables.push((0x6000, new_table(b"RSDT", 1, &rsdt.concat())));
+    let memory = Memory(tables);
+    let mut out = vec![0; xsdt.len() + 16];
+    let n = copy_root(&memory, 0x5000, true, MADT_COPY, added, &mut out, 0).unwrap();
+    let entries = Xsdt::parse(&out[..n])
+        .unwrap()
+        .entries()
+        .collect::<Vec<_>>();
+    assert_eq!(entries, [0x1000, 0x4000, 0xa000, 0xb000]);
+    let n = copy_root(&memory, 0x6000, false, MADT_COPY, added, &mut out, 0).unwrap();
+    let entries = Rsdt::parse(&out[..n])
+        .unwrap()
+        .entries()
+        .collect::<Vec<_>>();
+    assert_eq!(entries, [0x1000, 0x4000, 0xa000, 0xb000]);
+    let short = &mut out[..xsdt.len() + 15];
+    let copy = copy_root(&memory, 0x5000, true, MADT_COPY, added, short, 0);
+    assert_eq!(copy, Err(Error::Space));
 }
 
 const RSDP: u64 = 0xe000;
@@ -168,9 +201,9 @@ fn at(out: &[u8], view: RootView, address: u64) -> &[u8] {
 fn the_view_hides_the_dmar_the_ivrs_and_the_parked_processors() {
     for revision in [0, 2] {
         let memory = firmware(revision);
-        let max = usize::try_from(max_len(&memory, RSDP).unwrap()).unwrap();
+        let max = usize::try_from(max_len(&memory, RSDP, false).unwrap()).unwrap();
         let mut out = vec![0; max];
-        let view = build(&memory, RSDP, &[2, 0], &mut out, BASE).unwrap();
+        let view = build(&memory, RSDP, &[2, 0], None, &mut out, BASE).unwrap();
         assert!(view.len <= max);
         assert_eq!(view.rsdp, BASE);
         let rsdp = Rsdp::parse(at(&out, view, view.rsdp)).unwrap();
@@ -192,6 +225,54 @@ fn the_view_hides_the_dmar_the_ivrs_and_the_parked_processors() {
     }
 }
 
+const DEVICE: Device = Device {
+    ecam: 0x7fe0_0000,
+    window: 0x7fdf_e000,
+};
+
+#[test]
+fn the_view_presents_hv_ctls_device_with_a_fresh_mcfg() {
+    for revision in [0, 2] {
+        let memory = firmware(revision);
+        let max = usize::try_from(max_len(&memory, RSDP, true).unwrap()).unwrap();
+        let mut out = vec![0; max];
+        let view = build(&memory, RSDP, &[0], Some(DEVICE), &mut out, BASE).unwrap();
+        assert!(view.len <= max);
+        let hvctl = view.hvctl.unwrap();
+        assert_eq!(hvctl.segment, 0xffff);
+        let mcfg = Mcfg::parse(at(&out, view, hvctl.tables.mcfg)).unwrap();
+        let allocation = McfgAllocation {
+            base_address: 0x7fe0_0000,
+            segment: 0xffff,
+            start_bus: 0,
+            end_bus: 0,
+        };
+        assert_eq!(mcfg.allocations().collect::<Vec<_>>(), [allocation]);
+        crate::sdt::validate(at(&out, view, hvctl.tables.ssdt), *b"SSDT", HEADER_LEN).unwrap();
+        let added = hvctl.tables;
+        let listed = [0x1000, view.madt, 0x4000, added.mcfg, added.ssdt];
+
+        let rsdt = Rsdt::parse(at(&out, view, view.rsdt)).unwrap();
+        assert_eq!(rsdt.entries().collect::<Vec<_>>(), listed);
+        if revision >= 2 {
+            let xsdt = Xsdt::parse(at(&out, view, view.xsdt)).unwrap();
+            assert_eq!(xsdt.entries().collect::<Vec<_>>(), listed);
+        }
+    }
+}
+
+#[test]
+fn the_view_refuses_a_register_window_at_the_address_spaces_end() {
+    let memory = firmware(2);
+    let mut out = vec![0; 0x400];
+    let device = Device {
+        window: 0xffff_ffff_ffff_f000,
+        ..DEVICE
+    };
+    let view = build(&memory, RSDP, &[0], Some(device), &mut out, BASE);
+    assert_eq!(view, Err(Error::Range));
+}
+
 #[test]
 fn the_view_needs_a_madt_and_room_below_4_gib() {
     let mut out = vec![0; 0x200];
@@ -205,7 +286,7 @@ fn the_view_needs_a_madt_and_room_below_4_gib() {
     ];
     for (memory, len, base, error) in cases {
         assert_eq!(
-            build(&memory, RSDP, &[0], &mut out[..len], base),
+            build(&memory, RSDP, &[0], None, &mut out[..len], base),
             Err(error)
         );
     }
@@ -217,11 +298,11 @@ fn the_view_refuses_root_vcpus_that_device_interrupts_cant_reach() {
     let mut out = vec![0; 0x200];
     for apic_ids in [&[0, 255][..], &[u32::MAX]] {
         assert_eq!(
-            build(&memory, RSDP, apic_ids, &mut out, BASE),
+            build(&memory, RSDP, apic_ids, None, &mut out, BASE),
             Err(Error::ApicId)
         );
     }
-    assert!(build(&memory, RSDP, &[0, APIC_ID_LIMIT - 1], &mut out, BASE).is_ok());
+    assert!(build(&memory, RSDP, &[0, APIC_ID_LIMIT - 1], None, &mut out, BASE).is_ok());
 }
 
 /// The reason that hv logs when it can't build the view.

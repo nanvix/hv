@@ -3,10 +3,13 @@
 
 use alloc::format;
 
-use super::table::{INTEL, LOCKS, known};
+use super::smi::{BIOS_RLS, EOS, GBL_SMI_EN, SmiEn, is_locked, port};
+use super::table::{INTEL, LOCKS, Q35, has_smi_switch, known};
+use super::units::Unit;
+use super::writers::WRITERS;
 use super::{
-    Name, Refusal, Refused, check_closed, check_known, check_smrr, closed, config_address,
-    first_open, smrr_covers, smrr_range, tseg,
+    Name, Refusal, Refused, check_closed, check_known, check_smrr, check_writers, closed,
+    config_address, first_open, may_have, smrr_covers, smrr_range, tseg,
 };
 
 /// TSEG at 0x7b00_0000, 8 MiB below BGSM: what firmware's SMRR must cover.
@@ -45,10 +48,11 @@ fn index(name: Name) -> usize {
 }
 
 #[test]
-fn addresses_the_host_bridges_doublewords() {
-    assert_eq!(config_address(0), 0x8000_0000);
-    assert_eq!(config_address(0xbc), 0x8000_00bc);
-    assert_eq!(config_address(0x8a), 0x8000_0088);
+fn addresses_a_functions_doublewords() {
+    assert_eq!(config_address(0, 0), 0x8000_0000);
+    assert_eq!(config_address(0, 0xbc), 0x8000_00bc);
+    assert_eq!(config_address(0, 0x8a), 0x8000_0088);
+    assert_eq!(config_address(0x28, 0xf4), 0x8000_28f4);
 }
 
 #[test]
@@ -184,6 +188,118 @@ fn refuses_an_smrr_that_doesnt_cover_tseg() {
     }
 }
 
+/// SMI_EN on a chipset whose SMI_LOCK is `lock`, and how often hv wrote it.
+struct Switch {
+    value: u32,
+    lock: bool,
+    writes: usize,
+}
+
+impl SmiEn for Switch {
+    fn read(&mut self) -> u32 {
+        self.value
+    }
+
+    fn write(&mut self, value: u32) {
+        assert_eq!(value & (EOS | BIOS_RLS), 0);
+        let kept = if self.lock { EOS | GBL_SMI_EN } else { EOS };
+        self.value = value & !kept | self.value & kept;
+        self.writes += 1;
+    }
+}
+
+#[test]
+fn a_switch_is_locked_if_it_doesnt_move_and_stays_as_it_was() {
+    // Some events' enables and EOS, with SMIs on and off.
+    for value in [0x0000_202b, 0x0000_202a] {
+        for lock in [true, false] {
+            let mut smi_en = Switch {
+                value,
+                lock,
+                writes: 0,
+            };
+            assert_eq!(is_locked(&mut smi_en), Some(lock));
+            assert_eq!(smi_en.value, value);
+            // Only a switch that moved has to go back.
+            assert_eq!(smi_en.writes, if lock { 1 } else { 2 });
+        }
+    }
+}
+
+/// A port where nothing answers.
+struct Nothing;
+
+impl SmiEn for Nothing {
+    fn read(&mut self) -> u32 {
+        !0
+    }
+
+    fn write(&mut self, _: u32) {
+        panic!("a write where nothing answers");
+    }
+}
+
+#[test]
+fn a_port_where_nothing_answers_has_no_switch() {
+    assert_eq!(is_locked(&mut Nothing), None);
+}
+
+#[test]
+fn finds_the_switch_from_pm1as_control_register() {
+    // QEMU's q35, and the last port from which the register fits.
+    assert_eq!(port(0x604), Some(0x630));
+    assert_eq!(port(0xffd0), Some(0xfffc));
+    assert_eq!(port(0xffd1), None);
+    assert_eq!(port(0xffff), None);
+}
+
+#[test]
+fn knows_the_switch_of_its_host_bridges_and_of_qemus() {
+    assert!(has_smi_switch(INTEL, 0x4610));
+    assert!(has_smi_switch(INTEL, Q35));
+    assert!(!has_smi_switch(INTEL, 0x4601));
+    assert!(!has_smi_switch(0x1022, 0x4610));
+    assert!(!has_smi_switch(0x1022, Q35));
+}
+
+#[test]
+fn a_processor_may_have_only_the_writers_that_cpuid_allows() {
+    // Leaf 7's EBX bit 25, leaf 6's EAX bit 19, leaf 1's EDX bit 21, and leaf 7's EDX bit 30.
+    let bits = [
+        [0, 0x0200_0000, 0, 0],
+        [0x0008_0000, 0, 0, 0],
+        [0, 0, 0, 0x0020_0000],
+        [0, 0, 0, 0x4000_0000],
+    ];
+    for (writer, leaf) in WRITERS.iter().zip(bits) {
+        assert!(may_have(writer, writer.leaf, &leaf), "{writer:?}");
+        // Every other bit of the leaf, and a processor whose leaves end before it.
+        let others = leaf.map(|register: u32| !register);
+        assert!(!may_have(writer, writer.leaf, &others), "{writer:?}");
+        assert!(!may_have(writer, writer.leaf - 1, &leaf), "{writer:?}");
+    }
+}
+
+#[test]
+fn refuses_a_cpu_on_which_firmware_left_a_writer_on() {
+    // Without the features, and with them off but every bit set that doesn't turn one on.
+    assert_eq!(check_writers(0, &[None; 4]), Ok(()));
+    let off = [Some(!1), Some(!1), Some(0), Some(!0x8000_0000)];
+    assert_eq!(check_writers(0, &off), Ok(()));
+    // TraceEn, the feedback interface's enable bit, PEBS on the first general-purpose and the first
+    // fixed counter, and RAR's enable bit.
+    for (at, bit) in [(0, 1), (1, 1), (2, 1), (2, 1 << 32), (3, 1 << 31)] {
+        let mut values = [Some(0); 4];
+        values[at] = Some(bit);
+        let refusal = Refusal::Writes {
+            index: 3,
+            writer: WRITERS[at],
+            value: Some(bit),
+        };
+        assert_eq!(check_writers(3, &values), Err(refusal));
+    }
+}
+
 #[test]
 fn says_each_refusal_as_hvs_log_does() {
     let pavpc = LOCKS[index(Name::Pavpc)];
@@ -229,6 +345,94 @@ fn says_each_refusal_as_hvs_log_does() {
         (
             Refusal::CpuSmrr { index: 3 },
             "CPU 3's SMRR differs from the bootstrap processor's",
+        ),
+        (
+            Refusal::Writes {
+                index: 3,
+                writer: WRITERS[0],
+                value: Some(0x2001),
+            },
+            "firmware left Processor Trace on, with which CPU 3 writes memory by itself: \
+             IA32_RTIT_CTL (MSR 0x570) reads 0x2001",
+        ),
+        (
+            Refusal::Writes {
+                index: 0,
+                writer: WRITERS[1],
+                value: Some(0x3),
+            },
+            "firmware left the hardware feedback interface on, with which CPU 0 writes memory by \
+             itself: IA32_HW_FEEDBACK_CONFIG (MSR 0x17d1) reads 0x3",
+        ),
+        (
+            Refusal::Writes {
+                index: 1,
+                writer: WRITERS[2],
+                value: Some(0x1),
+            },
+            "firmware left PEBS on, with which CPU 1 writes memory by itself: IA32_PEBS_ENABLE \
+             (MSR 0x3f1) reads 0x1",
+        ),
+        (
+            Refusal::Writes {
+                index: 2,
+                writer: WRITERS[3],
+                value: Some(0x8000_0000),
+            },
+            "firmware left Remote Action Requests on, with which CPU 2 writes memory by itself: \
+             MSR_RAR_CONTROL (MSR 0xed) reads 0x80000000",
+        ),
+        (
+            Refusal::Mchbar {
+                mchbar: 0xfedc_0000,
+            },
+            "hv can't tell where the host bridge's VT-d units are: MCHBAR reads 0xfedc0000",
+        ),
+        (
+            Refusal::UnitOff {
+                unit: Unit::Default,
+                bar: 0,
+            },
+            "nothing translates the DMA of the devices without a VT-d unit of their own: VTDPVC0BAR \
+             reads 0x0, so its VT-d unit is off",
+        ),
+        (
+            Refusal::UnitLeftOut {
+                unit: Unit::Graphics,
+                at: 0xfed9_0000,
+            },
+            "nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out GFXVTBAR's \
+             VT-d unit, at 0xfed90000",
+        ),
+        (
+            Refusal::UnitsShareBase {
+                unit: Unit::Thunderbolt(3),
+                at: 0xfed9_1000,
+            },
+            "the VT-d unit of the Thunderbolt port TBT_PCIe3 is at 0xfed91000, and so is another one",
+        ),
+        (
+            Refusal::SecondSegment {
+                pciexbar: 0xc000_0007,
+            },
+            "hv can't tell where the Thunderbolt ports are: PCIEXBAR reads 0xc0000007, with room for \
+             a second PCI segment",
+        ),
+        (
+            Refusal::UnknownPort {
+                function: 1,
+                vendor: 0x8086,
+                device: 0x9a2d,
+            },
+            "hv doesn't know the VT-d unit of the Thunderbolt port at 00:07.1, 8086:9a2d",
+        ),
+        (
+            Refusal::SmiSwitch { port: Some(0x1830) },
+            "firmware left the switch for SMIs open: GBL_SMI_EN, at port 0x1830",
+        ),
+        (
+            Refusal::SmiSwitch { port: None },
+            "the FADT's PM1a control register doesn't lead to the switch for SMIs",
         ),
     ];
     for (refusal, line) in cases {

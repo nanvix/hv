@@ -60,6 +60,9 @@ os:
     # OpenVMM, which hvctl runs, and the UEFI firmware of UEFI children,
     # /usr/share/openvmm/MSVM.fd (docs/openvmm-integration.md).
     - openvmm-hv
+    # util-linux's coresched, with which children-smt-on's driver reads each VMM's
+    # core-scheduling cookie (docs/hvctl.md, "Core scheduling").
+    - util-linux
     - openssh-server
     # The bare-metal stick (docs/bare-metal.md): fsck.fat repairs its FAT volumes after a reset,
     # and unattended runs upload their results with curl and reach other machines over SSH.

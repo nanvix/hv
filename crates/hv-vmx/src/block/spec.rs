@@ -3,7 +3,10 @@
 
 //! The VMX control block's view: what hv-virt sees of the VMCS shadow and the state beside it.
 
+use hv_hwspec::addr::PhysMem;
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_hwspec::vmx::exits::ExceptionControls;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_virt::block::spec::Placement;
 use hv_virt::guest::spec::{Guest, regs};
@@ -11,6 +14,8 @@ use hv_virt::guest::{Owned, Reg, Segment};
 use vstd::prelude::*;
 
 use super::{Block, Part};
+use crate::run::soft_spec::{bit, covered, due, own};
+use crate::run::{CpuRegFile, SoftSwitch};
 use crate::view::spec as view;
 
 verus! {
@@ -71,9 +76,66 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.vmcs.unchecked.cr4_mask == old.vmcs.unchecked.cr4_mask
     &&& new.vmcs.unchecked.cr4_read_shadow == old.vmcs.unchecked.cr4_read_shadow
     &&& new.vmcs.unchecked.tsc_offset == old.vmcs.unchecked.tsc_offset
-    &&& new.filter == old.filter && new.timer == old.timer
+    &&& new.filter == old.filter && new.timer == old.timer && new.spec_ctrl == old.spec_ctrl
     &&& new.nested_root == old.nested_root && new.vp_tag == old.vp_tag
     &&& new.cpu == old.cpu && new.launched == old.launched && new.child == old.child
+    &&& new.vmcs.soft_set == match soft_name(r) {
+        Some(q) => old.vmcs.soft_set | bit(q),
+        None => old.vmcs.soft_set,
+    }
+}
+
+/// hv-hwspec's name of register `r`, if it's a soft one (`run::soft_spec::soft`).
+pub open spec fn soft_name(r: Reg) -> Option<HwReg> {
+    match r {
+        Reg::Cr2 => Some(HwReg::Cr2),
+        Reg::Dr(n) => Some(HwReg::Dr(n)),
+        Reg::Dr6 => Some(HwReg::Dr(6)),
+        _ => None,
+    }
+}
+
+/// hv-hwspec's name of register `r`, if hv-vmx's code switches it: a soft one, or a general one
+/// but RSP (`run::soft_spec::covered`).
+pub open spec fn switched_name(r: Reg) -> Option<HwReg> {
+    match r {
+        Reg::Gpr(n) => if n != 4 {
+            Some(HwReg::Gpr(n))
+        } else {
+            None
+        },
+        _ => soft_name(r),
+    }
+}
+
+/// From block `old` to `new`, hv set none of the registers that hv-vmx's code switches, so what's
+/// due to the guest in each of them is as it was (`run::soft_spec::due`, T6), as after each of the
+/// block's setters but `set_reg`.
+pub open(crate) spec fn soft_same(old: Block, new: Block) -> bool {
+    own(new.vmcs, new.child) == own(old.vmcs, old.child)
+}
+
+/// After hv set register `r` of block `old` to `v`, which gave `new`: `v` is due to the guest in
+/// `r` at its next entry, if hv-vmx's code switches `r`, and in every other such register, what was
+/// due before (`run::soft_spec::due`, T6). That holds on whatever processor the guest enters next
+/// (`s`).
+pub open(crate) spec fn soft_assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
+    forall|s: SoftSwitch<CpuRegFile>, q: HwReg|
+        covered(q) ==> #[trigger] due(s, own(new.vmcs, new.child), q) == if switched_name(r)
+            == Some(q) {
+            s.loaded(q, v) as int
+        } else {
+            due(s, own(old.vmcs, old.child), q)
+        }
+}
+
+impl Block {
+    /// hv has set none of the block's soft registers since its guest last ran, as in a new block.
+    /// So the root finds what it left there, and not the new block's zeros (`run::soft_spec::due`,
+    /// T6).
+    pub open(crate) spec fn nothing_set(&self) -> bool {
+        self.vmcs.soft_set == 0
+    }
 }
 
 /// Interruptibility states `old` and `new` block alike what hv-virt sees, the shadow and NMIs, and
@@ -120,6 +182,16 @@ pub open spec fn canonical_controls(c: VmcsControls) -> bool {
     &&& (c.pin & 0x20 != 0) == (c.pin & 8 != 0)
     &&& view::injection(c.event, c.event_error_code, c.entry_instruction_length) is None ==> c.event
         & 0x8000_0000 == 0
+}
+
+/// The XSS-exiting bitmap of a block, a child's if `child` (`Unchecked::xss_exiting`): a child's
+/// names every state component, and the root's none.
+pub open spec fn xss_exiting(child: bool) -> u64 {
+    if child {
+        u64::MAX
+    } else {
+        0
+    }
 }
 
 /// Block `new`, which a setter made of `old`, is canonical if `old` was (`Block::is_canonical`).
@@ -188,6 +260,8 @@ impl Block {
         let u = self.vmcs.unchecked;
         Guest {
             regs: Map::new(regs(), |r: Reg| self.reg_view(r)),
+            syscall: None,
+            spec_ctrl: self.spec_ctrl,
             activity: view::activity(g.activity),
             shadow: view::shadow(g.interruptibility),
             nmi_blocked: view::nmi_blocked(g.interruptibility),
@@ -218,10 +292,48 @@ impl Block {
         }
     }
 
+    /// hv-spec's report of the block's last exit (`ControlBlock::exit_report`).
+    pub open(crate) spec fn last_report(&self) -> hv_spec::exit::ExitInfo {
+        self.exit_report@
+    }
+
+    /// Why `Cpu::enter` ended the block's last entry on an unsupported exit
+    /// (`processor::spec::gave`).
+    pub open(crate) spec fn spec_gave(&self) -> crate::processor::Gave {
+        self.gave@
+    }
+
     /// The block's state beyond hv-virt's view follows from the view (`canonical_guest`,
-    /// `canonical_controls`).
+    /// `canonical_controls`), and its XSS-exiting bitmap from whether the VP is a child's
+    /// (`xss_exiting`). Its page-fault error-code mask and match are 0, so a page fault exits by its
+    /// bit of the exception bitmap alone, as every other exception does (SDM Vol. 3C §28.2). Its
+    /// controls name its filter's bitmaps (`Filter::named_by`), so the processor finds there what
+    /// the view's filter says (`processor::proofs::exits::lemma_filter_exits`). `new` makes a block
+    /// so, and every setter and entry keeps it so. hv-vp needs it of every child's block, so no
+    /// child runs with another XSS-exiting bitmap.
     pub open(crate) spec fn is_canonical(&self) -> bool {
-        canonical_guest(self.vmcs.checked.guest) && canonical_controls(self.vmcs.checked.controls)
+        &&& canonical_guest(self.vmcs.checked.guest)
+        &&& canonical_controls(self.vmcs.checked.controls)
+        &&& self.vmcs.unchecked.xss_exiting == xss_exiting(self.child)
+        &&& self.vmcs.unchecked.pf_error_code_mask == 0
+        &&& self.vmcs.unchecked.pf_error_code_match == 0
+        &&& self.filter.named_by(self.vmcs.checked.controls)
+    }
+
+    /// Physical memory `pm` holds the bitmaps of the block's filter (`filter::Filter::in_memory`).
+    pub open(crate) spec fn filter_in_memory(&self, pm: PhysMem) -> bool {
+        self.filter.in_memory(pm)
+    }
+
+    /// The fields that decide which of the guest's exceptions exit, as `run` writes them
+    /// (hv-hwspec's `exception_exits`).
+    pub open(crate) spec fn exception_controls(&self) -> ExceptionControls {
+        let u = self.vmcs.unchecked;
+        ExceptionControls {
+            bitmap: u.exception_bitmap,
+            pf_error_code_mask: u.pf_error_code_mask,
+            pf_error_code_match: u.pf_error_code_match,
+        }
     }
 
     /// The bitmaps that the controls name lie below 2^`width` (`ControlBlock::filter_ok`).

@@ -34,8 +34,9 @@ pub open spec fn inv(s: State) -> bool {
 
 /// The platform (§4.2, docs/threat-model.md): the chipset's decode and the IOMMUs' register
 /// windows are fixed, by the lock bits and IA_UNTRUSTED, since hv refuses to start otherwise, and
-/// unless SMT was enabled explicitly, no two CPUs are threads of the same core. The TSC's frequency
-/// fits in 64 bits, and the partition cap is between 1, for the root, and hv-mm's limit of 16,384.
+/// unless SMT was enabled explicitly, no two CPUs that run guests are threads of the same core
+/// (`threads`). The TSC's frequency fits in 64 bits, and the partition cap is between 1, for the
+/// root, and hv-mm's limit of 16,384.
 /// The root's intercepts confine it (T3), and a platform where hv hides PCI functions has the ECAM
 /// window through which it hides their pages, and the frame of all ones that the root reads there,
 /// so that its PCI scan finds no device at them rather than a fault (`root_space`). The fast paths
@@ -46,10 +47,7 @@ pub open spec fn inv(s: State) -> bool {
 pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.locked
     &&& s.platform.cores.dom() == s.cpus.dom()
-    &&& !s.platform.smt ==> forall|c1: CpuId, c2: CpuId|
-        #![trigger s.platform.cores[c1], s.platform.cores[c2]]
-        s.platform.cores.contains_key(c1) && s.platform.cores.contains_key(c2)
-            && s.platform.cores[c1] == s.platform.cores[c2] ==> c1 == c2
+    &&& threads(s.platform)
     &&& s.platform.tsc_frequency < 0x1_0000_0000_0000_0000
     &&& 1 <= s.platform.partition_cap <= 16384
     &&& confines(s.platform.root_intercepts, s.platform.backend)
@@ -57,6 +55,19 @@ pub open spec fn inv_platform(s: State) -> bool {
         && s.platform.ones is Some
     &&& s.platform.fast_paths < vstd::arithmetic::power2::pow2(crate::hypercall::fast_path::count())
     &&& crate::hypercall::fast_path::has(s.platform, 4) ==> 10_000_000 < s.platform.tsc_frequency
+}
+
+/// The CPUs that run guests (`Platform::guest_cpus`) include those that run children, and unless
+/// SMT was enabled explicitly, no two of them are threads of the same core. The siblings that hv
+/// parks share their cores, but they run no guest. It's opaque, since no proof of a step needs
+/// it: no step changes the platform.
+#[verifier::opaque]
+pub open spec fn threads(p: Platform) -> bool {
+    &&& p.child_cpus.subset_of(p.guest_cpus)
+    &&& !p.smt ==> forall|c1: CpuId, c2: CpuId|
+        #![trigger p.cores[c1], p.cores[c2]]
+        p.guest_cpus.contains(c1) && p.guest_cpus.contains(c2) && p.cores.contains_key(c1)
+            && p.cores.contains_key(c2) && p.cores[c1] == p.cores[c2] ==> c1 == c2
 }
 
 /// The root exists, is finalized, and is stage A: hv keeps no APIC of the root's, whose APICs are

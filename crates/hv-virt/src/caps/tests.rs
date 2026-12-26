@@ -64,11 +64,13 @@ fn allows_takes_only_available_exits() {
 }
 
 #[test]
-fn a_child_always_intercepts_db_ac_rdpmc_cr8_and_hlt() {
+fn a_child_always_intercepts_db_ac_rdpmc_cr8_hlt_monitor_and_mwait() {
     let caps = nested_vmx();
-    // Bare metal doesn't force HLT exiting on, as nested VMX does.
+    // Bare metal doesn't force HLT, MONITOR, and MWAIT exiting on, as nested VMX does.
     let asked = Intercepts {
         hlt: false,
+        mwait: false,
+        monitor: false,
         exceptions: 1 << 14,
         ..caps.forced
     };
@@ -76,6 +78,10 @@ fn a_child_always_intercepts_db_ac_rdpmc_cr8_and_hlt() {
     let x = asked.for_child();
     assert!(x.child_safe() && caps.allows(x));
     assert!(x.hlt, "a child's HLT always exits");
+    assert!(
+        x.mwait && x.monitor,
+        "a child's MONITOR and MWAIT always exit"
+    );
     assert_eq!(x.exceptions, (1 << 14) | CHILD_EXCEPTIONS);
     let mut without_ac = x;
     without_ac.exceptions &= !(1 << 17);
@@ -83,4 +89,8 @@ fn a_child_always_intercepts_db_ac_rdpmc_cr8_and_hlt() {
     assert!(!Intercepts { rdpmc: false, ..x }.child_safe());
     assert!(!Intercepts { cr8: false, ..x }.child_safe());
     assert!(!Intercepts { hlt: false, ..x }.child_safe());
+    assert!(!Intercepts { mwait: false, ..x }.child_safe());
+    let mut no_monitor = x;
+    no_monitor.monitor = false;
+    assert!(!no_monitor.child_safe());
 }

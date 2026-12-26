@@ -36,6 +36,9 @@ pub mod cpuid;
 pub mod decode;
 pub mod encode;
 pub mod explain;
+pub mod held;
+pub mod latched;
+pub mod pages;
 pub mod registers;
 pub mod xsave;
 
@@ -181,17 +184,18 @@ pub open spec fn long_mode(regs: Regs) -> bool {
 
 /// IA32_DEBUGCTL (MSR 1D9H), which the model holds for every VP, outside hv-abi's register names.
 /// A child's reads back 0, since hv accepts its LBR and BTF but ignores both (hv-abi's `policy`).
-/// The root's is its own: its WRMSR exits set it (`exit::handled_effect`), to LBR and BTF at most,
+/// The root's is its own: its WRMSR exits set it (`exit::handled_effect`), to LBR, BTF, and the
+/// freezes of its branch records and counters (bits 11 and 14) at most, where every CPU takes them,
 /// BTF alone on AMD, and raise #GP for any other bit; and a #DB that it takes, which doesn't exit,
 /// clears BTF and LBR, so the root's run may leave it at any value (`env::run`).
 pub spec const DEBUGCTL: RegId = 0x1_0000_0005;
 
 /// `regs` once the VMCALL that they made, `len` bytes long, completes, as hv completes every
-/// instruction that it emulates (hv-vp's `root::completed`): RIP past the instruction, wrapping at
-/// 2^64 in 64-bit mode and at 2^32 outside it; the interrupt state without the blocking by STI or
-/// MOV SS that the instruction was under (TLFS `InterruptShadow`, bit 0); RFLAGS.RF (bit 16) clear,
-/// as after every instruction that completes; and the single step that the VMCALL raises pending
-/// (`stepped`).
+/// instruction that it emulates (hv-vp's `root::completed`), a child's HLT among them
+/// (`exit::saved`): RIP past the instruction, wrapping at 2^64 in 64-bit mode and at 2^32 outside
+/// it; the interrupt state without the blocking by STI or MOV SS that the instruction was under
+/// (TLFS `InterruptShadow`, bit 0); RFLAGS.RF (bit 16) clear, as after every instruction that
+/// completes; and the single step that the VMCALL raises pending (`stepped`).
 pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
     let rip = reg(register_name::RIP);
     let width = if long_mode(regs) {
@@ -248,11 +252,12 @@ pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
 /// The exits that hv forwards to the VMM, each with its TLFS message in the run page: MMIO
 /// (`UNMAPPED_GPA`, `GPA_INTERCEPT`), an MSR outside the policy (`MSR_INTERCEPT`), a triple fault
 /// (`UNRECOVERABLE_EXCEPTION`), port I/O (`IO_PORT_INTERCEPT`), a child's VMCALL
-/// (`HYPERCALL_INTERCEPT`), HLT (`X64_HALT`), an open window (`X64_INTERRUPTION_DELIVERABLE`), and
-/// a stage B vLAPIC's EOI broadcast (`X64_APIC_EOI`).
+/// (`HYPERCALL_INTERCEPT`), HLT (`X64_HALT`), an open window (`X64_INTERRUPTION_DELIVERABLE`), an
+/// entry that hv's checks refuse (`INVALID_VP_REGISTER_VALUE`), and a stage B vLAPIC's EOI broadcast
+/// (`X64_APIC_EOI`).
 pub open spec fn for_vmm(exit: Exit) -> bool {
     ||| exit is Mmio || exit is UnknownMsr || exit is TripleFault || exit is PortIo
-        || exit is Vmcall || exit is Hlt || exit is Deliverable
+        || exit is Vmcall || exit is Hlt || exit is Deliverable || exit is EntryRefused
     ||| exit is Apic && crate::exit::eoi_broadcast(exit->result)
 }
 
@@ -317,11 +322,24 @@ pub proof fn lemma_max_gfn()
 /// a CPU or its topology (leaf 1's EAX and EBX, and 8000_0008h's ECX) are zeros, as is 0Dh's EBX
 /// in subleaves 0 and 1, which follows XCR0 and IA32_XSS. It leaves out the instructions that
 /// hv's CPUs can't let a child run natively (RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS,
-/// as their VM-execution controls allow), and XSAVES and XRSTORS where a CPU may lose the XMM
-/// registers in XSAVES (AMD's erratum 1386). Every other leaf is zeros.
+/// as their VM-execution controls allow), XSAVES and XRSTORS where a CPU may lose the XMM registers
+/// in XSAVES (AMD's erratum 1386), RDSEED where a CPU may report success for a number that isn't
+/// random, and IBPB (leaf 7's EDX[26] and 8000_0008h's EBX[12]) where a CPU lacks the IBPB that
+/// hv's mitigations take. Every other leaf is zeros.
 #[verifier::opaque]
 pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
+}
+
+/// Whether hv's CPUs reserve IA32_STAR's bits 31:0: Intel 64 processors do, and WRMSR raises #GP
+/// on them, while AMD's take them as legacy mode's SYSCALL target EIP (APM Vol. 2, 6.1.1). So the
+/// rule goes with hv's backend, reserved under VMX and not under SVM, and hv's glue fixes it at
+/// boot. It's the rule by which DispatchVp checks a VP's switched MSRs (hv-vp's
+/// `exits::MsrRules`), and the set calls check STAR by it too (`registers::valid`), so that a VMM
+/// can set a VP's STAR back to any value that hv read from it. The model leaves it open.
+#[verifier::opaque]
+pub open spec fn star_low_reserved() -> bool {
+    arbitrary()
 }
 
 /// The feature bits of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child, in EAX,
@@ -348,6 +366,30 @@ pub open spec fn child_features(leaf: nat, subleaf: nat) -> [u32; 4] {
     } else {
         [0u32, 0, 0, 0]
     }
+}
+
+/// The feature bits of CPUID leaf `leaf` that hv's own local APIC gives a stage B partition's VPs,
+/// in EAX, EBX, ECX, and EDX: hv-abi's `policy::LEAF_1_APIC`, TSC-deadline mode, for leaf 1, and
+/// none for any other leaf. They aren't the CPU's, so `cpu_support` never reports them, but a
+/// child's CPUID table may set them on every host (`leaf_supported`), in a stage B partition only
+/// (`hypercall::vp::cpuid_allowed_in`).
+pub open spec fn apic_features(leaf: nat) -> [u32; 4] {
+    if leaf == 1 {
+        hv_abi_verus::policy::LEAF_1_APIC
+    } else {
+        [0u32, 0, 0, 0]
+    }
+}
+
+/// `result` for `key` sets a feature of hv's own local APIC (`apic_features`), which only a stage
+/// B partition's VPs have (`hypercall::vp::cpuid_allowed_in`).
+#[verifier::opaque]
+pub open spec fn has_apic_features(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+    let apic = apic_features(key.leaf)@;
+    ||| result.0 as u32 & apic[0] != 0
+    ||| result.1 as u32 & apic[1] != 0
+    ||| result.2 as u32 & apic[2] != 0
+    ||| result.3 as u32 & apic[3] != 0
 }
 
 /// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range
@@ -393,8 +435,9 @@ pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
 
 /// `result` for `key`, outside the hypervisor range, sets no feature that hv can't virtualize
 /// there (`hypercall::vp::cpuid_allowed`): every feature bit it sets is set in
-/// `hypercall::supported_cpuid`'s result, and its XSAVE components are ones that hv switches.
-/// Leaf 0Dh keeps the XSAVE area's layout the CPU's (`xsave::leaf_0d_supported`).
+/// `hypercall::supported_cpuid`'s result, or is one of hv's own local APIC (`apic_features`), and
+/// its XSAVE components are ones that hv switches. Leaf 0Dh keeps the XSAVE area's layout the
+/// CPU's (`xsave::leaf_0d_supported`).
 #[verifier::opaque]
 pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     if key.leaf == 0xd {
@@ -405,9 +448,9 @@ pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat))
 }
 
 /// The feature bits of CPUID leaf `leaf` and subleaf `subleaf`, in EAX, EBX, ECX, and EDX: hv-abi's
-/// `policy::feature_bits`. A child's CPUID table may set one only where `cpu_support` does. Leaf
-/// 0Dh has none, since `xsave::leaf_0d_supported` covers it, and neither has any leaf that hv-abi
-/// doesn't list.
+/// `policy::feature_bits`. A child's CPUID table may set one only where `cpu_support` does, or
+/// where hv's own local APIC has it (`apic_features`). Leaf 0Dh has none, since
+/// `xsave::leaf_0d_supported` covers it, and neither has any leaf that hv-abi doesn't list.
 pub open spec fn feature_bits(leaf: nat, subleaf: nat) -> [u32; 4] {
     if leaf == 1 {
         LEAF_1_FEATURES
@@ -429,7 +472,8 @@ pub open spec fn feature_bits(leaf: nat, subleaf: nat) -> [u32; 4] {
 /// `features_supported` for a leaf other than 0Dh, as hv-abi's `policy::CallCode::SET_VP_CPUID`
 /// states it. An entry for leaf 7 names its subleaf. Every feature bit (`feature_bits`) that
 /// `result` sets, `cpu_support` sets for the entry's subleaf, or for subleaf 0 if the entry answers
-/// every subleaf. Leaf 8000_0008h's physical and linear address widths, EAX's bits 7:0 and 15:8,
+/// every subleaf, unless it's one of hv's own local APIC (`apic_features`), which a table may set
+/// on every host. Leaf 8000_0008h's physical and linear address widths, EAX's bits 7:0 and 15:8,
 /// are at most `cpu_support`'s. Every other bit is free.
 #[verifier::opaque]
 pub open spec fn leaf_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
@@ -439,11 +483,12 @@ pub open spec fn leaf_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> 
     };
     let bits = feature_bits(key.leaf, subleaf)@;
     let cpu = cpu_support((key.leaf, subleaf));
+    let apic = apic_features(key.leaf)@;
     &&& key.leaf == 7 ==> key.subleaf is Some
-    &&& result.0 as u32 & bits[0] & !(cpu.0 as u32) == 0
-    &&& result.1 as u32 & bits[1] & !(cpu.1 as u32) == 0
-    &&& result.2 as u32 & bits[2] & !(cpu.2 as u32) == 0
-    &&& result.3 as u32 & bits[3] & !(cpu.3 as u32) == 0
+    &&& result.0 as u32 & bits[0] & !(cpu.0 as u32 | apic[0]) == 0
+    &&& result.1 as u32 & bits[1] & !(cpu.1 as u32 | apic[1]) == 0
+    &&& result.2 as u32 & bits[2] & !(cpu.2 as u32 | apic[2]) == 0
+    &&& result.3 as u32 & bits[3] & !(cpu.3 as u32 | apic[3]) == 0
     &&& key.leaf == 0x8000_0008 ==> {
         &&& result.0 % 0x100 <= cpu.0 % 0x100
         &&& result.0 / 0x100 % 0x100 <= cpu.0 / 0x100 % 0x100
@@ -467,7 +512,7 @@ pub proof fn lemma_supported_allowed(key: CpuidKey)
         }),
 {
     reveal(leaf_supported);
-    assert(forall|x: u32, m: u32| #[trigger] (x & m & !x) == 0) by (bit_vector);
+    assert(forall|x: u32, m: u32, a: u32| #[trigger] (x & m & !(x | a)) == 0) by (bit_vector);
 }
 
 /// Every feature bit that hv offers a child (`child_features`) is one that hv-abi lists
@@ -545,9 +590,10 @@ pub open spec fn register_value_valid(
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
 /// on `platform`: the limits leaf reports the partition cap that hv set at boot, the root's
 /// included, and the TSC frequency leaf the frequency that hv calibrated then. The features leaf
-/// reports stage B where hv runs it, and the root may make every call. The fast-path leaf reports
-/// the enlightenments' fast paths that hv has, and an hv that has any reports it as its highest
-/// leaf.
+/// reports the held events' registers (`held`), and stage B with its timers' frequency and its
+/// latches' register (`latched`) where hv runs it, and the root may make every call. The fast-path
+/// leaf reports the enlightenments' fast paths that hv has, and an hv that has any reports it as
+/// its highest leaf.
 pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
@@ -564,8 +610,9 @@ pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat
         (discovery::VERSION as nat, 0, 0, 0)
     } else if leaf == discovery::LEAF_FEATURES as nat {
         (
-            if platform.apic {
-                discovery::features::APIC.0 as nat
+            discovery::features::HELD_EVENTS.0 as nat + if platform.apic {
+                discovery::features::APIC.0 as nat + discovery::features::APIC_FREQUENCY.0 as nat
+                    + discovery::features::LATCHED_INIT_SIPI.0 as nat
             } else {
                 0
             },

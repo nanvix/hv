@@ -7,22 +7,30 @@
 //! pending, holds a guest state that VM entry accepts (`vmcs::spec::real_mode`, `vmcs::proofs::
 //! lemma_real_mode_passes`). And hv-virt's conditions for a guest's control-register writes to
 //! exit are VMX's, with the guest/host masks and read shadows that a block's `Owned` gives
-//! (`lemma_cr_exits`).
+//! (`lemma_cr_exits`). A child's XSAVES and XRSTORS exit wherever they'd touch a state component
+//! that IA32_XSS enables (`lemma_xsaves_exits`).
 
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::caps::{VmxCaps, canonical, pat_ok};
 use hv_hwspec::vmx::controls::VmcsControls;
-use hv_hwspec::vmx::exits::{CrShadows, clts_exits, lmsw_exits, mov_to_cr_exits};
+use hv_hwspec::vmx::exits::{
+    CrShadows, Instruction, clts_exits, instruction_exits, lmsw_exits, mov_to_cr_exits,
+};
 use hv_hwspec::vmx::guest::{guest_modeled, guest_state_ok};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::proofs::lemma_regs;
-use hv_virt::guest::spec::real_mode as real_view;
+use hv_virt::guest::spec::{child_fixed, real_mode as real_view};
 use hv_virt::guest::{Fixed, Owned, Reg};
 use vstd::prelude::*;
 
 use super::Block;
 use super::spec::*;
 use crate::caps::spec::fixed_ok;
+use crate::run::soft_spec::{covered, due, general, own};
+use crate::run::spec::{entered, writes};
+use crate::run::{CpuRegFile, SoftSwitch, lemma_loaded};
 use crate::view::spec as view;
+use crate::vmcs::field;
 use crate::vmcs::proofs::{
     lemma_real_constants, lemma_real_crs, lemma_real_mode_passes, lemma_real_segments,
 };
@@ -34,6 +42,50 @@ verus! {
 /// writes (hv-virt's `Fixed`): NE and VMXE.
 pub open spec fn vmx_fixed() -> Fixed {
     Fixed { cr0: 0x20, cr4: 0x2000, efer: 0 }
+}
+
+/// A register that hv sets in a block is due to its guest next, if hv-vmx's code switches it
+/// (`soft_assigned`): the shadow holds its value, and `Vmcs::soft_set` names it if it's a soft one,
+/// so that even the root gets it.
+pub(crate) proof fn lemma_soft_assigned(old: Block, new: Block, r: Reg, v: u64)
+    requires
+        r.wf(),
+        assigned(old, new, r, v),
+    ensures
+        soft_assigned(old, new, r, v),
+{
+    reveal(assigned);
+    assert forall|s: SoftSwitch<CpuRegFile>, q: HwReg| covered(q) implies #[trigger] due(
+        s,
+        own(new.vmcs, new.child),
+        q,
+    ) == if switched_name(r) == Some(q) {
+        s.loaded(q, v) as int
+    } else {
+        due(s, own(old.vmcs, old.child), q)
+    } by {
+        lemma_loaded(s, q, v);
+        let k = match q {
+            HwReg::Gpr(n) => Reg::Gpr(n),
+            HwReg::Dr(n) => if n == 6 {
+                Reg::Dr6
+            } else {
+                Reg::Dr(n)
+            },
+            _ => Reg::Cr2,
+        };
+        assert(new.reg_view(k) == if k == r {
+            v
+        } else {
+            old.reg_view(k)
+        });
+        let x = old.vmcs.soft_set;
+        assert(forall|a: u8, b: u8|
+            #![trigger (x | a) & b]
+            (a == 1 || a == 2 || a == 4 || a == 8 || a == 0x10 || a == 0x20) && (b == 1 || b == 2
+                || b == 4 || b == 8 || b == 0x10 || b == 0x20) ==> ((x | a) & b != 0) == (a == b
+                || x & b != 0)) by (bit_vector);
+    }
 }
 
 /// A present segment that hv-virt sees with attributes `a`, and whose access rights set no bit
@@ -67,16 +119,16 @@ proof fn lemma_unrestricted(c: VmcsControls)
 }
 
 /// Block `b`'s guest state is in real mode as VM entry checks it (`vmcs::spec::real_mode`) if its
-/// view is (hv-virt's `real_mode`, with VMX's fixed bits), with IA32_PAT, the SYSENTER MSRs, and
-/// IA32_DEBUGCTL valid, if the block is canonical (`spec::canonical_guest`), and if no enabled
-/// breakpoint is pending (bit 12 of the pending debug exceptions, which the view doesn't show), as
-/// `Block::new` leaves it, and INIT then a SIPI.
+/// view is (hv-virt's `real_mode`, with VMX's fixed bits, or with a child's, `child_fixed`), with
+/// IA32_PAT, the SYSENTER MSRs, and IA32_DEBUGCTL valid, if the block is canonical
+/// (`spec::canonical_guest`), and if no enabled breakpoint is pending (bit 12 of the pending debug
+/// exceptions, which the view doesn't show), as `Block::new` leaves it, and INIT then a SIPI.
 pub(crate) proof fn lemma_view_real_mode(caps: VmxCaps, b: Block)
     requires
         fixed_ok(caps),
         b.is_canonical(),
         b.vmcs.checked.guest.pending_debug & 0x1000 == 0,
-        real_view(b.guest(), vmx_fixed()),
+        real_view(b.guest(), vmx_fixed()) || real_view(b.guest(), child_fixed(vmx_fixed())),
         pat_ok(b.guest().reg(Reg::Pat)),
         canonical(caps, b.guest().reg(Reg::SysenterEsp)),
         canonical(caps, b.guest().reg(Reg::SysenterEip)),
@@ -96,6 +148,8 @@ pub(crate) proof fn lemma_view_real_mode(caps: VmxCaps, b: Block)
             cache == cr0 & 0x6000_0000,
     ;
     lemma_real_crs(caps, cache);
+    assert(hv_virt::guest::CHILD_MCE == 0x40) by (compute_only);
+    assert(0x2000u64 | 0x40u64 == 0x2040u64) by (bit_vector);
     lemma_real_constants(caps);
     let (rip, cs_base) = (g.rip, g.cs.base);
     assert(rip >> 32 == 0 && cs_base >> 32 == 0) by (bit_vector)
@@ -155,7 +209,7 @@ pub(crate) proof fn lemma_view_passes(caps: VmxCaps, b: Block, c: VmcsControls)
         fixed_ok(caps),
         b.is_canonical(),
         b.vmcs.checked.guest.pending_debug & 0x1000 == 0,
-        real_view(b.guest(), vmx_fixed()),
+        real_view(b.guest(), vmx_fixed()) || real_view(b.guest(), child_fixed(vmx_fixed())),
         pat_ok(b.guest().reg(Reg::Pat)),
         canonical(caps, b.guest().reg(Reg::SysenterEsp)),
         canonical(caps, b.guest().reg(Reg::SysenterEip)),
@@ -202,6 +256,36 @@ pub proof fn lemma_cr_exits(cr0: Owned, cr4: Owned, value: u64, source: u16)
         && (s & 1 == 0) == !(s & (1u64 << 0u64) != 0)) by (bit_vector);
     assert((m & 8 != 0) == (m & (1u64 << 3u64) != 0) && (s & 8 != 0) == (s & (1u64 << 3u64) != 0))
         by (bit_vector);
+}
+
+/// A child's XSAVES and XRSTORS exit wherever their mask EDX:EAX names a state component that
+/// IA32_XSS enables, under a VMCS that `run` wrote from the child's block `b`, whatever the VMCS
+/// held before: with "enable XSAVES/XRSTORS", `run` writes the block's XSS-exiting bitmap, and
+/// without that control both instructions raise #UD. A child runs with an IA32_XSS of its own, so
+/// this is a backstop: it keeps the child from the root's supervisor state, should the MSR ever
+/// hold the root's value.
+pub(crate) proof fn lemma_xsaves_exits(
+    prior: Map<u32, u64>,
+    b: Block,
+    encls_exiting: u64,
+    edx_eax: u64,
+    xss: u64,
+)
+    requires
+        b.is_canonical(),
+        b.child,
+        b.vmcs.checked.controls.proc2 & 0x10_0000 != 0,
+        edx_eax & xss != 0,
+    ensures
+        instruction_exits(
+            entered(prior, b.vmcs).controls,
+            writes(prior, b.vmcs)[field::XSS_EXIT_BITMAP],
+            encls_exiting,
+            Instruction::Xsaves { edx_eax, xss },
+        ),
+{
+    let named = edx_eax & xss;
+    assert(named & u64::MAX == named) by (bit_vector);
 }
 
 } // verus!

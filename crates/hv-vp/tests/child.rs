@@ -11,32 +11,42 @@ use std::alloc::{Layout, alloc};
 use std::cell::{Cell, OnceCell};
 
 use hv_abi_verus::vp::WakeSet;
+use hv_guest::memo::RawReader;
+use hv_guest::regs::Features;
+use hv_hypercall::page::Page;
 use hv_partition::ports::vps::CpuidEntry;
+use hv_partition::ports::{HostRam, NestedRoot, Stores};
 use hv_shootdown::partition::Kick;
+use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
-use hv_virt::exit::{CrOp, Exit, ExitInfo, HANDLED_LIMIT};
-use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
+use hv_virt::flush::{CheckSlot, Flush, Refreshed, check_slot};
+use hv_virt::guest::{Activity, CHILD_MCE, Reg, Segment};
+use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::apic::{Activity as Side, Local, store};
-use hv_vp::child::{
-    ApicBus, Events, Handled, HeldBus, Host, Stop, Windows, delivery_ok, take_event,
-};
-use hv_vp::directory::events::Entry;
+use hv_vp::child::calls::Calls;
+use hv_vp::child::fetch::Port;
+use hv_vp::child::{ApicBus, HeldBus, Host, Stop, Windows, delivery_ok, take_event};
 use hv_vp::directory::interrupt::Fixed;
+use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Dispatched, Refusal, dispatch};
-use hv_vp::exits::MsrRules;
+use hv_vp::exits::{IA32_PRED_CMD, MsrRules};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
-use hv_vp::root::complete;
+use hv_vp::switch::held::RootHeld;
+use hv_vp::switch::{ChildFilter, IA32_XSS};
+use hv_vp::tags::child_vp_tag;
+use hv_vp::vps::blocks::Blocks;
+use hv_vp::vps::policy::{Limits, RESET_LIMITS};
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
-use vstd::prelude::{Ghost, Tracked};
+use vstd::prelude::{Ghost, Map, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 use mock::{Block, Cpu, IF, Run};
@@ -89,43 +99,62 @@ fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
 }
 
 /// A new child's VP's record, with an XSAVE area in its initial configuration, which a dispatch
-/// checks after each run, and a run page and CPUID table that no test reaches.
+/// checks after each run, an empty CPUID table, and a run page that no test reaches.
 fn record() -> Record<Block> {
     let area: &'static mut XsaveArea = Box::leak(Box::new(reset_area(RESET_FEATURES)));
+    let empty = CpuidEntry {
+        leaf: 0,
+        subleaf: 0,
+        significant: false,
+        result: [0; 4],
+    };
+    let table: &'static mut CpuidTable = Box::leak(Box::new([empty; CPUID_ENTRIES]));
     Record::new(
         block(),
+        Tracked::assume_new(),
         [0; 2],
         area as *mut XsaveArea as u64,
         Tracked::assume_new(),
-        0,
+        table as *mut CpuidTable as u64,
         Tracked::assume_new(),
         false,
     )
 }
 
-/// A child's control block: the intercepts that a child can't turn off, hv owning the child's bits
-/// of CR0 and CR4, and the children's VP tag.
+/// A child's control block: the intercepts that a child can't turn off, hv's ownership of the
+/// child's bits of CR0 and CR4 and the children's filter, as hv builds it (`record::spec::child_exits`),
+/// and the children's shared VP tag.
 fn block() -> Block {
-    use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
+    use hv_virt::guest::Owned;
+    use hv_vp::exits::{OWNED_CR0, OWNED_CR4};
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
     let owned = |mask| Owned { mask, shadow: 0 };
-    block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
+    block.set_cr_ownership(owned(OWNED_CR0), owned(OWNED_CR4));
+    block.set_reg(Reg::Cr4, CHILD_MCE);
+    block.set_filter(&mock::Filter::build(&Heap::child_filter()));
     block.set_translation(0, CHILD_VP_TAG);
     block
 }
 
-/// hv's side of a run: the VP's asserted events and its VMM's windows, and handlers that answer
-/// CPUID and raise #GP for RDPMC.
+/// The VP tag of its own of VP `i` of the tests' partition, which no other of its VPs has.
+fn own_tag(i: u64) -> u64 {
+    CHILD_VP_TAG + 1 + i
+}
+
+/// hv's side of a run: its VMM's windows, and handlers that complete XSETBV and raise #GP for
+/// RDPMC. The VP's asserted events are its slot's (`give`, `events`).
 #[derive(Default)]
 struct Hv<'a> {
-    nmi: bool,
-    vectors: Vec<u8>,
     windows: Option<Windows>,
     /// The NMI exits served.
     nmis: u32,
     closing: bool,
+    /// The partitions and nested roots that the run handed the shootdown protocol before its entries.
+    roots: Vec<(u64, u64)>,
     /// The nested tables now allow what faulted.
     widened: bool,
+    /// An entry of the nested tables sets a reserved bit.
+    malformed: bool,
     /// The VMM's inputs for the dispatch are invalid.
     bad_inputs: bool,
     /// The register-page fields that the VMM changed, by TLFS name.
@@ -135,8 +164,10 @@ struct Hv<'a> {
     /// The times that hv switched to the VP's software-switched state and back.
     entered: u32,
     left: u32,
-    /// The CR8 that the VP's record held as each switch back wrote its register page and exit
-    /// message.
+    /// The times that hv showed a VP that sleeps without a state switch.
+    published: u32,
+    /// The CR8 that the VP's record held as each switch back, or each show of a VP that sleeps,
+    /// wrote its register page and exit message.
     cr8s: Vec<u8>,
     /// The switch back writes the VP's XSAVE area with a header that XRSTORS wouldn't take.
     garbles: bool,
@@ -146,8 +177,15 @@ struct Hv<'a> {
     reasons: Vec<u32>,
     /// The partition's TSC offset.
     offset: u64,
-    /// A TSC offset that a call on another CPU sets while hv handles the next CPUID.
+    /// A TSC offset that a call on another CPU sets while hv handles the next XSETBV.
     retsc: Option<u64>,
+    /// The XCR0s that hv loaded into the CPU, and the times it cleared IA32_XSS and took an IBPB.
+    xcr0s: Vec<u64>,
+    cleared_xss: u32,
+    ibpbs: u32,
+    /// The CPU has IBPB, and the partition's MSR policy holds IA32_XSS and IA32_PRED_CMD.
+    has_ibpb: bool,
+    xss: bool,
     /// VP 0's slot, which CPU 7 looks at as each run ends.
     slot: Option<&'a Slot<Record<Block>, Heap>>,
     /// What CPU 7 found in the slot as each run ended: none if it held the VP itself.
@@ -166,6 +204,10 @@ struct Hv<'a> {
     read_only: bool,
     /// The partition's MSR policy holds the reference TSC MSR.
     tsc_page: bool,
+    /// The partition's MSR policy holds the MTRRs, IA32_MTRRCAP, and SYSCFG.
+    mtrrs: bool,
+    /// The CPUs have AMD's SYSCFG.
+    syscfg: bool,
     /// The TSC's frequency, in Hz.
     hz: u64,
     /// The partition's guest OS ID and hypercall MSR, as the VP directory's mirror holds them.
@@ -201,6 +243,27 @@ struct Hv<'a> {
     /// The deadline that each dispatch left in the run page.
     deadlines: Vec<u64>,
     wakes: Vec<WakeSet>,
+    /// The stop that each dispatch ended for.
+    stops: Vec<Stop>,
+    /// The partition's hypercall policy lists every call.
+    calls: bool,
+    /// The VP's XMM0 to XMM5.
+    xmm: [u128; 6],
+    /// The partition's RAM that a call's input reads from, at guest-physical address 0, and the
+    /// reads that reached it, by address and length.
+    ram: Vec<u8>,
+    reads: Vec<(u64, u64)>,
+    /// What other CPUs bring right before the run opens the CPU's gate, each once the VP has had
+    /// this many NMI exits: a vector for the VP, the mark of another VP's TLB flush, and something
+    /// that hv owes the root.
+    sends: Option<(u32, u8)>,
+    marks: Option<u32>,
+    owes: Option<u32>,
+    /// A vector for the VP that another CPU sends it before the kick that makes the VP exit for an
+    /// NMI this many times, so that it waits for the VP as hv handles that exit.
+    waits: Option<(u32, u8)>,
+    /// The cycles of the root's TSC that pass at each NMI exit.
+    nmi_takes: u64,
 }
 
 /// The notification of the tests' APIC buses: the CPU that it kicked, at most once.
@@ -214,22 +277,87 @@ impl Kick for Kicks {
 }
 
 impl<'a> Hv<'a> {
-    /// The APIC bus of the VP that a dispatch holds, VP `vp` of partition 0, in the dispatch's
-    /// directory (`bus`) or in one of its own, on CPU 0. It borrows nothing of `self`, which the
-    /// dispatch takes as its host.
-    fn apic_bus(&self) -> ApicBus<'a, Record<Block>, Heap, Kicks> {
+    /// The directory of the VP that a dispatch holds, the dispatch's (`bus`) or one of its own,
+    /// and its APIC bus's kicks. It borrows nothing of `self`, which the dispatch takes as its
+    /// host.
+    fn parts(&self) -> (&'a Directory<Record<Block>, Heap>, &'a Kicks) {
         let (own, kicks) = *self.own.get_or_init(|| {
+            // Its slots take the children's shared tag, which the tests' records carry
+            // (`block`) unless a test gives one a tag of its own.
             let directory: &'static Directory<Record<Block>, Heap> =
-                Box::leak(Box::new(Directory::new(1, 1, RULES)));
+                Box::leak(Box::new(Directory::new(1, 1, RULES, false)));
             (directory, Box::leak(Box::new(Kicks::default())))
         });
-        ApicBus {
-            directory: self.bus.unwrap_or(own),
-            partition: 0,
-            vp: self.vp,
-            cpu: 0,
-            kicks,
+        (self.bus.unwrap_or(own), kicks)
+    }
+
+    /// The APIC bus of the VP that a dispatch on CPU `cpu` holds, VP `vp` of partition 0 of the
+    /// directory (`parts`).
+    fn apic_bus(&self, cpu: u64) -> ApicBus<'a, Record<Block>, Heap, Kicks> {
+        let (directory, kicks) = self.parts();
+        ApicBus::new(directory, 0, self.vp, cpu, kicks)
+    }
+
+    /// Sends the VP the interrupt `vector`, as another CPU does.
+    fn send(&mut self, vector: u8) {
+        let (mut cell, handle) = self.held_slot().local().0.acquire_write();
+        match cell.local.as_mut() {
+            Some(l) => {
+                l.vlapic.assert_fixed(vector, false);
+            }
+            None => self.give(Injection::Interrupt { vector }),
         }
+        handle.release_write(cell);
+    }
+
+    /// The slot of that VP, whose APIC side its dispatch serves.
+    fn held_slot(&self) -> &'a Slot<Record<Block>, Heap> {
+        self.parts().0.slot(0, u64::from(self.vp))
+    }
+
+    /// Asserts `e`, an NMI or an external interrupt, in that slot's event words.
+    fn give(&self, e: Injection) {
+        self.held_slot()
+            .give(e, Tracked::assume_new(), Tracked::assume_new());
+    }
+
+    /// The events asserted in that slot's event words: whether an NMI is, and the vectors of the
+    /// external interrupts that are, from the highest.
+    fn events(&self) -> (bool, Vec<u8>) {
+        let slot = self.held_slot();
+        let nmi = slot
+            .snapshot(Tracked::assume_new(), Tracked::assume_new())
+            .0
+            .nmi;
+        let mut vectors = Vec::new();
+        while let Some(vector) = slot
+            .snapshot(Tracked::assume_new(), Tracked::assume_new())
+            .0
+            .interrupt
+        {
+            let e = Injection::Interrupt { vector };
+            slot.take(e, Tracked::assume_new(), Tracked::assume_new());
+            vectors.push(vector);
+        }
+        for &vector in &vectors {
+            self.give(Injection::Interrupt { vector });
+        }
+        (nmi, vectors)
+    }
+}
+
+/// The partition's memory, by 8-byte word: its RAM (`ram`), and nothing above it.
+impl RawReader for Hv<'_> {
+    fn read(&self, gpa: u64) -> Option<u64> {
+        let start = usize::try_from(gpa).ok()?;
+        let word = self.ram.get(start..start.checked_add(8)?)?;
+        Some(u64::from_le_bytes(word.try_into().unwrap()))
+    }
+}
+
+impl Port for Hv<'_> {
+    fn read_on<P: Processor>(&self, gpa: u64, _: &P) -> Option<u64> {
+        self.read(gpa)
     }
 }
 
@@ -254,12 +382,18 @@ impl Host<Block> for Hv<'_> {
         self.took += 1;
     }
 
-    fn enter(&mut self, _: &mut Record<Block>) {
+    fn enter(
+        &mut self,
+        _: &mut Record<Block>,
+        _: Ghost<MsrRules>,
+        _: &mut Tracked<Held>,
+        _: &mut Tracked<RootHeld>,
+    ) {
         assert_eq!(self.entered, self.left, "a run switches in once");
         self.entered += 1;
     }
 
-    fn leave(&mut self, rec: &mut Record<Block>) {
+    fn leave(&mut self, rec: &mut Record<Block>, _: &mut Tracked<Held>, _: &mut Tracked<RootHeld>) {
         self.left += 1;
         self.cr8s.push(rec.cr8);
         if self.garbles {
@@ -268,11 +402,21 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
+    fn publish(&mut self, rec: &Record<Block>) {
+        assert_eq!(
+            self.entered, self.left,
+            "a VP that sleeps has nothing switched in"
+        );
+        self.published += 1;
+        self.cr8s.push(rec.cr8);
+    }
+
     fn refused(&mut self) {
         self.refused += 1;
     }
 
-    fn ended(&mut self, _: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet) {
+    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet) {
+        self.stops.push(stop);
         self.pics.push(pic);
         self.deadlines.push(deadline);
         self.wakes.push(wake);
@@ -280,14 +424,6 @@ impl Host<Block> for Hv<'_> {
             let seen = slot.hold(7).map(|claim| slot.park(claim)).err();
             self.ended.push(seen);
         }
-    }
-
-    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
-        let events = Events {
-            nmi: self.nmi,
-            interrupt: self.vectors.iter().copied().max(),
-        };
-        (events, Tracked::assume_new())
     }
 
     fn windows(&self) -> Windows {
@@ -298,27 +434,21 @@ impl Host<Block> for Hv<'_> {
         })
     }
 
-    fn take(&mut self, e: Injection) {
-        match e {
-            Injection::Nmi => self.nmi = false,
-            Injection::Interrupt { vector } => self.vectors.retain(|&v| v != vector),
-            _ => panic!("hv takes only asserted events"),
-        }
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows()
     }
 
-    fn assert(&mut self, e: Injection) {
-        match e {
-            Injection::Nmi => self.nmi = true,
-            Injection::Interrupt { vector } if !self.vectors.contains(&vector) => {
-                self.vectors.push(vector)
-            }
-            Injection::Interrupt { .. } => {}
-            _ => panic!("hv asserts only NMIs and interrupts"),
-        }
-    }
-
-    fn refresh(&mut self) -> bool {
-        !self.closing
+    fn refresh<'a>(
+        &mut self,
+        p: u64,
+        root: u64,
+        _: Ghost<Block>,
+        _: Tracked<&NestedRoot>,
+        _: &'a mut CheckSlot,
+        _: &mut Tracked<Calls>,
+    ) -> Option<Tracked<Refreshed<'a>>> {
+        self.roots.push((p, root));
+        (!self.closing).then(Tracked::assume_new)
     }
 
     fn tsc_offset(&self) -> u64 {
@@ -333,29 +463,38 @@ impl Host<Block> for Hv<'_> {
         self.hz
     }
 
+    fn nested(&self) -> bool {
+        false
+    }
+
     fn armed(&self) -> u64 {
         self.armed
     }
 
-    fn entering(&mut self) {
+    fn entering(&mut self, _: &mut Tracked<Calls>) {
         self.entries += 1;
     }
 
-    fn exited(&mut self, info: &ExitInfo) {
+    fn exited(&mut self, info: &ExitInfo, _: &mut Tracked<Calls>) {
         self.reasons.push(info.reason);
+        if info.exit == Exit::Xsetbv
+            && let Some(offset) = self.retsc.take()
+        {
+            self.offset = offset;
+        }
         if self.drops {
-            let (lock, history) = self.apic_bus().local();
-            store(lock, history, None);
+            let (lock, history) = self.held_slot().local();
+            store(lock, history, None, Tracked::assume_new());
         }
         if let Some((init, sipi)) = self.latches {
-            let (mut cell, handle) = self.apic_bus().local().0.acquire_write();
+            let (mut cell, handle) = self.held_slot().local().0.acquire_write();
             if let Some(l) = cell.local.as_mut() {
                 (l.init, l.sipi) = (init, sipi);
             }
             handle.release_write(cell);
         }
         if self.halts {
-            let (mut cell, handle) = self.apic_bus().local().0.acquire_write();
+            let (mut cell, handle) = self.held_slot().local().0.acquire_write();
             if let Some(l) = cell.local.as_mut() {
                 l.activity = Side::Halted;
             }
@@ -363,17 +502,36 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn nmi(&mut self) {
+    fn nmi(&mut self, _: &mut Tracked<Calls>) {
         self.nmis += 1;
+        if let Some((_, vector)) = self.waits.take_if(|&mut (nmis, _)| nmis == self.nmis) {
+            self.send(vector);
+        }
+        self.tsc += self.nmi_takes;
+    }
+
+    fn reopen(&mut self) -> bool {
+        if let Some((_, vector)) = self.sends.take_if(|&mut (nmis, _)| nmis == self.nmis) {
+            self.send(vector);
+        }
+        if self.marks == Some(self.nmis) {
+            self.parts().0.mark_stale(0, u64::from(self.vp));
+        }
+        self.owes != Some(self.nmis)
     }
 
     fn covered(&self, msr: u32) -> bool {
-        msr == 0x10
-            || (msr == 0x1d9 && self.debugctl)
+        (msr == 0x1d9 && self.debugctl)
             || (msr == 0x48 && self.spec_ctrl)
             || (msr >> 1 == GUEST_OS_ID >> 1 && self.page)
             || (READ_ONLY.contains(&msr) && self.read_only)
             || (msr == REFERENCE_TSC && self.tsc_page)
+            || (hv_vp::child::mtrr::answered(msr) && self.mtrrs)
+            || ((msr == IA32_XSS || msr == IA32_PRED_CMD) && self.xss)
+    }
+
+    fn syscfg(&self) -> bool {
+        self.syscfg
     }
 
     fn page_read(&self, msr: u32) -> u64 {
@@ -401,22 +559,53 @@ impl Host<Block> for Hv<'_> {
         self.widened
     }
 
-    fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
-        match info.exit {
-            Exit::Cpuid => {
-                if let Some(offset) = self.retsc.take() {
-                    self.offset = offset;
-                }
-                rec.block.set_reg(Reg::Gpr(0), 0x1f);
-                complete(&mut rec.block, info.insn_len);
-                Handled::Done
+    fn malformed(&mut self, _: u64) -> bool {
+        self.malformed
+    }
+
+    fn fast_call(&self, _: u16) -> bool {
+        self.calls
+    }
+
+    fn xmm(&self) -> [u128; 6] {
+        self.xmm
+    }
+
+    fn read_input(&mut self, gpa: u64, len: u64, input: &mut [u8; 4096]) -> bool {
+        self.reads.push((gpa, len));
+        let (start, end) = (gpa as usize, (gpa + len) as usize);
+        match self.ram.get(start..end) {
+            Some(bytes) => {
+                input[..bytes.len()].copy_from_slice(bytes);
+                true
             }
-            Exit::Rdpmc => Handled::Raise {
-                vector: 13,
-                error_code: Some(0),
-            },
-            _ => Handled::Vmm,
+            None => false,
         }
+    }
+
+    fn features(&self) -> Features {
+        Features {
+            maxphyaddr: 46,
+            page_1g: true,
+            pse36: true,
+            amd: false,
+        }
+    }
+
+    fn xsetbv(&mut self, xcr0: u64, _: &mut Tracked<Held>) {
+        self.xcr0s.push(xcr0);
+    }
+
+    fn clear_xss(&mut self, _: &mut Tracked<Held>) {
+        self.cleared_xss += 1;
+    }
+
+    fn has_ibpb(&self) -> bool {
+        self.has_ibpb
+    }
+
+    fn ibpb(&mut self, _: &mut Tracked<Calls>) {
+        self.ibpbs += 1;
     }
 }
 
@@ -426,9 +615,19 @@ fn exit(exit: Exit, insn_len: u8) -> Stop {
 
 /// `child::run` of a VP whose run page holds no PIC vector, which it leaves so.
 fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool) {
-    let bus = hv.apic_bus();
-    let (stop, handled, entered, pic, wake) =
-        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus, Ghost::assume_new()), None);
+    let bus = hv.apic_bus(0);
+    let (stop, handled, entered, pic, wake) = hv_vp::child::run(
+        cpu,
+        rec,
+        hv,
+        &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
+        None,
+        &mut Tracked::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
+        &mut Ghost::assume_new(),
+        &mut Tracked::assume_new(),
+        &mut Tracked::assume_new(),
+    );
     assert_eq!(pic, None);
     assert_eq!(wake, None);
     (stop, handled, entered)
@@ -457,14 +656,22 @@ fn a_child_runs_until_an_exit_needs_the_vmm() {
         rep: false,
     };
     let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(io, 1)]);
+    signature(&mut rec, 0x1f);
+    rec.block.set_reg(Reg::Gpr(0), 0xdead_0000_0000_0001);
+    rec.block.set_reg(Reg::Gpr(3), u64::MAX);
     assert_eq!(
         run(&mut cpu, &mut rec, &mut Hv::default()),
         (exit(io, 1), 1, true),
         "hv handled the CPUID itself"
     );
     assert_eq!(
-        (rec.block.reg(Reg::Gpr(0)), rec.block.reg(Reg::Rip)),
-        (0x1f, 2)
+        (
+            rec.block.reg(Reg::Gpr(0)),
+            rec.block.reg(Reg::Gpr(3)),
+            rec.block.reg(Reg::Rip)
+        ),
+        (0x1f, 0, 2),
+        "from the VP's table, with the high halves clear"
     );
 }
 
@@ -479,7 +686,7 @@ const IO: Exit = Exit::PortIo {
 
 #[test]
 fn a_tsc_write_on_another_cpu_reaches_the_running_vp_at_its_next_entry() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(IO, 1)]);
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Xsetbv, 3), Run::exit(IO, 1)]);
     let mut hv = Hv {
         offset: 0x1000,
         retsc: Some(0x2000),
@@ -487,6 +694,45 @@ fn a_tsc_write_on_another_cpu_reaches_the_running_vp_at_its_next_entry() {
     };
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
     assert_eq!(rec.block.tsc_offset, 0x2000);
+}
+
+const GP: Injection = Injection::Exception {
+    vector: 13,
+    error_code: Some(0),
+};
+
+#[test]
+fn hv_handles_a_childs_xsetbv_and_its_accesses_to_ia32_xss_and_ia32_pred_cmd_itself() {
+    // XCR0 of x87 and SSE, which the reset limits and hv's CPUs hold, and then AVX, which they
+    // don't; IA32_XSS of 0; and IBPB, which the CPU has and the tests' CPUID announces, then 2.
+    let (mut cpu, mut rec) = child([
+        with_edx_eax(3, Exit::Xsetbv, 3),
+        with_edx_eax(7, Exit::Xsetbv, 3),
+        with_edx_eax(0, msr_exit(IA32_XSS, true), 2),
+        with_edx_eax(1, msr_exit(IA32_PRED_CMD, true), 2),
+        with_edx_eax(2, msr_exit(IA32_PRED_CMD, true), 2),
+        Run::exit(IO, 1),
+    ]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    let mut hv = Hv {
+        has_ibpb: true,
+        xss: true,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!((rec.xcr0, hv.xcr0s), (3, vec![3]));
+    assert_eq!((hv.cleared_xss, hv.ibpbs), (1, 1));
+    assert_eq!(rec.block.reg(Reg::Rip), 7);
+    assert_eq!(rec.block.injected, [GP, GP]);
+}
+#[test]
+fn each_entry_hands_the_shootdown_protocol_the_root_that_it_runs_the_vp_under() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(IO, 1)]);
+    rec.block.set_translation(0x7000, CHILD_VP_TAG);
+    let mut hv = Hv::default();
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!(hv.roots, [(0, 0x7000), (0, 0x7000)]);
+    assert_eq!(cpu.cached, [0x7000]);
 }
 
 #[test]
@@ -534,29 +780,266 @@ fn a_machine_check_stops_hv() {
 }
 
 #[test]
-fn physical_interrupts_and_nmis_return_to_the_root() {
-    let script = [
-        Run::exit(Exit::ExternalInterrupt, 0),
-        Run::exit(Exit::Nmi, 0),
-    ];
-    let (mut cpu, mut rec) = child(script);
+fn a_physical_interrupt_returns_to_the_root() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::ExternalInterrupt, 0)]);
     let mut hv = Hv::default();
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
+    let stopped = (Stop::Interrupted, 0, true);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), stopped);
     assert_eq!(hv.nmis, 0);
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
-    assert_eq!(hv.nmis, 1, "hv serves its requests after an NMI exit");
+}
+
+/// The run of a VP, a stage B one if `apic`, that a kick's NMI makes exit `nmis` times, and that
+/// then writes a port.
+fn kicked(nmis: u32, apic: bool, hv: &mut Hv) -> ((Stop, u32, bool), Vec<Injection>) {
+    let kicks = (0..nmis).map(|_| Run::exit(Exit::Nmi, 0));
+    let (mut cpu, mut rec) = child(kicks.chain([Run::exit(IO, 1)]));
+    if apic {
+        stage_b(&mut rec, hv, Some(x2apic(&[])));
+    }
+    let ran = run(&mut cpu, &mut rec, hv);
+    (ran, rec.block.injected.to_vec())
+}
+
+#[test]
+fn a_vp_takes_what_a_kick_came_for_in_the_same_run() {
+    // The interrupt comes with a kick that makes the VP exit, or before the run's first plan, while
+    // the dispatch still prepares it.
+    for (nmis, apic) in [(1, true), (0, true), (1, false), (0, false)] {
+        let mut hv = Hv {
+            sends: Some((nmis, 0x51)),
+            ..Hv::default()
+        };
+        let (ran, injected) = kicked(nmis, apic, &mut hv);
+        assert_eq!(ran, (exit(IO, 1), nmis, true));
+        assert_eq!(injected, [Injection::Interrupt { vector: 0x51 }]);
+        assert_eq!(hv.nmis, nmis, "hv serves its requests after an NMI exit");
+    }
+}
+
+#[test]
+fn a_count_that_ends_at_a_kicks_exit_interrupts_the_vp_once_in_the_same_run() {
+    // The guest starts a count of 10, two ticks a step, with vector 60H, one-shot or periodic. The
+    // clock ticks once every two cycles of the root's TSC, so the count ends 40 cycles later, where
+    // hvdrv's timer is armed. A kick's exit takes that long, or a cycle less, and the kick may bring
+    // 51H too, a vector of a lower class. The VP takes `first` in the kick's run, and `later` once
+    // it has written its EOI.
+    for lvt in [0x60, 0x2_0060] {
+        for (takes, sends, first, later) in [
+            (39, false, vec![], vec![]),
+            (39, true, vec![0x51], vec![]),
+            (40, false, vec![0x60], vec![]),
+            (40, true, vec![0x60], vec![0x51]),
+        ] {
+            let (mut cpu, mut rec) = child([
+                with_edx_eax(lvt, msr_exit(0x832, true), 2),
+                with_edx_eax(10, msr_exit(0x838, true), 2),
+                Run::exit(Exit::Nmi, 0),
+                Run::exit(IO, 1),
+                Run::exit(IO, 1),
+                with_edx_eax(0, msr_exit(0x80b, true), 2),
+                Run::exit(IO, 1),
+            ]);
+            let mut hv = Hv {
+                tsc: 800,
+                nmi_takes: takes,
+                sends: sends.then_some((1, 0x51)),
+                ..Hv::default()
+            };
+            let mut local = x2apic(&[]);
+            local.rate = 1 << 63;
+            stage_b(&mut rec, &hv, Some(local));
+            rec.block.set_reg(Reg::Rflags, IF | 2);
+            // hvdrv's timer isn't armed, so the run ends before the entry after the count's start.
+            let started = run(&mut cpu, &mut rec, &mut hv);
+            assert_eq!(started, (Stop::Interrupted, 2, true));
+            hv.armed = 840;
+            let kicked = run(&mut cpu, &mut rec, &mut hv);
+            assert_eq!(kicked, (exit(IO, 1), 1, true));
+            let took = |rec: &Record<Block>, vectors: &[u8]| {
+                let vectors = vectors
+                    .iter()
+                    .map(|&vector| Injection::Interrupt { vector });
+                let case = (lvt, takes, sends);
+                assert_eq!(rec.block.injected, vectors.collect::<Vec<_>>(), "{case:?}");
+            };
+            took(&rec, &first);
+            // The next run, at the same time, brings nothing more.
+            assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+            took(&rec, &first);
+            assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+            took(&rec, &[first, later].concat());
+        }
+    }
+}
+
+#[test]
+fn a_kick_ends_a_run_for_what_hv_owes_the_root_and_for_another_vps_flush() {
+    for (nmis, apic) in [(1, true), (0, true), (1, false), (0, false)] {
+        for flush in [false, true] {
+            let mut hv = Hv {
+                vp: 70,
+                sends: Some((nmis, 0x51)),
+                owes: (!flush).then_some(nmis),
+                marks: flush.then_some(nmis),
+                ..Hv::default()
+            };
+            let (ran, injected) = kicked(nmis, apic, &mut hv);
+            assert_eq!(
+                ran,
+                (Stop::Interrupted, nmis, nmis > 0),
+                "flush: {flush}, stage B: {apic}"
+            );
+            assert!(injected.is_empty());
+            if apic {
+                assert_eq!(read(&hv, |l| l.vlapic.pending()), Some(0x51));
+            } else {
+                assert_eq!(hv.events().1, [0x51]);
+            }
+            let marked = hv.parts().0.take_stale(0, 70);
+            assert_eq!(marked, flush, "the mark stays for the next dispatch");
+        }
+    }
+}
+
+#[test]
+fn a_delivery_that_a_kick_cuts_short_is_made_again_in_the_same_run() {
+    for apic in [true, false] {
+        let interrupt = Injection::Interrupt { vector: 0x51 };
+        let mut kick = Run::exit(Exit::Nmi, 0);
+        kick.exit.interrupted = Some(interrupt);
+        let (mut cpu, mut rec) = child([kick, Run::exit(IO, 1)]);
+        let mut hv = Hv {
+            sends: Some((0, 0x51)),
+            ..Hv::default()
+        };
+        if apic {
+            stage_b(&mut rec, &hv, Some(x2apic(&[])));
+        }
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 1, true));
+        assert_eq!(rec.block.injected.as_slice(), [interrupt, interrupt]);
+        assert_eq!(rec.redo, None);
+    }
+}
+
+#[test]
+fn a_second_kick_in_a_row_returns_to_the_root_and_the_next_run_takes_its_interrupt() {
+    for apic in [true, false] {
+        let kicks = (0..3).map(|_| Run::exit(Exit::Nmi, 0));
+        let (mut cpu, mut rec) = child(kicks.chain([Run::exit(IO, 1)]));
+        let mut hv = Hv {
+            waits: Some((2, 0x51)),
+            ..Hv::default()
+        };
+        if apic {
+            stage_b(&mut rec, &hv, Some(x2apic(&[])));
+        }
+        let first = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(first, (Stop::Interrupted, 2, true), "stage B: {apic}");
+        assert_eq!((hv.nmis, rec.block.injected.len()), (2, 0));
+        if apic {
+            assert_eq!(read(&hv, |l| l.vlapic.pending()), Some(0x51));
+        } else {
+            assert_eq!(hv.events().1, [0x51]);
+        }
+        // The next run counts its kicks from the start again.
+        let next = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(next, (exit(IO, 1), 1, true), "stage B: {apic}");
+        let interrupt = Injection::Interrupt { vector: 0x51 };
+        assert_eq!(rec.block.injected.as_slice(), [interrupt]);
+    }
+}
+
+#[test]
+fn a_second_kick_in_a_row_leaves_its_cut_delivery_and_the_pics_vector_to_the_next_run() {
+    // LINT0 is masked, so the PIC's 30H stays in the run page. The second kick cuts 51H short.
+    let interrupt = Injection::Interrupt { vector: 0x51 };
+    let mut cut = Run::exit(Exit::Nmi, 0);
+    cut.exit.interrupted = Some(interrupt);
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Nmi, 0), cut, Run::exit(IO, 1)]);
+    let mut hv = Hv {
+        sends: Some((1, 0x51)),
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(x2apic(&[])));
+    for stop in [Stop::Interrupted, exit(IO, 1)] {
+        let ran = run_b(&mut cpu, &mut rec, &mut hv, Some(0x30));
+        assert_eq!(ran, (stop, Some(0x30)));
+        assert!(!rec.redo_pic, "51H isn't the PIC's");
+    }
+    assert_eq!(rec.block.injected.as_slice(), [interrupt, interrupt]);
+}
+
+#[test]
+fn a_vp_that_ends_each_kicks_interrupt_takes_the_next_one_in_the_same_run() {
+    // The first kick finds the VP in its handler of 51H, which writes its EOI before the second kick
+    // brings 52H: to the x2APIC's MSR, or to the xAPIC's page with MOV [FEE000B0H], EBX.
+    for page in [false, true] {
+        let eoi = if page {
+            Run::exit(page_fault(0xfee0_00b0, true), 0)
+        } else {
+            with_edx_eax(0, msr_exit(0x80b, true), 2)
+        };
+        let script = [
+            Run::exit(Exit::Nmi, 0),
+            eoi,
+            Run::exit(Exit::Nmi, 0),
+            Run::exit(IO, 1),
+        ];
+        let (mut cpu, mut rec, mut hv) = if page {
+            let mut local = xapic();
+            local.vlapic.assert_fixed(0x51, false);
+            xapic_child(&[0x89, 0x1d, 0xb0, 0x00, 0xe0, 0xfe], script, local)
+        } else {
+            let (cpu, mut rec) = child(script);
+            let hv = Hv::default();
+            stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
+            (cpu, rec, hv)
+        };
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        hv.sends = Some((2, 0x52));
+        let ran = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(ran, (exit(IO, 1), 3, true), "the xAPIC page: {page}");
+        let took = [0x51, 0x52].map(|vector| Injection::Interrupt { vector });
+        assert_eq!(rec.block.injected.as_slice(), took);
+    }
+}
+
+#[test]
+fn kicks_cant_keep_the_cpu_from_the_root() {
+    // The VP makes another exit after each kick's, so no two are in a row.
+    let (mut cpu, mut rec) = child((0..=HANDLED_LIMIT).map(|n| match n % 2 {
+        0 => Run::exit(Exit::Nmi, 0),
+        _ => Run::exit(Exit::Cpuid, 2),
+    }));
+    let mut hv = Hv::default();
+    let ran = run(&mut cpu, &mut rec, &mut hv);
+    assert_eq!(ran, (Stop::Interrupted, HANDLED_LIMIT, true));
+    assert_eq!(hv.nmis, HANDLED_LIMIT / 2);
+}
+
+#[test]
+fn hv_acts_on_an_nmi_and_a_machine_check_whose_exit_the_backend_gave_up() {
+    for (gives_up, stop, nmis) in [
+        (None, Stop::Shutdown, 0),
+        (Some(GivenUp::Nmi), Stop::Shutdown, 1),
+        (Some(GivenUp::MachineCheck), Stop::MachineCheck, 0),
+    ] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Unsupported { reason: u32::MAX }, 0)]);
+        cpu.gives_up = gives_up;
+        let mut hv = Hv::default();
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, stop, "{gives_up:?}");
+        assert_eq!(hv.nmis, nmis, "{gives_up:?}");
+    }
 }
 
 #[test]
 fn a_held_back_entry_keeps_its_injection_for_the_next_dispatch() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Gated, 0), Run::exit(Exit::Hlt, 1)]);
-    let mut hv = Hv {
-        vectors: vec![0x30],
-        ..Hv::default()
-    };
+    let mut hv = Hv::default();
     let interrupt = Injection::Interrupt { vector: 0x30 };
+    hv.give(interrupt);
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
-    assert_eq!((rec.redo, hv.vectors.len()), (Some(interrupt), 0));
+    assert_eq!((rec.redo, hv.events()), (Some(interrupt), (false, vec![])));
     assert!(rec.block.injected.is_empty());
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
     assert_eq!(
@@ -621,10 +1104,7 @@ fn an_exception_that_cut_an_interrupt_short_asserts_it_again() {
         vector: 1,
         error_code: None,
     };
-    assert_eq!(
-        (rec.redo, hv.vectors.as_slice()),
-        (Some(db), [0x30].as_slice())
-    );
+    assert_eq!((rec.redo, hv.events()), (Some(db), (false, vec![0x30])));
     assert_ne!(
         rec.block.reg(Reg::Dr6) & 0x4000,
         0,
@@ -646,13 +1126,13 @@ fn x2apic(vectors: &[u8]) -> Local {
 /// Makes `rec` a stage B VP's whose slot, `hv`'s, holds `local`, or no APIC side.
 fn stage_b(rec: &mut Record<Block>, hv: &Hv, local: Option<Local>) {
     rec.apic = true;
-    let (lock, history) = hv.apic_bus().local();
-    store(lock, history, local);
+    let (lock, history) = hv.held_slot().local();
+    store(lock, history, local, Tracked::assume_new());
 }
 
 /// What `f` reads of the APIC side in `hv`'s slot.
 fn read<R>(hv: &Hv, f: impl FnOnce(&Local) -> R) -> R {
-    let handle = hv.apic_bus().local().0.acquire_read();
+    let handle = hv.held_slot().local().0.acquire_read();
     let r = f(handle.borrow().local.as_ref().expect("an APIC side"));
     handle.release_read();
     r
@@ -662,7 +1142,6 @@ fn read<R>(hv: &Hv, f: impl FnOnce(&Local) -> R) -> R {
 fn a_stage_b_vp_plans_from_its_apic_side_and_takes_in_the_same_hold() {
     let (mut cpu, mut rec) = child([Run::exit(IO, 1)]);
     let mut hv = Hv {
-        vectors: vec![0x60],
         windows: Some(Windows {
             interrupt: true,
             class: 0,
@@ -670,6 +1149,7 @@ fn a_stage_b_vp_plans_from_its_apic_side_and_takes_in_the_same_hold() {
         }),
         ..Hv::default()
     };
+    hv.give(Injection::Interrupt { vector: 0x60 });
     stage_b(&mut rec, &hv, Some(x2apic(&[0x30, 0x51])));
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
     let vector = Injection::Interrupt { vector: 0x51 };
@@ -678,7 +1158,11 @@ fn a_stage_b_vp_plans_from_its_apic_side_and_takes_in_the_same_hold() {
         [vector].as_slice(),
         "the vLAPIC's highest vector, not the slot's words"
     );
-    assert_eq!(hv.vectors, [0x60], "the slot's words stay a stage A VP's");
+    assert_eq!(
+        hv.events().1,
+        [0x60],
+        "the slot's words stay a stage A VP's"
+    );
     read(&hv, |l| {
         // 51H is in service, and 30H, of a lower class, waits in the IRR.
         assert_eq!(l.vlapic.rdmsr(0x812), Some(1 << 17));
@@ -698,7 +1182,7 @@ fn an_exception_that_cut_a_stage_b_vector_short_gives_it_back_to_the_vlapic() {
     let mut hv = Hv::default();
     stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
-    assert!(hv.vectors.is_empty(), "not to the slot's words");
+    assert!(hv.events().1.is_empty(), "not to the slot's words");
     read(&hv, |l| {
         assert_eq!(l.vlapic.rdmsr(0x812), Some(0), "out of service");
         assert_eq!(l.vlapic.pending(), Some(0x51), "and requested again");
@@ -767,9 +1251,19 @@ fn run_b(
     hv: &mut Hv,
     pic: Option<u8>,
 ) -> (Stop, Option<u8>) {
-    let bus = hv.apic_bus();
-    let (stop, _, _, left, _) =
-        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus, Ghost::assume_new()), pic);
+    let bus = hv.apic_bus(0);
+    let (stop, _, _, left, _) = hv_vp::child::run(
+        cpu,
+        rec,
+        hv,
+        &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
+        pic,
+        &mut Tracked::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
+        &mut Ghost::assume_new(),
+        &mut Tracked::assume_new(),
+        &mut Tracked::assume_new(),
+    );
     (stop, left)
 }
 
@@ -844,6 +1338,35 @@ fn a_pic_vector_that_an_exit_cuts_short_stays_the_pics_across_dispatches() {
 }
 
 #[test]
+fn a_pic_vector_whose_entry_ran_nothing_stays_the_pics() {
+    // The gate holds the entry back, a machine check fails it, or its block fails the entry checks.
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    for (exit, stop) in [
+        (Some(Exit::Gated), Stop::Interrupted),
+        (Some(Exit::MachineCheck { entry: true }), Stop::MachineCheck),
+        (None, Stop::Invalid),
+    ] {
+        let (mut cpu, mut rec) = child(exit.map(|exit| Run::exit(exit, 0)));
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        if exit.is_none() {
+            rec.block.set_reg(Reg::Rip, 0x8000_0000_0000);
+        }
+        let mut hv = Hv::default();
+        stage_b(&mut rec, &hv, Some(extint(&[])));
+        assert_eq!(
+            run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
+            (stop, None),
+            "taken from the run page"
+        );
+        assert_eq!(
+            (rec.redo, rec.redo_pic),
+            (Some(interrupt), true),
+            "{stop:?}"
+        );
+    }
+}
+
+#[test]
 fn a_displaced_pic_vector_is_lost_where_the_vmm_left_another_in_the_run_page() {
     // The record owes the PIC's 30H, and the VMM put 31H in the run page without waiting for its
     // window: the #DB that cuts 30H short displaces it, and 30H never reaches the IRR.
@@ -858,6 +1381,45 @@ fn a_displaced_pic_vector_is_lost_where_the_vmm_left_another_in_the_run_page() {
         (Stop::Interrupted, Some(0x31))
     );
     read(&hv, |l| assert_eq!(l.vlapic.pending(), None));
+}
+
+/// The ISR's and the IRR's words of the vLAPIC in `hv`'s slot.
+fn isr_irr(hv: &Hv) -> Vec<Option<u64>> {
+    read(hv, |l| {
+        (0x810..0x818)
+            .chain(0x820..0x828)
+            .map(|m| l.vlapic.rdmsr(m))
+            .collect()
+    })
+}
+
+#[test]
+fn a_restored_delivery_that_an_exit_displaces_goes_where_its_pic_origin_says() {
+    // The record as the VP port's restore leaves it (`vps.rs`), owing the delivery that the save
+    // read: the PIC's where the save read an origin of 1, and the vLAPIC's where it read 0. A #DB
+    // that hv reflects then displaces it: the PIC's goes back to the run page and leaves the
+    // vLAPIC's ISR and IRR as they were, and the vLAPIC's goes into the IRR.
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    for pic in [true, false] {
+        let (mut cpu, mut rec) = child([raised(1, None, 0x4000, interrupt)]);
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        (rec.redo, rec.redo_pic) = (Some(interrupt), pic);
+        let mut hv = Hv::default();
+        stage_b(&mut rec, &hv, Some(extint(&[])));
+        let before = isr_irr(&hv);
+        let (stop, page) = run_b(&mut cpu, &mut rec, &mut hv, None);
+        assert_eq!(stop, Stop::Interrupted);
+        if pic {
+            assert_eq!(page, Some(0x30));
+            assert_eq!(isr_irr(&hv), before);
+        } else {
+            assert_eq!(page, None);
+            read(&hv, |l| {
+                assert_eq!(l.vlapic.pending(), Some(0x30));
+                assert_eq!(l.vlapic.rdmsr(0x811), Some(0), "not in the ISR");
+            });
+        }
+    }
 }
 
 #[test]
@@ -1148,6 +1710,336 @@ fn a_stage_b_access_that_finds_no_apic_side_returns_with_the_vp_as_it_was() {
     );
 }
 
+/// A nested fault of a read, or of a write if `write`, at `gpa`.
+const fn page_fault(gpa: u64, write: bool) -> Exit {
+    Exit::NestedFault {
+        gpa,
+        access: Rights {
+            read: !write,
+            write,
+            execute: false,
+        },
+        linear: None,
+        final_translation: true,
+        reserved: false,
+    }
+}
+
+/// VP 0's APIC side in xAPIC mode, at the reset page FEE00000H, software-enabled.
+fn xapic() -> Local {
+    let mut local = Local::power_up(0);
+    assert!(local.vlapic.xapic_write(0xf, 0x1ff).is_some());
+    local
+}
+
+/// A stage B VP in 32-bit flat protected mode, at RIP 100H, whose partition's RAM holds `code`
+/// there, that runs `script`, with its slot holding `local`.
+fn xapic_child(
+    code: &[u8],
+    script: impl IntoIterator<Item = Run>,
+    local: Local,
+) -> (Cpu, Record<Block>, Hv<'static>) {
+    let (cpu, mut rec) = child(script);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    rec.block.set_reg(Reg::Attributes(Segment::Cs), 0xc09b);
+    rec.block.set_reg(Reg::Limit(Segment::Cs), 0xffff_ffff);
+    rec.block.set_reg(Reg::Rip, 0x100);
+    let mut ram = vec![0u8; 0x200];
+    ram[0x100..0x100 + code.len()].copy_from_slice(code);
+    let hv = Hv {
+        ram,
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(local));
+    (cpu, rec, hv)
+}
+
+#[test]
+fn a_stage_b_vps_vlapic_serves_its_xapic_pages_movs() {
+    // MOV DWORD [FEE00080H], 20H; MOV EBX, [FEE00080H]: the TPR, set and read back.
+    let code = [
+        0xc7, 0x05, 0x80, 0x00, 0xe0, 0xfe, 0x20, 0x00, 0x00, 0x00, // store
+        0x8b, 0x1d, 0x80, 0x00, 0xe0, 0xfe, // load
+    ];
+    let script = [
+        Run::exit(page_fault(0xfee0_0080, true), 0),
+        Run::exit(page_fault(0xfee0_0080, false), 0),
+        Run::exit(IO, 1),
+    ];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&code, script, xapic());
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 2, true));
+    assert_eq!(
+        (rec.block.reg(Reg::Gpr(3)), rec.block.reg(Reg::Rip)),
+        (0x20, 0x110)
+    );
+    read(&hv, |l| assert_eq!(l.vlapic.cr8(), 2));
+}
+
+#[test]
+fn a_stage_b_vps_count_runs_from_the_hosts_tsc_through_either_interface() {
+    // Each guest starts a periodic count of 10, two ticks a step, with vector 60H. The clock ticks
+    // once every two cycles of the root's TSC, so the period is 40 cycles.
+    let timer = |mut local: Local| {
+        local.rate = 1 << 63;
+        local
+    };
+    let then = || [Run::exit(IO, 1), Run::exit(IO, 1)];
+    let script = [
+        with_edx_eax(0x2_0060, msr_exit(0x832, true), 2),
+        with_edx_eax(10, msr_exit(0x838, true), 2),
+    ];
+    let (cpu, mut rec) = child(script.into_iter().chain(then()));
+    let hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(timer(x2apic(&[]))));
+    let msrs = (cpu, rec, hv);
+    // MOV DWORD [FEE00320H], 20060H; MOV DWORD [FEE00380H], 0AH.
+    let code = [
+        0xc7, 0x05, 0x20, 0x03, 0xe0, 0xfe, 0x60, 0x00, 0x02, 0x00, // the LVT timer entry
+        0xc7, 0x05, 0x80, 0x03, 0xe0, 0xfe, 0x0a, 0x00, 0x00, 0x00, // the initial count
+    ];
+    let script = [0xfee0_0320, 0xfee0_0380].map(|gpa| Run::exit(page_fault(gpa, true), 0));
+    let page = xapic_child(&code, script.into_iter().chain(then()), timer(xapic()));
+    for (mut cpu, mut rec, mut hv) in [msrs, page] {
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        hv.tsc = 800;
+        // hvdrv's timer isn't armed, so the run ends before the entry after the count's start.
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv),
+            (Stop::Interrupted, 2, true)
+        );
+        // Armed at the count's end, it ends a run there, and the next one takes the interrupt.
+        hv.armed = 840;
+        for (tsc, injected) in [(839, vec![]), (840, vec![0x60])] {
+            hv.tsc = tsc;
+            assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+            let vectors = injected
+                .into_iter()
+                .map(|vector| Injection::Interrupt { vector });
+            assert_eq!(rec.block.injected, vectors.collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
+fn a_running_vps_periodic_tick_takes_one_run_where_hvdrvs_timer_is_armed_for_the_next_end() {
+    // A periodic count of 10, two ticks a step, with vector 60H, as above: it ends each 40 cycles.
+    for (armed, late) in [
+        (840, false),
+        (879, false),
+        (880, false),
+        (881, true),
+        (0, true),
+    ] {
+        let mut local = x2apic(&[]);
+        local.rate = 1 << 63;
+        let script = [
+            with_edx_eax(0x2_0060, msr_exit(0x832, true), 2),
+            with_edx_eax(10, msr_exit(0x838, true), 2),
+            Run::exit(IO, 1),
+            Run::exit(IO, 1),
+        ];
+        let (mut cpu, mut rec) = child(script);
+        let mut hv = Hv::default();
+        stage_b(&mut rec, &hv, Some(local));
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        (hv.tsc, hv.armed) = (800, 840);
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        // The VP is active as the count's end passes, and its next run expires the timer.
+        (hv.tsc, hv.armed) = (841, armed);
+        if late {
+            assert_eq!(
+                run(&mut cpu, &mut rec, &mut hv),
+                (Stop::Interrupted, 0, false),
+                "armed at {armed}"
+            );
+            hv.armed = 880;
+        }
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv),
+            (exit(IO, 1), 0, true),
+            "armed at {armed}"
+        );
+        assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x60 }]);
+    }
+}
+
+#[test]
+fn an_eoi_that_a_stage_b_vps_xapic_store_broadcasts_ends_the_run_for_the_vmm() {
+    // MOV [FEE000B0H], EBX.
+    let code = [0x89, 0x1d, 0xb0, 0x00, 0xe0, 0xfe];
+    let mut local = xapic();
+    local.vlapic.assert_fixed(0x51, true);
+    local.vlapic.dispatch(0x51);
+    let script = [Run::exit(page_fault(0xfee0_00b0, true), 0)];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&code, script, local);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        (Stop::ApicEoi { vector: 0x51 }, 1, true)
+    );
+    assert_eq!(rec.block.reg(Reg::Rip), 0x106, "hv completed the EOI");
+}
+
+#[test]
+fn a_stage_b_vp_runs_its_mov_again_where_its_direction_isnt_the_faults() {
+    // MOV EAX, [FEE00080H], for a fault of a write: the bytes changed since the exit.
+    let code = [0x8b, 0x05, 0x80, 0x00, 0xe0, 0xfe];
+    let script = [
+        Run::exit(page_fault(0xfee0_0080, true), 0),
+        Run::exit(IO, 1),
+    ];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&code, script, xapic());
+    rec.block.set_reg(Reg::Gpr(0), 7);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 1, true));
+    assert_eq!(
+        (rec.block.reg(Reg::Gpr(0)), rec.block.reg(Reg::Rip)),
+        (7, 0x100)
+    );
+}
+
+#[test]
+fn the_vmm_gets_an_xapic_page_access_that_hv_doesnt_serve() {
+    let tpr = page_fault(0xfee0_0080, true);
+    // A byte store, a misaligned load, a load from another page, and a store in x2APIC mode.
+    let byte = [0xc6, 0x05, 0x80, 0x00, 0xe0, 0xfe, 0x20];
+    let misaligned = [0x8b, 0x05, 0x84, 0x00, 0xe0, 0xfe];
+    let other = [0x8b, 0x05, 0x80, 0x00, 0xd0, 0xfe];
+    let dword = [0xc7, 0x05, 0x80, 0x00, 0xe0, 0xfe, 0x20, 0x00, 0x00, 0x00];
+    for (code, fault, local) in [
+        (&byte[..], tpr, xapic()),
+        (&misaligned[..], page_fault(0xfee0_0084, false), xapic()),
+        (&other[..], page_fault(0xfed0_0080, false), xapic()),
+        (&dword[..], tpr, x2apic(&[])),
+    ] {
+        let (mut cpu, mut rec, mut hv) = xapic_child(code, [Run::exit(fault, 0)], local);
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(fault, 0), 0, true));
+        assert_eq!(rec.block.reg(Reg::Rip), 0x100, "{fault:?}");
+        read(&hv, |l| assert_eq!(l.vlapic.cr8(), 0));
+    }
+    // A slot that holds no APIC side: the VP makes the access again.
+    let (mut cpu, mut rec, mut hv) = xapic_child(&dword, [Run::exit(tpr, 0)], xapic());
+    hv.drops = true;
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        (Stop::Interrupted, 0, true)
+    );
+    assert_eq!(rec.block.reg(Reg::Rip), 0x100);
+}
+
+#[test]
+fn hv_serves_no_xapic_page_fault_of_an_events_delivery_nor_a_spurious_one() {
+    let dword = [0xc7, 0x05, 0x80, 0x00, 0xe0, 0xfe, 0x20, 0x00, 0x00, 0x00];
+    let tpr = page_fault(0xfee0_0080, true);
+    // An interrupt's delivery that faults at the page, as its stack push would: the VMM gets it.
+    let mut cut = Run::exit(tpr, 0);
+    cut.exit.interrupted = Some(Injection::Interrupt { vector: 0x40 });
+    let stop = Stop::Exit(cut.exit);
+    let (mut cpu, mut rec, mut hv) = xapic_child(&dword, [cut], xapic());
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (stop, 0, true));
+    assert_eq!(rec.block.reg(Reg::Rip), 0x100, "no MOV ran");
+    read(&hv, |l| assert_eq!(l.vlapic.cr8(), 0));
+    // Nested tables that now allow the access: the VP makes it again.
+    let script = [Run::exit(tpr, 0), Run::exit(IO, 1)];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&dword, script, xapic());
+    hv.widened = true;
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 1, true));
+    assert_eq!(rec.block.reg(Reg::Rip), 0x100);
+    read(&hv, |l| assert_eq!(l.vlapic.cr8(), 0));
+}
+
+#[test]
+fn an_ipi_through_a_stage_b_vps_xapic_page_reaches_the_vp_that_it_names() {
+    // MOV DWORD [FEE00310H], 09000000H; MOV DWORD [FEE00300H], 51H: vector 51H to xAPIC ID 9.
+    let code = [
+        0xc7, 0x05, 0x10, 0x03, 0xe0, 0xfe, 0x00, 0x00, 0x00, 0x09, // ICR bits 63:32
+        0xc7, 0x05, 0x00, 0x03, 0xe0, 0xfe, 0x51, 0x00, 0x00, 0x00, // ICR bits 31:0
+    ];
+    let dir = idle(|rec| {
+        rec.apic = true;
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.block.set_reg(Reg::Attributes(Segment::Cs), 0xc09b);
+        rec.block.set_reg(Reg::Limit(Segment::Cs), 0xffff_ffff);
+        rec.block.set_reg(Reg::Rip, 0x100);
+    });
+    add(&dir, 9, |rec| rec.apic = true);
+    let (lock, history) = dir.slot(0, 0).local();
+    store(lock, history, Some(xapic()), Tracked::assume_new());
+    let (lock, history) = dir.slot(0, 9).local();
+    let mut local = Local::power_up(9);
+    assert!(local.vlapic.xapic_write(0xf, 0x1ff).is_some());
+    local.activity = Side::Halted;
+    store(lock, history, Some(local), Tracked::assume_new());
+    let mut ram = vec![0u8; 0x200];
+    ram[0x100..0x100 + code.len()].copy_from_slice(&code);
+    let mut hv = Hv {
+        ram,
+        bus: Some(&dir),
+        ..Hv::default()
+    };
+    let mut cpu = Cpu::new(0, caps());
+    cpu.script([
+        Run::exit(page_fault(0xfee0_0310, true), 0),
+        Run::exit(page_fault(0xfee0_0300, true), 0),
+        Run::exit(IO, 1),
+    ]);
+    let mut binding = Binding { cpu: 0, last: None };
+    let stop = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(stop, Ok(Stop::Interrupted), "the sender ends for the wake");
+    let hold = lock.acquire_read();
+    let pending = hold.borrow().local.as_ref().unwrap().vlapic.pending();
+    hold.release_read();
+    let mut expected = WakeSet::default();
+    expected.0[1] = 1 << 1; // VP 9.
+    assert_eq!((pending, hv.wakes), (Some(0x51), vec![expected]));
+}
+
+#[test]
+fn an_access_that_runs_into_a_stage_b_vps_xapic_page_goes_to_the_vmm() {
+    // MOV DWORD [FEDFFFFEH], 11223344H: its last two bytes are the page's first two, where it
+    // faults.
+    let code = [0xc7, 0x05, 0xfe, 0xff, 0xdf, 0xfe, 0x44, 0x33, 0x22, 0x11];
+    let fault = page_fault(0xfee0_0000, true);
+    let script = [Run::exit(fault, 0), Run::exit(IO, 1)];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&code, script, xapic());
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(fault, 0), 0, true));
+    assert_eq!(rec.block.reg(Reg::Rip), 0x100);
+}
+
+#[test]
+fn a_stage_b_vps_load_from_its_xapic_page_in_64_bit_code_fills_the_whole_register() {
+    // MOV R8D, [FEE00080H] (sign-extended), through 4-level paging that maps linear page 0 to
+    // frame 5000H.
+    let code = [0x44, 0x8b, 0x04, 0x25, 0x80, 0x00, 0xe0, 0xfe];
+    let mut local = xapic();
+    assert!(local.vlapic.xapic_write(0x8, 0x20).is_some());
+    let script = [
+        Run::exit(page_fault(0xfee0_0080, false), 0),
+        Run::exit(IO, 1),
+    ];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&[], script, local);
+    hv.ram = vec![0u8; 0x6000];
+    for (table, entry) in [
+        (0x1000, 0x2003u64),
+        (0x2000, 0x3003),
+        (0x3000, 0x4003),
+        (0x4000, 0x5003),
+    ] {
+        hv.ram[table..table + 8].copy_from_slice(&entry.to_le_bytes());
+    }
+    hv.ram[0x5100..0x5100 + code.len()].copy_from_slice(&code);
+    rec.block.set_reg(Reg::Cr0, 0x8000_0011);
+    rec.block.set_reg(Reg::Cr3, 0x1000);
+    rec.block.set_reg(Reg::Cr4, 0x20 | CHILD_MCE);
+    rec.block.set_reg(Reg::Efer, 0xd01);
+    rec.block.set_reg(Reg::Attributes(Segment::Cs), 0xa09b);
+    rec.block.set_reg(Reg::Gpr(8), !0);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 1, true));
+    assert_eq!(
+        (rec.block.reg(Reg::Gpr(8)), rec.block.reg(Reg::Rip)),
+        (0x20, 0x108),
+        "the load clears R8's upper half"
+    );
+}
+
 #[test]
 fn hv_returns_after_a_run_of_handled_exits() {
     let cpuids = (0..=HANDLED_LIMIT).map(|_| Run::exit(Exit::Cpuid, 2));
@@ -1181,14 +2073,52 @@ fn mov_to_cr(cr: u8) -> Run {
 }
 
 #[test]
-fn a_cr0_write_that_switches_paging_drops_the_vps_translations() {
-    let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(Exit::Hlt, 1)]);
-    rec.block.set_reg(Reg::Gpr(0), 0x8000_0011);
-    assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()).0,
-        exit(Exit::Hlt, 1)
-    );
-    assert_eq!(cpu.vp_flushes, [CHILD_VP_TAG]);
+fn a_cr0_write_that_switches_paging_and_a_cr4_write_drop_the_vps_translations() {
+    // Under the children's shared tag and under a tag of the VP's own: the flush drops exactly the
+    // VP's tag. The CR4 write sets PSE, MCE, and PGE.
+    for (tag, cr, value) in [
+        (CHILD_VP_TAG, 0, 0x8000_0011),
+        (own_tag(3), 0, 0x8000_0011),
+        (CHILD_VP_TAG, 4, 0xd0),
+        (own_tag(3), 4, 0xd0),
+    ] {
+        let (mut cpu, mut rec) = child([mov_to_cr(cr), Run::exit(Exit::Hlt, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), value);
+        rec.block.set_translation(0, tag);
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut Hv::default()).0,
+            exit(Exit::Hlt, 1)
+        );
+        assert_eq!(cpu.vp_flushes, [tag], "CR{cr}: the VP's tag, {tag}");
+        let (cr0, cr4) = rec.block.cr_ownership();
+        let read = match cr {
+            0 => cr0.visible(rec.block.reg(Reg::Cr0)),
+            _ => cr4.visible(rec.block.reg(Reg::Cr4)),
+        };
+        assert_eq!((read, rec.block.reg(Reg::Rip)), (value, 4), "CR{cr}");
+    }
+}
+
+#[test]
+fn a_child_reads_its_own_mce_and_runs_with_the_bit_set() {
+    // The child sets MCE with PSE, clears both, and turns paging on, which leaves CR4 alone.
+    let (mut cpu, mut rec) = child([]);
+    for (cr, value, reads, runs) in [
+        (4, 0x50, 0x50, 0x50),
+        (0, 0x8000_0011, 0x50, 0x50),
+        (4, 0, 0, 0x40),
+    ] {
+        cpu.script([mov_to_cr(cr), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), value);
+        assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()).0, exit(IO, 1));
+        let (_, cr4) = rec.block.cr_ownership();
+        let actual = rec.block.reg(Reg::Cr4);
+        assert_eq!(
+            (cr4.visible(actual), actual & 0xff),
+            (reads, runs),
+            "CR{cr}"
+        );
+    }
 }
 
 #[test]
@@ -1243,20 +2173,13 @@ fn hv_keeps_a_childs_task_priority_and_its_cr4_bits() {
             "CR{cr}"
         );
     }
-    // A CR4 write that sets none of hv's bits goes to the VMM.
-    let (mut cpu, mut rec) = child([mov_to_cr(4)]);
-    rec.block.set_reg(Reg::Gpr(0), 0x20);
-    assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()),
-        (Stop::Exit(mov_to_cr(4).exit), 0, true)
-    );
 }
 
 #[test]
 fn a_run_never_enters_a_vp_in_32_bit_pae_paging_mode() {
     // The VP turns paging on with CR4.PAE set and IA32_EFER.LME clear.
     let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(Exit::Hlt, 1)]);
-    rec.block.set_reg(Reg::Cr4, 0x20);
+    rec.block.set_reg(Reg::Cr4, 0x20 | CHILD_MCE);
     rec.block.set_reg(Reg::Gpr(0), 0x8000_0011);
     assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()).0, Stop::Invalid);
     assert_eq!(cpu.left(), 1, "hv didn't enter the VP again");
@@ -1337,7 +2260,9 @@ fn hv_handles_a_childs_debugctl_write_where_the_policy_holds_debugctl() {
 
 #[test]
 fn hv_raises_gp_for_a_childs_spec_ctrl_access_where_the_policy_holds_it() {
-    // A child's accesses to IA32_SPEC_CTRL exit only where hv doesn't switch it.
+    // A child's accesses to IA32_SPEC_CTRL exit only where hv doesn't switch it, by the children's
+    // filter for such CPUs.
+    let unswitched = mock::Filter::build(&ChildFilter { spec_ctrl: false });
     let gp = Injection::Exception {
         vector: 13,
         error_code: Some(0),
@@ -1345,6 +2270,7 @@ fn hv_raises_gp_for_a_childs_spec_ctrl_access_where_the_policy_holds_it() {
     for write in [false, true] {
         let spec_ctrl = Exit::Msr { msr: 0x48, write };
         let (mut cpu, mut rec) = child([Run::exit(spec_ctrl, 2), Run::exit(IO, 1)]);
+        rec.block.set_filter(&unswitched);
         rec.block.set_reg(Reg::Cr0, 0x11);
         let mut hv = Hv {
             spec_ctrl: true,
@@ -1360,6 +2286,7 @@ fn hv_raises_gp_for_a_childs_spec_ctrl_access_where_the_policy_holds_it() {
         write: false,
     };
     let (mut cpu, mut rec) = child([Run::exit(spec_ctrl, 2)]);
+    rec.block.set_filter(&unswitched);
     assert_eq!(
         run(&mut cpu, &mut rec, &mut Hv::default()),
         (exit(spec_ctrl, 2), 0, true)
@@ -1543,6 +2470,90 @@ fn hv_reads_the_reference_tsc_msr_from_the_mirror_and_writes_it_through_the_part
     assert_eq!(rec.block.reg(Reg::Rip), 0);
 }
 
+/// IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, IA32_MTRR_PHYSMASK1, IA32_MTRR_FIX4K_F8000, and AMD's SYSCFG.
+const MTRRCAP: u32 = 0xfe;
+const MTRR_DEF_TYPE: u32 = 0x2ff;
+const MTRR_PHYSMASK1: u32 = 0x203;
+const MTRR_FIX4K_F8000: u32 = 0x26f;
+const SYSCFG: u32 = 0xc001_0010;
+
+/// The value of IA32_MTRR_PHYSMASK1, at index 10 of a VP's record's `mtrrs`, in `mtrr_access`.
+const MASK1: u64 = 0xf_c000_0800;
+
+/// Runs a protected-mode child through its RDMSR of `msr`, or its WRMSR of `write`, where the
+/// partition's MSR policy holds the MTRRs, its CPUID table reports them if `mtrr` (with a 36-bit
+/// physical address), and the CPUs have SYSCFG if `syscfg`, up to its next exit, which the VMM
+/// takes. Returns the VP's record.
+fn mtrr_access(msr: u32, write: Option<u64>, mtrr: bool, syscfg: bool) -> Record<Block> {
+    let access = match write {
+        Some(value) => with_edx_eax(value, msr_exit(msr, true), 2),
+        None => Run::exit(msr_exit(msr, false), 2),
+    };
+    let (mut cpu, mut rec) = child([access, Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    rec.block.set_reg(Reg::Gpr(0), u64::MAX);
+    rec.block.set_reg(Reg::Gpr(2), u64::MAX);
+    rec.mtrrs[10] = MASK1;
+    if mtrr {
+        rec.set_limits(Limits {
+            mtrr: true,
+            ..RESET_LIMITS
+        });
+    }
+    let mut hv = Hv {
+        mtrrs: true,
+        syscfg,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    rec
+}
+
+#[test]
+fn hv_answers_a_childs_mtrrs_mtrrcap_and_syscfg_where_the_policy_holds_them() {
+    // Reads give an MTRR from its slot in the ABI's order; IA32_MTRRCAP's 8 variable ranges, fixed
+    // ranges, and write combining; and SYSCFG's 0 on CPUs that have it.
+    for (msr, value) in [(MTRR_PHYSMASK1, MASK1), (MTRRCAP, 0x508), (SYSCFG, 0)] {
+        let rec = mtrr_access(msr, None, true, true);
+        let regs = [0, 2].map(|n| rec.block.reg(Reg::Gpr(n)));
+        assert_eq!(regs, [value & 0xffff_ffff, value >> 32], "MSR {msr:#x}");
+        assert_eq!(rec.block.reg(Reg::Rip), 2);
+    }
+    // A write that SetVpRegisters would take sets the MTRR, and completes.
+    let rec = mtrr_access(MTRR_FIX4K_F8000, Some(0x0505_0505_0606_0606), true, false);
+    assert_eq!(
+        (rec.mtrrs[27], rec.block.reg(Reg::Rip)),
+        (0x0505_0505_0606_0606, 2)
+    );
+    // #GP, which changes nothing: a write of an undefined memory type, of a mask beyond MAXPHYADDR,
+    // or of anything but 0 where the CPUID table doesn't report the MTRRs; a write to IA32_MTRRCAP
+    // or SYSCFG; and any access to SYSCFG on CPUs without it.
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    let mut kept = [0; 28];
+    kept[10] = MASK1;
+    for (msr, write, mtrr, syscfg) in [
+        (MTRR_DEF_TYPE, Some(0xc02), true, true),
+        (MTRR_PHYSMASK1, Some(0x10_0000_0800), true, true),
+        (MTRR_DEF_TYPE, Some(0xc06), false, true),
+        (MTRRCAP, Some(0x508), true, true),
+        (SYSCFG, Some(0), true, true),
+        (SYSCFG, None, true, false),
+    ] {
+        let rec = mtrr_access(msr, write, mtrr, syscfg);
+        assert_eq!(rec.block.injected, [gp], "MSR {msr:#x} {write:x?}");
+        assert_eq!((rec.mtrrs, rec.block.reg(Reg::Rip)), (kept, 0));
+    }
+    // Without them in the policy, the VMM gets the access.
+    let (mut cpu, mut rec) = child([Run::exit(msr_exit(MTRR_DEF_TYPE, true), 2)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        (exit(msr_exit(MTRR_DEF_TYPE, true), 2), 0, true)
+    );
+}
+
 #[test]
 fn hv_raises_ud_for_a_vmcall_that_the_tlfs_refuses_while_it_keeps_the_page() {
     const ENABLED: u64 = 0x1001;
@@ -1591,6 +2602,59 @@ fn hv_raises_ud_for_a_vmcall_that_the_tlfs_refuses_while_it_keeps_the_page() {
 }
 
 #[test]
+fn hv_serves_a_flush_call_that_the_policy_lists_and_drops_the_callers_translations() {
+    // A 32-bit flush of the VP's address space (code 0x0002), whose input at 0x100 names the
+    // address space, the flags, and the processor mask; hv returns from it past the VMCALL.
+    let input = |flags: u64, mask: u64| {
+        let mut ram = vec![0u8; 0x100];
+        for word in [0xabcd_0000, flags, mask] {
+            ram.extend_from_slice(&u64::to_le_bytes(word));
+        }
+        ram
+    };
+    // The caller in its mask, all processors, another VP only, and an input that isn't RAM, under
+    // the children's shared tag and under a tag of the VP's own: a flush drops the VP's tag.
+    for tag in [CHILD_VP_TAG, own_tag(3)] {
+        for (ram, status, flushes) in [
+            (input(0, 1), 0, 1),
+            (input(1, 0), 0, 1),
+            (input(0, 2), 0, 0),
+            (vec![0u8; 0x100], 3, 0),
+        ] {
+            let (mut cpu, mut rec) = child([Run::exit(Exit::Hypercall, 3), Run::exit(IO, 1)]);
+            rec.block.set_translation(0, tag);
+            rec.block.set_reg(Reg::Cr0, 0x11);
+            rec.block.set_reg(Reg::Gpr(0), 0x0002);
+            rec.block.set_reg(Reg::Gpr(1), 0x100);
+            rec.block.set_reg(Reg::Rip, 0x1000);
+            let mut hv = Hv {
+                page: true,
+                page_msrs: (0, 0x1001),
+                calls: true,
+                ram,
+                ..Hv::default()
+            };
+            assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+            assert_eq!(hv.reads, [(0x100, 24)]);
+            assert!(rec.block.injected.is_empty());
+            assert_eq!(
+                (
+                    rec.block.reg(Reg::Gpr(0)),
+                    rec.block.reg(Reg::Gpr(2)),
+                    rec.block.reg(Reg::Rip)
+                ),
+                (status, 0, 0x1003)
+            );
+            assert_eq!(
+                cpu.vp_flushes,
+                vec![tag; flushes],
+                "status {status}, tag {tag}"
+            );
+        }
+    }
+}
+
+#[test]
 fn hv_returns_from_a_childs_call_in_rax_or_in_edx_eax_past_the_vmcall() {
     use hv_virt::guest::Segment;
     use hv_vp::child::call::{result, returned};
@@ -1628,9 +2692,9 @@ fn hv_enters_neither_a_closing_partition_nor_an_invalid_block() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
     let mut hv = Hv {
         closing: true,
-        vectors: vec![0x30],
         ..Hv::default()
     };
+    hv.give(Injection::Interrupt { vector: 0x30 });
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
     hv.closing = false;
     rec.block.set_reg(Reg::Rip, 0x8000_0000_0000);
@@ -1675,6 +2739,67 @@ fn the_vmm_gets_the_window_it_asked_for_once_cr8_allows_it() {
 }
 
 #[test]
+fn cr8_holds_an_asserted_interrupt_back_until_the_child_lowers_it() {
+    let interrupt = Injection::Interrupt { vector: 0x41 };
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.cr8 = 5;
+    let mut hv = Hv::default();
+    hv.give(interrupt);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(rec.block.injected.is_empty());
+    assert_eq!(hv.events().1, [0x41], "the interrupt stays asserted");
+    assert!(
+        !rec.block.interrupt_window,
+        "the window would open at once, whatever CR8 is"
+    );
+    // The child lowers CR8 to the vector's class, which still holds it back, and then below.
+    for (cr8, injected) in [(4, vec![]), (3, vec![interrupt])] {
+        cpu.script([mov_to_cr(8), Run::exit(Exit::Hlt, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), cr8);
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+        assert_eq!(rec.block.injected, injected, "CR8 {cr8}");
+    }
+    assert!(hv.events().1.is_empty());
+}
+
+#[test]
+fn an_interrupt_that_cr8_holds_back_keeps_nothing_else_waiting() {
+    let (mut cpu, mut rec) = child([]);
+    rec.cr8 = 5;
+    let mut hv = Hv::default();
+    hv.give(Injection::Interrupt { vector: 0x41 });
+    // An NMI goes past it, then an interrupt of a higher class, and then a delivery that an exit cut
+    // short, whose class doesn't matter.
+    let [above, under_way] = [0x61, 0x31].map(|vector| Injection::Interrupt { vector });
+    for event in [Injection::Nmi, above, under_way] {
+        match event {
+            Injection::Nmi | Injection::Interrupt { vector: 0x61 } => hv.give(event),
+            _ => rec.redo = Some(event),
+        }
+        rec.block.injected.clear();
+        cpu.script([Run::exit(Exit::Hlt, 1)]);
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+        assert_eq!(rec.block.injected, [event]);
+        assert_eq!(hv.events(), (false, vec![0x41]));
+    }
+    // The VMM gets its window for an interrupt of a higher class, and for its PIC's, of class 0.
+    for class in [6, 0] {
+        hv.windows = Some(Windows {
+            interrupt: true,
+            class,
+            nmi: false,
+        });
+        cpu.script([Run::exit(Exit::InterruptWindow, 0)]);
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv).0,
+            exit(Exit::InterruptWindow, 0),
+            "class {class}"
+        );
+    }
+    assert_eq!(hv.events(), (false, vec![0x41]));
+}
+
+#[test]
 fn hvs_own_window_delivers_its_event_before_the_vmm_sees_one() {
     let opened = Run {
         writes: vec![(Reg::Rflags, IF | 2)],
@@ -1683,7 +2808,6 @@ fn hvs_own_window_delivers_its_event_before_the_vmm_sees_one() {
     let (mut cpu, mut rec) = child([opened, Run::exit(Exit::Hlt, 1)]);
     rec.block.set_reg(Reg::Rflags, 2);
     let mut hv = Hv {
-        vectors: vec![0x30],
         windows: Some(Windows {
             interrupt: true,
             class: 0,
@@ -1691,6 +2815,7 @@ fn hvs_own_window_delivers_its_event_before_the_vmm_sees_one() {
         }),
         ..Hv::default()
     };
+    hv.give(Injection::Interrupt { vector: 0x30 });
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
     assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x30 }]);
 }
@@ -1740,30 +2865,20 @@ fn a_pending_single_step_trap_goes_before_an_asserted_interrupt() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
     rec.block.set_reg(Reg::Rflags, 0x100 | IF | 2);
     rec.block.set_reg(Reg::PendingDebug, 0x10);
-    let mut hv = Hv {
-        vectors: vec![0x30],
-        ..Hv::default()
-    };
+    let mut hv = Hv::default();
+    hv.give(Injection::Interrupt { vector: 0x30 });
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
     assert!(
         rec.block.injected.is_empty(),
         "nothing fresh before the trap"
     );
     assert!(rec.block.interrupt_window, "the interrupt's window");
-    assert_eq!(hv.vectors, [0x30], "the interrupt stays asserted");
+    assert_eq!(hv.events().1, [0x30], "the interrupt stays asserted");
 }
 
 #[test]
 fn a_spurious_nested_fault_resumes_the_child() {
-    let fault = Exit::NestedFault {
-        gpa: 0x20_0000,
-        access: Rights {
-            read: false,
-            write: true,
-            execute: false,
-        },
-        linear: None,
-    };
+    let fault = page_fault(0x20_0000, true);
     let (mut cpu, mut rec) = child([Run::exit(fault, 0), Run::exit(Exit::Hlt, 1)]);
     let mut hv = Hv {
         widened: true,
@@ -1775,6 +2890,42 @@ fn a_spurious_nested_fault_resumes_the_child() {
         run(&mut cpu, &mut rec, &mut Hv::default()).0,
         exit(fault, 0)
     );
+}
+
+#[test]
+fn a_fault_with_a_reserved_bit_goes_to_the_vmm_unless_hvs_tables_set_it() {
+    // Past the reach of a 4-level walk, in AMD's reserved range, and at the TPR in the xAPIC page,
+    // where the stage B VP runs MOV EBX, [FEE00080H], which its vLAPIC serves without the bit.
+    let mov = [0x8b, 0x1d, 0x80, 0x00, 0xe0, 0xfe];
+    for gpa in [1 << 48, 0xfffd_0000_0000, 0xfee0_0080] {
+        let fault = Exit::NestedFault {
+            gpa,
+            access: Rights {
+                read: true,
+                write: false,
+                execute: false,
+            },
+            linear: None,
+            final_translation: true,
+            reserved: true,
+        };
+        // Whatever the tables hold there, as the VP would only fault again.
+        for widened in [false, true] {
+            for (malformed, stop) in [(false, exit(fault, 0)), (true, Stop::Reset)] {
+                let hv = || Hv {
+                    widened,
+                    malformed,
+                    ..Hv::default()
+                };
+                let (mut cpu, mut rec) = child([Run::exit(fault, 0)]);
+                assert_eq!(run(&mut cpu, &mut rec, &mut hv()).0, stop, "{gpa:#x}");
+                let (mut cpu, mut rec, mut served) =
+                    xapic_child(&mov, [Run::exit(fault, 0)], xapic());
+                (served.widened, served.malformed) = (widened, malformed);
+                assert_eq!(run(&mut cpu, &mut rec, &mut served).0, stop, "{gpa:#x}");
+            }
+        }
+    }
 }
 
 /// Test records: a record at the start of each frame, which hv reaches at the frame's address.
@@ -1790,23 +2941,105 @@ impl Records<Record<Block>> for Heap {
     }
 }
 
+/// Test CPUs, of which a run asks only CPUID, for XSAVE components that no test's VP enables, and
+/// the filter of the tests' blocks (`block`).
+impl Blocks<Block> for Heap {
+    fn child_filter() -> ChildFilter {
+        ChildFilter { spec_ctrl: true }
+    }
+
+    unsafe fn fresh(_: u64) -> Block {
+        unreachable!()
+    }
+
+    fn forced() -> Intercepts {
+        unreachable!()
+    }
+
+    fn read_root(_: u64, _: &mut Page) {
+        unreachable!()
+    }
+
+    unsafe fn write_root(_: u64, _: &[u8]) {
+        unreachable!()
+    }
+
+    unsafe fn write_root_word(_: &mut Stores, _: usize, _: u64) {
+        unreachable!()
+    }
+
+    fn hypercall_instruction() -> [u8; 3] {
+        unreachable!()
+    }
+
+    fn cpuid(leaf: u32, _: u32) -> [u32; 4] {
+        // The children's CPUID announces IBPB (leaf 7's EDX bit 26) and nothing else.
+        [0, 0, 0, if leaf == 7 { 1 << 26 } else { 0 }]
+    }
+
+    fn tsc() -> u64 {
+        unreachable!()
+    }
+
+    fn kick_runner(_: usize) {
+        unreachable!()
+    }
+
+    fn defer_tsc_rearms(_: &[u64], _: RearmCpus) {
+        unreachable!()
+    }
+
+    type Ram = NoRam;
+
+    fn ram() -> NoRam {
+        unreachable!()
+    }
+
+    fn stop() {
+        panic!("hv stops");
+    }
+}
+
+/// Host RAM, which a run never reads.
+struct NoRam;
+
+impl HostRam for NoRam {
+    fn load_ram(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
+        unreachable!()
+    }
+}
+
 /// A directory of one partition, whose VP 0 is idle, with a new child's record and `vp` done to it
-/// in setup.
+/// in setup. Its slots take VP tags of their own if VP 0's record has one, as the slots that
+/// CreateVp fills have the kind of tag that its records carry.
 fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
-    let dir = Directory::new(1, 8, RULES);
-    add(&dir, 0, vp);
+    let mut rec = record();
+    vp(&mut rec);
+    let dir = Directory::new(1, 8, RULES, rec.block.vp_tag() != CHILD_VP_TAG);
+    park(&dir, 0, rec);
     dir
 }
 
 /// Adds VP `i` of partition 0 to `dir`, idle, with a new child's record and `vp` done to it in
 /// setup.
 fn add(dir: &Directory<Record<Block>, Heap>, i: u64, vp: impl FnOnce(&mut Record<Block>)) {
+    let mut rec = record();
+    vp(&mut rec);
+    park(dir, i, rec);
+}
+
+/// Parks `rec` as VP `i` of partition 0 of `dir`, idle, in a new frame. The record must carry its
+/// slot's VP tag, which the slot's park requires, though plain builds don't check it.
+fn park(dir: &Directory<Record<Block>, Heap>, i: u64, rec: Record<Block>) {
+    assert_eq!(
+        rec.block.vp_tag(),
+        child_vp_tag(dir.own_tags(), 0, i as u32),
+        "VP {i}'s record carries its slot's tag"
+    );
     let layout = Layout::from_size_align(size_of::<Record<Block>>().max(4096), 4096).unwrap();
     // SAFETY: the layout has a nonzero size.
     let frame = unsafe { alloc(layout) } as *mut Record<Block>;
     assert!(!frame.is_null());
-    let mut rec = record();
-    vp(&mut rec);
     // SAFETY: the frame is new, and large and aligned enough for a record, which the test leaks.
     unsafe { frame.write(rec) };
     let slot = dir.slot(0, i);
@@ -1846,15 +3079,19 @@ fn go_with<'a>(
     dir: &'a Directory<Record<Block>, Heap>,
     hv: &mut Hv<'a>,
 ) -> Result<Stop, Refusal> {
-    let (outcome, shut) = dispatch_in(cpu, binding, dir, hv);
+    let (outcome, shut, _) = dispatch_in(cpu, binding, dir, hv);
     if let Some(claim) = shut {
-        let _token = dir.slot(0, u64::from(hv.vp)).park_shut(claim);
+        let _token = dir
+            .slot(0, u64::from(hv.vp))
+            .park_shut(claim, Tracked::assume_new());
     }
     outcome
 }
 
 /// Dispatches VP `hv.vp` of partition 0 of `dir` on `cpu`: on an APIC bus that names `dir`, as
-/// `hv`'s bus does from then on, and the CPU that `binding` describes.
+/// `hv`'s bus does from then on, and the CPU that `binding` describes. The host hears once of the stop
+/// that the dispatch returns, for which it writes the VMM's message, and of none if the dispatch refuses
+/// the VP.
 fn dispatch_in<'a>(
     cpu: &mut Cpu,
     binding: &mut Binding,
@@ -1862,11 +3099,23 @@ fn dispatch_in<'a>(
     hv: &mut Hv<'a>,
 ) -> Dispatched<Block, Heap> {
     hv.bus = Some(dir);
-    let bus = ApicBus {
-        cpu: binding.cpu,
-        ..hv.apic_bus()
-    };
-    dispatch(cpu, binding, &bus, hv, RULES, Ghost::assume_new())
+    let bus = hv.apic_bus(binding.cpu);
+    let before = hv.stops.len();
+    let dispatched = dispatch(
+        cpu,
+        binding,
+        &bus,
+        hv,
+        RULES,
+        Ghost::assume_new(),
+        &mut check_slot(Ghost::assume_new()),
+        &mut Tracked::assume_new(),
+        &mut Tracked::assume_new(),
+        &mut Tracked::assume_new(),
+    );
+    let ended = dispatched.0.as_ref().ok().copied();
+    assert_eq!(hv.stops[before..], *ended.as_slice());
+    dispatched
 }
 
 /// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.
@@ -1920,7 +3169,7 @@ fn a_vps_slot_counts_its_dispatches() {
         ..Hv::default()
     };
     let slot = dir.slot(0, 0);
-    let (ran, shut) = dispatch_in(&mut cpu, &mut binding, &dir, &mut closing);
+    let (ran, shut, _) = dispatch_in(&mut cpu, &mut binding, &dir, &mut closing);
     assert_eq!((ran, shut.is_none()), (Ok(Stop::Interrupted), true));
     cpu.script([Run::exit(Exit::Gated, 0)]);
     assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(Stop::Interrupted));
@@ -1952,6 +3201,25 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
 }
 
 #[test]
+fn a_dispatch_refuses_a_cpu_that_doesnt_switch_the_childrens_spec_ctrl() {
+    // The children's filter lets them reach IA32_SPEC_CTRL, so a CPU has to switch it to run one.
+    let dir = idle(|_| {});
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    cpu.spec_ctrl = false;
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Cpu));
+    let slot = dir.slot(0, 0);
+    assert_eq!((slot.stats().dispatches, binding.last), (0, None));
+    // The refusal comes before it looks at the slot.
+    let running = slot.run(slot.hold(0).ok().unwrap(), 5);
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Cpu));
+    slot.park(running);
+    cpu.spec_ctrl = true;
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(exit(Exit::Hlt, 1)));
+}
+
+#[test]
 fn a_dispatch_holds_and_serves_the_slot_that_its_apic_bus_names() {
     // Two directories, each with a stage B VP 0 whose APIC side requests a vector of its own.
     let vp = |rec: &mut Record<Block>| {
@@ -1961,7 +3229,12 @@ fn a_dispatch_holds_and_serves_the_slot_that_its_apic_bus_names() {
     let (named, other) = (idle(vp), idle(vp));
     for (dir, vector) in [(&named, 0x51), (&other, 0x52)] {
         let (lock, history) = dir.slot(0, 0).local();
-        store(lock, history, Some(x2apic(&[vector])));
+        store(
+            lock,
+            history,
+            Some(x2apic(&[vector])),
+            Tracked::assume_new(),
+        );
     }
     // The dispatch on a bus that names one runs that directory's VP, from its slot's side.
     let mut cpu = Cpu::new(0, caps());
@@ -1992,7 +3265,7 @@ fn a_completed_icr_wakes_its_receivers_even_if_the_sender_shuts_down() {
         let dir = idle(|rec| rec.apic = true);
         add(&dir, 9, |rec| rec.apic = true);
         let (lock, history) = dir.slot(0, 0).local();
-        store(lock, history, Some(x2apic(&[])));
+        store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
         let receiver = dir.slot(0, 9);
         let (lock, history) = receiver.local();
         let mut local = Local::power_up(9);
@@ -2003,7 +3276,7 @@ fn a_completed_icr_wakes_its_receivers_even_if_the_sender_shuts_down() {
         );
         assert!(local.vlapic.wrmsr(0x80f, 0x1ff).is_some());
         local.activity = activity;
-        store(lock, history, Some(local));
+        store(lock, history, Some(local), Tracked::assume_new());
         let active = activity == Side::Active;
         let remote = active.then(|| receiver.run(receiver.hold(1).unwrap(), 1));
         let mut hv = Hv {
@@ -2032,7 +3305,7 @@ fn a_completed_icr_wakes_its_receivers_even_if_the_sender_shuts_down() {
         assert_eq!(l.vlapic.pending(), (!nmi).then_some(0x51));
         hold.release_read();
         assert_eq!(hv.entries, if active { 2 } else { 1 });
-        assert_eq!(hv.apic_bus().kicks.0.get(), active.then_some(1));
+        assert_eq!(hv.parts().1.0.get(), active.then_some(1));
         let mut expected = WakeSet::default();
         if !active {
             expected.0[1] = 1 << 1; // VP 9, not CPU 1.
@@ -2053,14 +3326,20 @@ fn a_completed_icr_wakes_its_receivers_even_if_the_sender_shuts_down() {
 
 #[test]
 fn a_stage_b_vp_starts_another_with_init_and_sipi() {
-    let dir = idle(|rec| rec.apic = true);
+    let waits = Some(Injection::Interrupt { vector: 0x40 });
+    let dir = idle(|rec| {
+        rec.apic = true;
+        // VP 0 can't take this one through its runs.
+        rec.block.set_reg(Reg::Rflags, 2);
+        rec.redo = waits;
+    });
     add(&dir, 9, |rec| {
         rec.apic = true;
         signature(rec, 0x806c1);
         rec.block.set_reg(Reg::Rip, 0x1234);
     });
     let (lock, history) = dir.slot(0, 0).local();
-    store(lock, history, Some(x2apic(&[])));
+    store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
     let (lock, history) = dir.slot(0, 9).local();
     let mut local = Local::power_up(9);
     assert!(
@@ -2069,7 +3348,7 @@ fn a_stage_b_vp_starts_another_with_init_and_sipi() {
             .set_apic_base(local.vlapic.apic_base() | 0x400, 39)
     );
     local.activity = Side::Halted;
-    store(lock, history, Some(local));
+    store(lock, history, Some(local), Tracked::assume_new());
     let latches = || {
         let hold = lock.acquire_read();
         let l = hold.borrow().local.as_ref().unwrap();
@@ -2109,6 +3388,9 @@ fn a_stage_b_vp_starts_another_with_init_and_sipi() {
     );
     assert_eq!(latches(), (true, Some(0x9a), Side::Halted));
     assert_eq!(hv.wakes, [wake, WakeSet::default(), wake]);
+    // Each of VP 0's WRMSRs completed once, also where the wake ended its run, and its interrupt waits.
+    let sender = held(&dir, |rec| (rec.block.reg(Reg::Rip), rec.redo));
+    assert_eq!(sender, (6, waits));
     // VP 9's next dispatch applies both, and runs it in real mode at the SIPI's page.
     let mut receiver = Hv {
         bus: Some(&dir),
@@ -2118,7 +3400,7 @@ fn a_stage_b_vp_starts_another_with_init_and_sipi() {
     let mut cpu = Cpu::new(1, caps());
     let mut binding = Binding { cpu: 1, last: None };
     cpu.script([Run::exit(IO, 1)]);
-    let (outcome, shut) = dispatch_in(&mut cpu, &mut binding, &dir, &mut receiver);
+    let (outcome, shut, _) = dispatch_in(&mut cpu, &mut binding, &dir, &mut receiver);
     assert_eq!((outcome, shut.is_none()), (Ok(exit(IO, 1)), true));
     assert_eq!(latches(), (false, None, Side::Active));
     let slot = dir.slot(0, 9);
@@ -2143,7 +3425,7 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
         rec.block.set_reg(Reg::Rip, 0x1234);
     });
     let (lock, history) = dir.slot(0, 0).local();
-    store(lock, history, Some(x2apic(&[])));
+    store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
     let (lock, history) = dir.slot(0, 9).local();
     let mut local = Local::power_up(9);
     assert!(
@@ -2152,7 +3434,7 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
             .set_apic_base(local.vlapic.apic_base() | 0x400, 39)
     );
     local.activity = Side::Halted;
-    store(lock, history, Some(local));
+    store(lock, history, Some(local), Tracked::assume_new());
     let latches = || {
         let hold = lock.acquire_read();
         let l = hold.borrow().local.as_ref().unwrap();
@@ -2184,7 +3466,7 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
     };
     let mut other = Cpu::new(1, caps());
     let mut other_binding = Binding { cpu: 1, last: None };
-    let (outcome, shut) = dispatch_in(&mut other, &mut other_binding, &dir, &mut receiver);
+    let (outcome, shut, _) = dispatch_in(&mut other, &mut other_binding, &dir, &mut receiver);
     assert_eq!((outcome, shut.is_none()), (Ok(Stop::Halted), true));
     assert_eq!(receiver.entries, 0);
     assert_eq!(latches(), (false, None, Side::WaitForSipi));
@@ -2198,7 +3480,7 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
     assert_eq!(hv.wakes, [wake, wake]);
     // VP 9's next dispatch starts it at the SIPI's page, and runs it.
     other.script([Run::exit(IO, 1)]);
-    let (outcome, shut) = dispatch_in(&mut other, &mut other_binding, &dir, &mut receiver);
+    let (outcome, shut, _) = dispatch_in(&mut other, &mut other_binding, &dir, &mut receiver);
     assert_eq!((outcome, shut.is_none()), (Ok(exit(IO, 1)), true));
     assert_eq!(receiver.entries, 1);
     assert_eq!(latches(), (false, None, Side::Active));
@@ -2220,7 +3502,7 @@ fn a_stage_a_icr_still_goes_to_the_vmm_without_waking_anyone() {
     // Both slots hold x2APIC sides, so VP 9 would take the ICR's vector, were it sent.
     add(&dir, 9, |_| {});
     let (lock, history) = dir.slot(0, 0).local();
-    store(lock, history, Some(x2apic(&[])));
+    store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
     let (lock, history) = dir.slot(0, 9).local();
     let mut local = Local::power_up(9);
     assert!(
@@ -2229,7 +3511,7 @@ fn a_stage_a_icr_still_goes_to_the_vmm_without_waking_anyone() {
             .set_apic_base(local.vlapic.apic_base() | 0x400, 39)
     );
     assert!(local.vlapic.wrmsr(0x80f, 0x1ff).is_some());
-    store(lock, history, Some(local));
+    store(lock, history, Some(local), Tracked::assume_new());
     let mut hv = Hv::default();
     let mut cpu = Cpu::new(0, caps());
     let mut binding = Binding { cpu: 0, last: None };
@@ -2256,7 +3538,7 @@ fn a_stage_b_vp_that_shut_down_takes_the_vmms_interrupts_without_a_wake() {
     for (exit, garbles, halts) in [(Exit::Hlt, true, false), (Exit::TripleFault, false, true)] {
         let dir = idle(|rec| rec.apic = true);
         let (lock, history) = dir.slot(0, 0).local();
-        store(lock, history, Some(x2apic(&[])));
+        store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
         let mut hv = Hv {
             garbles,
             halts,
@@ -2503,8 +3785,8 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
             bus: Some(&dir),
             ..Hv::default()
         };
-        let (lock, history) = hv.apic_bus().local();
-        store(lock, history, Some(local));
+        let (lock, history) = hv.held_slot().local();
+        store(lock, history, Some(local), Tracked::assume_new());
         cpu.script([Run::exit(IO, 1)]);
         assert_eq!(
             go_with(&mut cpu, &mut binding, &dir, &mut hv),
@@ -2512,7 +3794,7 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
         );
         assert_eq!(held(&dir, |rec| rec.block.injected.clone()), injected);
         assert_eq!(hv.pics, [pic], "{event:?}");
-        assert!(!hv.nmi && hv.vectors.is_empty(), "not in the slot's words");
+        assert_eq!(hv.events(), (false, vec![]), "not in the slot's words");
         read(&hv, |l| assert!(!l.nmi && l.vlapic.pending().is_none()));
     }
     // An event that the run page can't ask for refuses the dispatch, which takes nothing.
@@ -2533,7 +3815,7 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
             go_with(&mut cpu, &mut binding, &dir, &mut hv),
             Err(Refusal::Inputs)
         );
-        assert_eq!((hv.took, hv.vectors.len(), hv.pics.len()), (0, 0, 0));
+        assert_eq!((hv.took, hv.events().1.len(), hv.pics.len()), (0, 0, 0));
     }
 }
 
@@ -2561,8 +3843,8 @@ fn a_dispatch_reports_its_vps_timer_deadline_in_the_run_page() {
             bus: Some(&dir),
             ..Hv::default()
         };
-        let (lock, history) = hv.apic_bus().local();
-        store(lock, history, Some(timed(&[], 1000)));
+        let (lock, history) = hv.held_slot().local();
+        store(lock, history, Some(timed(&[], 1000)), Tracked::assume_new());
         let stop = if armed == 0 {
             Stop::Interrupted
         } else {
@@ -2646,18 +3928,25 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
             bus: Some(&dir),
             ..Hv::default()
         };
-        let (lock, history) = hv.apic_bus().local();
-        store(lock, history, Some(local));
+        let (lock, history) = hv.held_slot().local();
+        store(lock, history, Some(local), Tracked::assume_new());
         let wakes = !injected.is_empty();
         if wakes {
             cpu.script([Run::exit(IO, 1)]);
         }
+        dir.mark_stale(0, 0);
         assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
+        assert_eq!(
+            dir.take_stale(0, 0),
+            !wakes,
+            "only a dispatch that runs the VP takes its stale mark"
+        );
         assert_eq!(held(&dir, |rec| rec.block.injected.clone()), injected);
         assert_eq!(hv.entries, u32::from(wakes));
-        // The state switch, which rewrites the register page, comes with every dispatch that holds
-        // the VP and takes its inputs.
-        assert_eq!((hv.entered, hv.left), (1, 1));
+        // Only a dispatch that runs the VP switches its state in and out; one that lets it sleep
+        // rewrites the register page from the record, with no switch.
+        let runs = u32::from(wakes);
+        assert_eq!((hv.entered, hv.left, hv.published), (runs, runs, 1 - runs));
         let left = if wakes { Side::Active } else { activity };
         read(&hv, |l| assert_eq!(l.activity, left));
     }
@@ -2677,8 +3966,8 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         };
         let mut local = timed(&[], 1000);
         local.activity = Side::Halted;
-        let (lock, history) = hv.apic_bus().local();
-        store(lock, history, Some(local));
+        let (lock, history) = hv.held_slot().local();
+        store(lock, history, Some(local), Tracked::assume_new());
         if stop != Stop::Halted {
             cpu.script([Run::exit(IO, 1)]);
         }
@@ -2706,8 +3995,8 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         };
         let mut local = x2apic(&[]);
         local.activity = activity;
-        let (lock, history) = hv.apic_bus().local();
-        store(lock, history, Some(local));
+        let (lock, history) = hv.held_slot().local();
+        store(lock, history, Some(local), Tracked::assume_new());
         let wakes = stop != Stop::Halted;
         if wakes {
             cpu.script([Run::exit(IO, 1)]);
@@ -2744,7 +4033,7 @@ fn signature(rec: &mut Record<Block>, eax: u32) {
 /// Latches an INIT if `init`, and a SIPI with vector `sipi` if any, at the APIC side in `hv`'s
 /// slot, as another VP's ICR write does.
 fn latch(hv: &Hv, init: bool, sipi: Option<u8>) {
-    let (mut cell, handle) = hv.apic_bus().local().0.acquire_write();
+    let (mut cell, handle) = hv.held_slot().local().0.acquire_write();
     let local = cell.local.as_mut().expect("an APIC side");
     (local.init, local.sipi) = (init, sipi);
     handle.release_write(cell);
@@ -2784,8 +4073,8 @@ fn a_dispatch_applies_a_stage_b_vps_latched_init_and_sipi_before_it_decides() {
     };
     let mut local = x2apic(&[0x51]);
     local.init = true;
-    let (lock, history) = hv.apic_bus().local();
-    store(lock, history, Some(local));
+    let (lock, history) = hv.held_slot().local();
+    store(lock, history, Some(local), Tracked::assume_new());
     assert_eq!(
         go_with(&mut cpu, &mut binding, &dir, &mut hv),
         Ok(Stop::Halted)
@@ -2858,8 +4147,8 @@ fn a_stage_b_vps_dispatch_shows_its_tprs_class_as_cr8() {
     let mut local = x2apic(&[]);
     local.activity = Side::Halted;
     assert!(local.vlapic.set_cr8(5));
-    let (lock, history) = hv.apic_bus().local();
-    store(lock, history, Some(local));
+    let (lock, history) = hv.held_slot().local();
+    store(lock, history, Some(local), Tracked::assume_new());
     // A halted VP that doesn't wake shows the class as its dispatch returns, without a run.
     assert_eq!(
         go_with(&mut cpu, &mut binding, &dir, &mut hv),
@@ -2914,8 +4203,8 @@ fn a_dispatch_refuses_a_latched_state_that_fails_the_checks_and_changes_nothing(
     };
     let mut local = x2apic(&[0x51]);
     local.init = true;
-    let (lock, history) = hv.apic_bus().local();
-    store(lock, history, Some(local));
+    let (lock, history) = hv.held_slot().local();
+    store(lock, history, Some(local), Tracked::assume_new());
     // The state that the INIT gives fails the entry checks: the dispatch fails as for an invalid
     // state, and the record, the VMM's fields, and the APIC side stay as they were.
     cpu.invalid_rip = Some(0xfff0);
@@ -2974,8 +4263,8 @@ fn a_dispatch_refuses_a_sipi_state_that_fails_the_checks_and_keeps_both_latches(
     };
     let mut local = x2apic(&[0x51]);
     (local.init, local.sipi) = (true, Some(0x9a));
-    let (lock, history) = hv.apic_bus().local();
-    store(lock, history, Some(local));
+    let (lock, history) = hv.held_slot().local();
+    store(lock, history, Some(local), Tracked::assume_new());
     // INIT's state passes the entry checks, but the SIPI's, at RIP 0, fails them: the dispatch
     // fails as for an invalid state, and the record and the APIC side stay as they were, with both
     // latches still latched.
@@ -3002,48 +4291,52 @@ fn a_dispatch_refuses_a_sipi_state_that_fails_the_checks_and_keeps_both_latches(
 
 #[test]
 fn an_init_that_applies_flushes_the_vps_translations_on_the_cpu_that_ran_it_last() {
-    let mut cpu = Cpu::new(0, caps());
-    let mut binding = Binding { cpu: 0, last: None };
-    let dir = idle(|rec| {
-        rec.apic = true;
-        signature(rec, 0x806c1);
-    });
-    let mut hv = Hv {
-        bus: Some(&dir),
-        ..Hv::default()
-    };
-    let (lock, history) = hv.apic_bus().local();
-    store(lock, history, Some(x2apic(&[])));
-    // The VP runs on CPU 0, and then again there, unchanged, without a flush.
-    for _ in 0..2 {
+    // Under the children's shared tag and under a tag of the VP's own.
+    for tag in [CHILD_VP_TAG, own_tag(0)] {
+        let mut cpu = Cpu::new(0, caps());
+        let mut binding = Binding { cpu: 0, last: None };
+        let dir = idle(|rec| {
+            rec.apic = true;
+            signature(rec, 0x806c1);
+            rec.block.set_translation(0, tag);
+        });
+        let mut hv = Hv {
+            bus: Some(&dir),
+            ..Hv::default()
+        };
+        let (lock, history) = hv.held_slot().local();
+        store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
+        // The VP runs on CPU 0, and then again there, unchanged, without a flush.
+        for _ in 0..2 {
+            cpu.flushes.clear();
+            cpu.script([Run::exit(IO, 1)]);
+            assert_eq!(
+                go_with(&mut cpu, &mut binding, &dir, &mut hv),
+                Ok(exit(IO, 1))
+            );
+        }
+        assert!(cpu.flushes.is_empty(), "tag {tag}");
+        // An INIT's dispatch flushes exactly the VP's tag on that CPU, as a processor's INIT
+        // flushes its TLBs, so the SIPI's entry after it uses no translation from before the INIT.
+        latch(&hv, true, None);
+        assert_eq!(
+            go_with(&mut cpu, &mut binding, &dir, &mut hv),
+            Ok(Stop::Halted)
+        );
+        assert_eq!(cpu.flushes, [Flush::Vp(tag)], "tag {tag}");
         cpu.flushes.clear();
+        latch(&hv, false, Some(0x9a));
         cpu.script([Run::exit(IO, 1)]);
         assert_eq!(
             go_with(&mut cpu, &mut binding, &dir, &mut hv),
             Ok(exit(IO, 1))
         );
+        assert!(
+            cpu.flushes.is_empty(),
+            "nothing ran there since the INIT's flush, tag {tag}"
+        );
+        assert_eq!(hv.entries, 3);
     }
-    assert!(cpu.flushes.is_empty());
-    // An INIT's dispatch flushes the children's tag on that CPU, as a processor's INIT flushes
-    // its TLBs, so the SIPI's entry after it uses no translation from before the INIT.
-    latch(&hv, true, None);
-    assert_eq!(
-        go_with(&mut cpu, &mut binding, &dir, &mut hv),
-        Ok(Stop::Halted)
-    );
-    assert_eq!(cpu.flushes, [Flush::Vp(CHILD_VP_TAG)]);
-    cpu.flushes.clear();
-    latch(&hv, false, Some(0x9a));
-    cpu.script([Run::exit(IO, 1)]);
-    assert_eq!(
-        go_with(&mut cpu, &mut binding, &dir, &mut hv),
-        Ok(exit(IO, 1))
-    );
-    assert!(
-        cpu.flushes.is_empty(),
-        "nothing ran there since the INIT's flush"
-    );
-    assert_eq!(hv.entries, 3);
 }
 
 /// A stage B VP's run whose first entry ends at a HLT, and whose next one at a port write, with
@@ -3116,7 +4409,7 @@ fn a_dispatch_refuses_a_vp_in_32_bit_pae_paging_mode() {
     let paged = |efer: u64| {
         idle(move |rec| {
             rec.block.set_reg(Reg::Cr0, 0x8000_0011);
-            rec.block.set_reg(Reg::Cr4, 0x20);
+            rec.block.set_reg(Reg::Cr4, 0x20 | CHILD_MCE);
             rec.block.set_reg(Reg::Efer, efer);
         })
     };
@@ -3288,7 +4581,7 @@ fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged
             vp: vp as u8,
             ..Hv::default()
         };
-        let (outcome, shut) = dispatch_in(&mut cpus[c], &mut bindings[c], &dir, &mut hv);
+        let (outcome, shut, _) = dispatch_in(&mut cpus[c], &mut bindings[c], &dir, &mut hv);
         assert!(shut.is_none());
         assert_eq!(outcome, Ok(exit(Exit::Hlt, 1)));
         match cpus[c].flushes.as_slice() {
@@ -3310,6 +4603,58 @@ fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged
         "a VP back on a CPU that it left, after it ran on another one"
     );
     assert!(!flushes(0, 0));
+    dir.mark_stale(0, 0);
+    assert!(
+        flushes(0, 0),
+        "the same VP, unchanged, on the same CPU, after a remote TLB flush marked it stale"
+    );
+    assert!(!flushes(0, 0), "the dispatch took the mark");
+    held(&dir, |rec| rec.last_cpu = None);
+    assert!(
+        flushes(0, 0),
+        "a VP whose registers were set since its last run"
+    );
+}
+
+#[test]
+fn a_dispatch_flushes_a_vps_own_tag_only_where_its_translations_under_it_may_be_stale() {
+    let own = |i| move |rec: &mut Record<Block>| rec.block.set_translation(0, own_tag(i));
+    let dir = idle(own(0));
+    add(&dir, 1, own(1));
+    let mut cpus = [Cpu::new(0, caps()), Cpu::new(1, caps())];
+    let mut bindings = [0, 1].map(|cpu| Binding { cpu, last: None });
+    // Dispatches VP `vp` on CPU `c`, and returns whether the dispatch flushed the VP's own tag.
+    let mut flushes = |c: usize, vp: u64| {
+        cpus[c].script([Run::exit(Exit::Hlt, 1)]);
+        cpus[c].flushes.clear();
+        let mut hv = Hv {
+            vp: vp as u8,
+            ..Hv::default()
+        };
+        let (outcome, shut, _) = dispatch_in(&mut cpus[c], &mut bindings[c], &dir, &mut hv);
+        assert!(shut.is_none());
+        assert_eq!(outcome, Ok(exit(Exit::Hlt, 1)));
+        match cpus[c].flushes.as_slice() {
+            [] => false,
+            [Flush::Vp(tag)] if *tag == own_tag(vp) => true,
+            other => panic!("a dispatch flushes only the VP's own tag, once: {other:?}"),
+        }
+    };
+    assert!(flushes(0, 0), "the VP's first run");
+    assert!(flushes(0, 1), "another VP's first run");
+    assert!(
+        !flushes(0, 0),
+        "back on the CPU that ran it last, though another VP ran there since"
+    );
+    assert!(!flushes(0, 1));
+    assert!(flushes(1, 0), "a CPU that didn't run the VP last");
+    assert!(
+        flushes(0, 0),
+        "a VP back on a CPU that it left, after it ran on another one"
+    );
+    assert!(!flushes(0, 0));
+    dir.mark_stale(0, 0);
+    assert!(flushes(0, 0), "after a remote TLB flush marked it stale");
     held(&dir, |rec| rec.last_cpu = None);
     assert!(
         flushes(0, 0),
@@ -3324,7 +4669,7 @@ fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
     let mut cpu = Cpu::new(0, caps());
     let mut binding = Binding { cpu: 0, last: None };
     cpu.script([Run::exit(Exit::TripleFault, 0)]);
-    let (outcome, shut) = dispatch_in(&mut cpu, &mut binding, &dir, &mut Hv::default());
+    let (outcome, shut, _) = dispatch_in(&mut cpu, &mut binding, &dir, &mut Hv::default());
     assert_eq!(outcome, Ok(Stop::Shutdown));
     let claim = shut.expect("the dispatch hands the shut-down VP back");
     assert_eq!(
@@ -3332,10 +4677,10 @@ fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
         Some(Observed::Running { cpu: 0 }),
         "until its caller parks it, the VP is the dispatching CPU's"
     );
-    let token = slot.park_shut(claim);
+    let token = slot.park_shut(claim, Tracked::assume_new());
     assert_eq!(slot.hold(1).err(), Some(Observed::Shutdown));
     assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Shutdown));
     let mut claim = slot.hold_shut(token);
     assert_eq!(claim.get_mut().block.activity(), Activity::Shutdown);
-    let _token = slot.park_shut(claim);
+    let _token = slot.park_shut(claim, Tracked::assume_new());
 }

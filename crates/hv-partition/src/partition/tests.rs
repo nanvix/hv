@@ -15,28 +15,36 @@ pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 /// A table whose identity domain's reveals drain, as AMD-Vi's do.
 pub(super) type DrainingTable = Partitions<Space, Cpus, RootMap, Domain<true>, Directory>;
 
+/// The TSC's frequency on the tests' platform, at which hv has every fast path that it can have.
+const TSC_HZ: u64 = 2_000_000_000;
+
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and 0x400..0x800 and hv's memory at
 /// 0x100..0x200, the rest reserved, whose pool holds the root's deposits of frames 0x80.. up to
 /// `pool` of them, which the root's identity maps hid. The root's EPT root table is hv's frame
-/// 0x100.
+/// 0x100. Its platform runs no stage B partitions, unlike hv's: `stage_b` builds one that does.
 pub(super) fn table(capacity: usize, pool: u64) -> Table {
     build(capacity, pool, 0x100 << 12).unwrap()
 }
 
+/// The table that `table` builds, on a platform that runs stage B partitions.
+pub(super) fn stage_b(capacity: usize, pool: u64) -> Table {
+    build_with(capacity, pool, 0x100 << 12, None, None, &[], true).unwrap()
+}
+
 /// The table that `table` builds, with an identity domain whose reveals drain.
 pub(super) fn draining(capacity: usize, pool: u64) -> DrainingTable {
-    build_with(capacity, pool, 0x100 << 12, None, None, &[]).unwrap()
+    build_with(capacity, pool, 0x100 << 12, None, None, &[], false).unwrap()
 }
 
 /// The table that `table` builds, with the root's EPT root table at address `root`, if `new` takes
 /// it.
 fn build(capacity: usize, pool: u64, root: u64) -> Option<Table> {
-    build_with(capacity, pool, root, None, None, &[])
+    build_with(capacity, pool, root, None, None, &[], false)
 }
 
 /// The table that `build` builds, on a platform whose frame of all ones is `ones`, whose ECAM frame
-/// is `ecam`, and whose root's port policy hides the functions `hidden`, if `new` takes them. Its
-/// identity domain's reveals drain if `R` is true.
+/// is `ecam`, whose root's port policy hides the functions `hidden`, and that runs stage B
+/// partitions if `apic`, if `new` takes them. Its identity domain's reveals drain if `R` is true.
 fn build_with<const R: bool>(
     capacity: usize,
     pool: u64,
@@ -44,6 +52,7 @@ fn build_with<const R: bool>(
     ones: Option<u64>,
     ecam: Option<u64>,
     hidden: &[u16],
+    apic: bool,
 ) -> Option<Partitions<Space, Cpus, RootMap, Domain<R>, Directory>> {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
@@ -94,11 +103,18 @@ fn build_with<const R: bool>(
         ones,
         ecam,
         hidden,
+        TSC_HZ,
+        apic,
     )
 }
 
 fn create(t: &mut Table) -> Result<u64, Error> {
-    t.create_partition(Ghost::assume_new()).0
+    t.create_partition(false, Ghost::assume_new()).0
+}
+
+/// CreatePartition with the stage B flag.
+pub(super) fn create_b(t: &mut Table) -> Result<u64, Error> {
+    t.create_partition(true, Ghost::assume_new()).0
 }
 
 #[test]
@@ -116,8 +132,9 @@ fn the_table_takes_only_a_reserved_frame_of_all_ones_and_hidden_pages_that_are_h
     // hv-spec's initial states have the frame of all ones reserved, so that no deposit takes it,
     // and the hidden functions' ECAM pages hv's, so that the root reaches only the frame of all
     // ones there. A platform that hides a function has an ECAM window, and the frame of all ones.
-    let takes =
-        |ones, ecam, hidden: &[u16]| build_with::<false>(4, 4, 0x100 << 12, ones, ecam, hidden);
+    let takes = |ones, ecam, hidden: &[u16]| {
+        build_with::<false>(4, 4, 0x100 << 12, ones, ecam, hidden, false)
+    };
     assert!(takes(Some(0x200), None, &[]).is_some());
     assert!(takes(Some(0x10), None, &[]).is_none());
     assert!(takes(Some(0x100), None, &[]).is_none());
@@ -173,6 +190,8 @@ fn reserving(root: u64, more: u64, domain: (u64, u64)) -> Option<Table> {
         None,
         None,
         &[],
+        TSC_HZ,
+        false,
     )
 }
 
@@ -242,6 +261,34 @@ fn a_child_starts_in_setup_with_the_next_generation_and_a_root_table_from_the_po
 }
 
 #[test]
+fn the_stage_b_flag_fails_first_and_changes_nothing_on_a_platform_without_stage_b() {
+    // It fails before the cap and before the pool: with no free slot, and with no pool frame.
+    let mut full = table(1, 4);
+    assert_eq!(create_b(&mut full), Err(Error::Invalid(Reason::Parameter)));
+    assert_eq!(create(&mut full), Err(Error::Invalid(Reason::NoResources)));
+    let mut empty = table(2, 0);
+    assert_eq!(create_b(&mut empty), Err(Error::Invalid(Reason::Parameter)));
+    assert_eq!(create(&mut empty), Err(Error::InsufficientMemory));
+    // The next child takes the first slot, the first generation and the pool's frame.
+    let mut t = table(4, 1);
+    assert_eq!(create_b(&mut t), Err(Error::Invalid(Reason::Parameter)));
+    assert!(t.children[1].is_none());
+    assert_eq!(t.cpus.last, 0);
+    assert_eq!(t.frames.table().owner(0x80), Owner::Pool { user: None });
+    assert_eq!(create(&mut t), Ok(1));
+    assert!(!t.child_at(1).apic);
+}
+
+#[test]
+fn the_stage_b_flag_makes_a_stage_b_child_on_a_platform_with_stage_b() {
+    let mut t = stage_b(4, 2);
+    assert_eq!(create_b(&mut t), Ok(1));
+    assert!(t.child_at(1).apic);
+    assert_eq!(create(&mut t), Ok(2));
+    assert!(!t.child_at(2).apic);
+}
+
+#[test]
 fn finalize_ends_setup_once() {
     let mut t = table(4, 1);
     assert_eq!(create(&mut t), Ok(1));
@@ -270,6 +317,47 @@ fn a_child_tsc_offset_is_0_until_set_and_fixed_once_finalized() {
     assert_eq!(t.get_property(1, TSC_OFFSET), Ok(5));
     assert_eq!(t.vps.tsc_offsets[&1], 5);
     assert_eq!(t.get_property(0, TSC_OFFSET), Ok(0));
+}
+
+#[test]
+fn the_apic_frequency_is_a_stage_b_childs_until_its_first_vp() {
+    let mut t = stage_b(4, 16);
+    t.tsc_hz = 2_500_000_000;
+    assert_eq!((create(&mut t), create_b(&mut t)), (Ok(1), Ok(2)));
+    for p in 0..3 {
+        assert_eq!(t.get_property(p, APIC_FREQUENCY), Ok(0));
+    }
+    // It has to be below the TSC's, and a refused value changes nothing.
+    assert_eq!(set(&mut t, 2, APIC_FREQUENCY, 2_499_999_999), Ok(()));
+    for value in [2_500_000_000, u64::MAX] {
+        assert_eq!(
+            set(&mut t, 2, APIC_FREQUENCY, value),
+            Err(Error::Invalid(Reason::Value))
+        );
+    }
+    assert_eq!(t.get_property(2, APIC_FREQUENCY), Ok(2_499_999_999));
+    assert_eq!(
+        set(&mut t, 1, APIC_FREQUENCY, 200_000_000),
+        Err(Error::Invalid(Reason::Feature))
+    );
+    assert_eq!(set(&mut t, 2, APIC_FREQUENCY, 200_000_000), Ok(()));
+    let vp = t.create_vp(2, 0, [0x30, 0x31], Ghost::assume_new());
+    assert_eq!(vp.0, Ok(()));
+    // The VP's timer counts at it: 0.08 ticks for each of the TSC's, in 64 bits after the point.
+    assert_eq!(t.vps.clock_rates[&(2, 0)], 0x147a_e147_ae14_7ae1);
+    assert_eq!(
+        set(&mut t, 2, APIC_FREQUENCY, 0),
+        Err(Error::Invalid(Reason::InUse))
+    );
+    // Neither property touches the other.
+    assert_eq!(set(&mut t, 2, TSC_OFFSET, 5), Ok(()));
+    assert_eq!(finalize(&mut t, 2), Ok(()));
+    assert_eq!(t.get_property(2, APIC_FREQUENCY), Ok(200_000_000));
+    assert_eq!(t.get_property(2, TSC_OFFSET), Ok(5));
+    // A child without a frequency has none for its VPs' timers.
+    assert_eq!(create_b(&mut t), Ok(3));
+    let vp = t.create_vp(3, 0, [0x32, 0x33], Ghost::assume_new());
+    assert_eq!((vp.0, t.vps.clock_rates[&(3, 0)]), (Ok(()), 0));
 }
 
 #[test]

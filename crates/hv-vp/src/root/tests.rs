@@ -18,7 +18,7 @@ use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use super::{Next, Platform, Policy, complete, handle};
 
 /// A control block that only records the guest state.
-struct Block {
+pub(super) struct Block {
     regs: Vec<(Reg, u64)>,
     activity: Activity,
     blocking: (bool, bool),
@@ -34,6 +34,10 @@ impl ControlBlock for Block {
             cr4: 0x2000,
             efer: 0,
         }
+    }
+
+    fn syscall_in_block() -> bool {
+        false
     }
 
     fn reg(&self, r: Reg) -> u64 {
@@ -86,6 +90,10 @@ impl ControlBlock for Block {
         0
     }
 
+    fn vp_tag(&self) -> u64 {
+        0
+    }
+
     fn set_translation(&mut self, _: u64, _: u64) {}
 
     fn set_tsc_offset(&mut self, _: u64) {}
@@ -99,6 +107,7 @@ struct Cpu {
     log: Vec<&'static str>,
     out: Vec<(u16, u32, u32)>,
     config: Vec<(u16, u32, Option<u32>)>,
+    smi: Vec<(u16, u32, Option<u32>)>,
     xcr0: Option<u64>,
 }
 
@@ -143,9 +152,14 @@ impl Platform for Cpu {
         self.config.push((port, size, write));
         self.input
     }
+
+    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        self.smi.push((port, size, write));
+        self.input
+    }
 }
 
-const GP: Next = Next::Enter {
+pub(super) const GP: Next = Next::Enter {
     raise: Some(Injection::Exception {
         vector: 13,
         error_code: Some(0),
@@ -159,15 +173,15 @@ const UD: Next = Next::Enter {
     }),
 };
 
-const ENTER: Next = Next::Enter { raise: None };
+pub(super) const ENTER: Next = Next::Enter { raise: None };
 
 /// What the CPU's RDMSR reads, where it takes one.
 const MSR_VALUE: u64 = 0x0123_4567_89ab_cdef;
 
-const RIP: u64 = 0xffff_ffff_8100_0000;
+pub(super) const RIP: u64 = 0xffff_ffff_8100_0000;
 
 /// A root VP in 64-bit mode, in an STI shadow.
-fn root() -> Block {
+pub(super) fn root() -> Block {
     let mut block = Block {
         regs: Vec::new(),
         activity: Activity::Active,
@@ -198,6 +212,9 @@ fn policy() -> Policy {
         xsaves: true,
         user_wait: true,
         hide_cet: false,
+        hide_tsc_msrs: false,
+        hide_rdseed: false,
+        cap_addresses: false,
         topology: [0; 6],
         ext_topology: [0; 4],
     };
@@ -239,6 +256,7 @@ fn policy() -> Policy {
             spec_ctrl: true,
             forward_tpr: false,
             vendor: msr::Vendor::Intel,
+            debugctl: 0x3,
         },
         io,
         xcr0: 0x2e7,
@@ -362,8 +380,7 @@ fn the_roots_ia32_spec_ctrl_raises_gp_where_hv_doesnt_switch_it() {
     let unswitched = Policy {
         msr_config: msr::Config {
             spec_ctrl: false,
-            forward_tpr: false,
-            vendor: msr::Vendor::Intel,
+            ..policy().msr_config
         },
         ..policy()
     };
@@ -490,6 +507,12 @@ fn port_io() {
         run(&mut block, io_exit(0x3f8, 1, true, true), 1, &mut cpu),
         GP
     );
+    // To any other port, it goes to the caller, and hv makes no access.
+    assert_eq!(
+        run(&mut block, io_exit(0x80, 1, true, true), 1, &mut cpu),
+        Next::Other
+    );
+    assert_eq!(cpu.out, [(0x604, 2, 0x1400)]);
 }
 
 #[test]
@@ -550,6 +573,36 @@ fn config_ports_go_to_the_lock() {
         ]
     );
     assert!(cpu.out.is_empty());
+}
+
+#[test]
+fn smi_commands_go_to_hvs_glue() {
+    let mut cpu = Cpu {
+        input: 0x1234_5678,
+        ..Cpu::default()
+    };
+    let mut policy = policy();
+    policy.io.smi = Some(io::Smi {
+        port: 0xb2,
+        s4bios: 0xf2,
+    });
+    // ACPI_ENABLE. RAX stays, whatever the firmware's handler left there.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0xaaaa_aaaa_bbbb_bbf0);
+    let command = io_exit(0xb2, 1, true, false);
+    assert_eq!(run_with(&mut block, command, 2, &policy, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_bbbb_bbf0);
+    assert_eq!(block.reg(Reg::Rip), RIP + 2);
+    // An IN gets the value in AL.
+    let read = io_exit(0xb2, 1, false, false);
+    assert_eq!(run_with(&mut block, read, 2, &policy, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_bbbb_bb78);
+    // hv drops the S4BIOS request.
+    block.set_reg(Reg::Gpr(0), 0xf2);
+    let request = io_exit(0xb2, 1, true, false);
+    assert_eq!(run_with(&mut block, request, 2, &policy, &mut cpu), ENTER);
+    assert_eq!(cpu.smi, [(0xb2, 1, Some(0xf0)), (0xb2, 1, None)]);
+    assert!(cpu.out.is_empty() && cpu.config.is_empty());
 }
 
 #[test]
@@ -759,6 +812,13 @@ fn cr0_writes_leave_64_bit_mode_and_refuse_pae_paging() {
     block.set_reg(Reg::Cr4, 0x20);
     assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), Next::Reset);
     assert_eq!(block.reg(Reg::Cr0), 0x31);
+    // Nor does hv keep the root there once a native MOV to CR4 has set PAE under 32-bit paging: a
+    // write that keeps PG, here setting CD and NW, resets too.
+    let mut block = real_mode(0xe000_0031);
+    block.set_reg(Reg::Cr0, 0x8000_0031);
+    block.set_reg(Reg::Cr4, 0x20);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), Next::Reset);
+    assert_eq!(block.reg(Reg::Cr0), 0x8000_0031);
 }
 
 #[test]

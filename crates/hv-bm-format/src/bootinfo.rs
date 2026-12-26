@@ -29,6 +29,7 @@
 //! | 10 | [`Tag::VTD_QUEUES`] | A [`VtdQueue`] for each of the DMAR's hardware units |
 //! | 11 | [`Tag::WATCHDOG`] | [`Reading`]s of the platform watchdog's (the TCO's) registers, read before hvloader clears their status bits and arms it: TCO1_STS, TCO2_STS, and TCO1_CNT, and GCS ([`tco`]) |
 //! | 12 | [`Tag::WATCHDOG_ARMED`] | [`Reading`]s of the platform watchdog as hvloader left it once it armed it, or tried to, right before hand-over: TCO1_CNT, TCO_TMR, and GCS ([`tco`]) |
+//! | 13 | [`Tag::VTD_BASES`] | [`Reading`]s of the registers that place the processor's own VT-d units, which hv compares the DMAR with; empty on a host bridge that hv doesn't know, or whose MCHBAR is off |
 //!
 //! A native boot, which starts the root's kernel without hv, has no sections 1 and 7, and a boot
 //! without a TCO that hvloader finds has no sections 11 and 12. hvloader writes the record once
@@ -70,6 +71,7 @@ impl Tag {
     pub const VTD_QUEUES: Self = Self(10);
     pub const WATCHDOG: Self = Self(11);
     pub const WATCHDOG_ARMED: Self = Self(12);
+    pub const VTD_BASES: Self = Self(13);
 }
 
 /// An entry of a section that holds an array of them, each encoded in [`Entry::SIZE`] bytes.
@@ -115,8 +117,8 @@ entry! {
 
 entry! {
     /// A register's value: where the register is, [`Reading::HOST_BRIDGE`], [`Reading::MSR`],
-    /// [`Reading::TCO`], or [`Reading::RCBA`], and its index there, each a `u32`, then the value, a
-    /// `u64`.
+    /// [`Reading::TCO`], [`Reading::RCBA`], [`Reading::CONFIG`], or [`Reading::MCHBAR`], and its
+    /// index there, each a `u32`, then the value, a `u64`.
     Reading { space: u32, index: u32, value: u64 }
 }
 
@@ -132,6 +134,17 @@ impl Reading {
     /// The chipset's 32-bit register at the offset `index` of its root complex's register block
     /// (RCBA): GCS at 3410h.
     pub const RCBA: u32 = 4;
+    /// A doubleword of the PCI configuration space of a function on bus 0, through the legacy
+    /// configuration ports, at [`Reading::config`]'s index.
+    pub const CONFIG: u32 = 5;
+    /// The quadword at the offset `index` of the window that the host bridge's MCHBAR places.
+    pub const MCHBAR: u32 = 6;
+
+    /// The index in [`Reading::CONFIG`] of the doubleword at `offset`, in bits 7:0, of `function`,
+    /// its device in bits 15:11 and its function in bits 10:8.
+    pub const fn config(function: u8, offset: u8) -> u32 {
+        (function as u32) << 8 | offset as u32
+    }
 }
 
 /// The platform watchdog's registers, by their indices in [`Reading::TCO`] and [`Reading::RCBA`]

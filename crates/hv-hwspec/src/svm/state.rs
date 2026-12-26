@@ -16,13 +16,14 @@
 //!
 //! Some fields are wider than what their registers hold: RFLAGS, DR6, and DR7 have bits that read
 //! as fixed values (Figures 3-8, 13-2, and 13-3); CR0 has reserved bits, and ET, which the
-//! processor forces to 1 (§3.1.1); only bits 31:0 of ES's, CS's, SS's, and DS's bases and bits
-//! 15:0 of GDTR's and IDTR's limits are implemented (Table B-2); and SFMASK's bits 63:32 read as 0,
-//! as SYSENTER_CS has 16 bits and SYSENTER_ESP and SYSENTER_EIP 32 (§6.1.1, Figure 6-2). The model
-//! compares such fields on the bits that their registers hold (`rflags_held` and the like): loads
-//! ignore the others, and saves leave them unspecified. Where the APM doesn't say what a load does
-//! with a non-canonical address, for a VMRUN's GDTR or IDTR base or for what VMLOAD loads, the
-//! model covers only canonical ones.
+//! processor forces to 1 (§3.1.1); only bits 31:0 of ES's, CS's, SS's, and DS's bases and bits 15:0
+//! of GDTR's and IDTR's limits are implemented (Table B-2); and SFMASK's bits 63:32 read as 0, as
+//! SYSENTER_CS has 16 bits and SYSENTER_ESP and SYSENTER_EIP 32 (§6.1.1, Figure 6-2). And outside
+//! 64-bit mode, bits 63:32 of RAX and RSP are undefined, as of every general register (Vol. 3
+//! §B.1). The model compares such fields on the bits that their registers hold (`rflags_held` and
+//! the like): loads ignore the others, and saves leave them unspecified. Where the APM doesn't say
+//! what a load does with a non-canonical address, for a VMRUN's GDTR or IDTR base or for what
+//! VMLOAD loads, the model covers only canonical ones.
 //!
 //! The model covers VMCBs that `svm::vmrun::vmcb_modeled` allows. Like `svm::regs`, it leaves out
 //! CET's state, which VMRUN and #VMEXIT canonicalize (§15.5.1), and SPEC_CTRL's guest copy is
@@ -33,7 +34,7 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use crate::bits::*;
 #[cfg(verus_only)]
-use crate::regs::SegmentReg;
+use crate::regs::{SegmentReg, gpr_held};
 #[cfg(verus_only)]
 use crate::svm::caps::*;
 #[cfg(verus_only)]
@@ -43,7 +44,7 @@ use crate::svm::regs::vmrun_segment;
 #[cfg(verus_only)]
 use crate::svm::vmcb::*;
 #[cfg(verus_only)]
-use crate::svm::vmrun::long_mode;
+use crate::svm::vmrun::{long_mode, mode};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -152,6 +153,11 @@ pub open spec fn dr7_held(x: u64) -> u64 {
     x & 0xffff_23ff
 }
 
+/// RAX and RSP in state-save area `s`, on the bits that the guest's mode has (`regs::gpr_held`).
+pub open spec fn gprs_held(s: Save) -> (u64, u64) {
+    (gpr_held(mode(s), 0, s.rax), gpr_held(mode(s), 4, s.rsp))
+}
+
 /// The CPL that VMRUN gives a guest whose state-save area is `s` (§15.5.1): 0 in real mode, with
 /// CR0.PE clear, paged real mode included; 3 in virtual-8086 mode, with RFLAGS.VM set outside long
 /// mode; and otherwise the VMCB's CPL field.
@@ -173,8 +179,8 @@ pub open spec fn interrupt_bits(c: Control) -> (bool, u64, bool) {
 
 /// Whether VMCBs `a` and `b` agree on the guest state that VMRUN loads and #VMEXIT writes back
 /// (§15.5.1, §15.6), as the registers hold it: ES, CS, SS, and DS (`segment_agrees`); GDTR and
-/// IDTR (`table_agrees`); the CPL; the held bits of RFLAGS, CR0, DR6, and DR7; EFER, CR2, CR3,
-/// CR4, RIP, RSP, RAX, and G_PAT; and the interrupt shadow, V_TPR, and V_IRQ.
+/// IDTR (`table_agrees`); the CPL; the held bits of RFLAGS, CR0, DR6, DR7, RAX, and RSP; EFER, CR2,
+/// CR3, CR4, RIP, and G_PAT; and the interrupt shadow, V_TPR, and V_IRQ.
 pub open spec fn switched_agree(a: Vmcb, b: Vmcb) -> bool {
     let (x, y) = (a.save, b.save);
     &&& segment_agrees(SegmentReg::Es, x.es, y.es)
@@ -188,8 +194,9 @@ pub open spec fn switched_agree(a: Vmcb, b: Vmcb) -> bool {
     &&& cr0_held(x.cr0) == cr0_held(y.cr0)
     &&& dr6_held(x.dr6) == dr6_held(y.dr6)
     &&& dr7_held(x.dr7) == dr7_held(y.dr7)
+    &&& gprs_held(x) == gprs_held(y)
     &&& x.efer == y.efer && x.cr2 == y.cr2 && x.cr3 == y.cr3 && x.cr4 == y.cr4
-    &&& x.rip == y.rip && x.rsp == y.rsp && x.rax == y.rax && x.g_pat == y.g_pat
+    &&& x.rip == y.rip && x.g_pat == y.g_pat
     &&& interrupt_bits(a.control) == interrupt_bits(b.control)
 }
 
@@ -210,8 +217,9 @@ pub open spec fn vmrun_loaded(caps: SvmCaps, v: Vmcb, g: Vmcb) -> bool {
     &&& cr0_held(y.cr0) == cr0_held(x.cr0)
     &&& dr6_held(y.dr6) == dr6_held(x.dr6)
     &&& dr7_held(y.dr7) == dr7_held(x.dr7)
+    &&& gprs_held(y) == gprs_held(x)
     &&& y.efer == x.efer && y.cr2 == x.cr2 && y.cr3 == x.cr3 && y.cr4 == x.cr4
-    &&& y.rip == x.rip && y.rsp == x.rsp && y.rax == x.rax && y.g_pat == x.g_pat
+    &&& y.rip == x.rip && y.g_pat == x.g_pat
     &&& interrupt_bits(g.control) == interrupt_bits(v.control)
 }
 

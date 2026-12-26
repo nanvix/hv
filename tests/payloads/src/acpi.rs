@@ -35,6 +35,10 @@ const FADT_FIRMWARE_CTRL: usize = 36;
 const FADT_DSDT: usize = 40;
 const FADT_X_FIRMWARE_CTRL: usize = 132;
 const FADT_X_DSDT: usize = 140;
+/// A generic address: its size, with the address space first and the address in its last 8 bytes,
+/// and the ID of system I/O space.
+const GAS_SIZE: usize = 12;
+const SYSTEM_IO: u8 = 1;
 /// The AML that a sleep state's package uses (ACPI 6.5, section 20.2): NameOp, the root prefix,
 /// PackageOp, and the constants ZeroOp, OneOp, and BytePrefix.
 const NAME_OP: u8 = 0x08;
@@ -191,6 +195,18 @@ fn fadt_targets(sdt: &'static [u8]) -> impl Iterator<Item = &'static [u8]> {
         // with its Length where a table's is.
         unsafe { table(address) }.filter(|target| &target[..4] == signature)
     })
+}
+
+/// The I/O port of a fixed register that `fadt` names, such as the PM timer: the generic address at
+/// `extended` if it's set, as OSPM prefers it, provided it lies in I/O space, and else the 32-bit
+/// address at `legacy`. OpenVMM's FADT sets only the generic addresses.
+pub fn fixed_port(fadt: &[u8], legacy: usize, extended: usize) -> Option<u16> {
+    let generic = fadt.get(extended..extended + GAS_SIZE);
+    let address = match generic.map(|gas| (gas[0], le(&gas[4..]))) {
+        Some((space, address)) if address != 0 => (space == SYSTEM_IO).then_some(address)?,
+        _ => le(fadt.get(legacy..legacy + 4)?),
+    };
+    u16::try_from(address).ok().filter(|&port| port != 0)
 }
 
 /// The PM1a sleep type of the sleep state `state`, `_S3_` for one, in `dsdt`'s AML: the first

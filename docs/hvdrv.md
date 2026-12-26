@@ -71,6 +71,47 @@ hvdrv makes every hypercall with VMCALL, or with VMMCALL on AMD's and Hygon's pr
 ([the ABI](abi.md#calling-convention)). It chooses the instruction once, when it loads, from the processor's vendor in
 CPUID's leaf 0; Linux prefers VMMCALL on the same vendors.
 
+## hv-ctl
+
+Under hv, `hvdrv` also registers a PCI driver, named `hvdrv`, for [hv-ctl](architecture/hv-ctl.md), the virtual
+function through which hv interrupts the root; without hv, it registers none, and the device doesn't exist. The
+driver matches hv-abi's `hvctl::VENDOR_ID` and `hvctl::DEVICE_ID`, which the module's alias carries, so udev would
+load `hvdrv` for the device too. 6.18's Rust PCI bindings can't match the class in the same entry, so the probe
+checks `hvctl::CLASS` and `hvctl::REVISION`, and refuses a device that differs, with an error that gives both.
+
+The probe enables the device's memory decoding, without which hv doesn't decode BAR0, sets Bus Master Enable, without
+which hv keeps every message pending, and maps BAR0 where it sits, claiming it as `hvdrv` in `/proc/iomem`. It logs:
+
+```text
+hvdrv ffff:00:00.0: hv-ctl: BAR0 at <address>, memory decoding and bus mastering on
+```
+
+Then the probe allocates the device's MSI-X vectors, one for each possible CPU, up to the entries that the device
+has (hv gives it one for each CPU that the root's MADT lists), and warns if it has fewer. Linux doesn't manage them:
+6.18's Rust PCI bindings have no `alloc_irq_vectors`, so `hvdrv` calls `pci_alloc_irq_vectors` through
+`kernel::bindings`, with `PCI_IRQ_MSIX` alone, and frees them with `pci_free_irq_vectors`
+([R4L notes](r4l-notes.md)). It aims entry k at CPU k with `irq_set_affinity`, then requests its interrupt, as
+`hvdrv`, which unmasks the entry, so its first message already goes to CPU k. A failed aim only warns: the entry still
+works, wherever Linux points it. When CPU k goes offline, Linux moves its vector to another CPU, and leaves it there
+when CPU k comes back; the vectors don't set `IRQF_NOBALANCING`, which `irqbalance`, absent from the root's image,
+would honour. Entry k's handler wakes every halted VP whose thread went to sleep on CPU k
+([`/dev/hv`](#the-devhv-interface)), on whichever CPU it runs: hv writes neither k nor a `woken` flag into the run
+page yet, so the handler wakes them all, and a VP with nothing new costs only a dispatch. Then the probe logs:
+
+```text
+hvdrv ffff:00:00.0: hv-ctl: <N> MSI-X vectors, entry k aimed at CPU k
+```
+
+Unbinding unmaps BAR0, frees the interrupts, then the vectors, and disables the device, which turns bus mastering off,
+so that hv keeps any message pending; Linux's `pci_disable_device` leaves memory decoding on. A probe that fails at
+any step undoes the steps before it in the same order, so the vectors are freed only once no handler is left. The
+[root-azurelinux scenario](../tests/scenarios/root-azurelinux.toml) checks that `hvdrv` drives hv-ctl, with BAR0
+claimed, both bits set in the Command register, and entry k's vector aimed at CPU k; then that unbinding leaves no
+interrupt, vector, or claim of BAR0, and Bus Master Enable clear, and that binding again sets it all up again. The
+[hvctl-raise scenario](../tests/scenarios/hvctl-raise.toml) checks that the messages arrive: hv, built with
+`test-hvctl`, raises every entry before the root boots, and each message waits, masked, until `hvdrv` unmasks its
+entry, and then interrupts CPU k, as `/proc/interrupts` counts.
+
 ## The `/dev/hv` interface
 
 > **Status: decided by the owner (2026-12-02).** Later versions add ioctls without changing these, and `HVCALLS`
@@ -88,16 +129,16 @@ at a time.
 
 | ioctl | Argument | Effect | hv's calls |
 |---|---|---|---|
-| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version, the features that hvdrv serves too (stage B's `APIC` at most), the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
+| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version, the features that hvdrv serves too (stage B's `APIC` and `APIC_FREQUENCY`, `HELD_EVENTS`, and `LATCHED_INIT_SIPI` at most), the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
 | `GET_INFO_EX` | `InfoEx` | From version 1: what the discovery leaves report beyond `Info`: the enlightenment fast paths that hv has (`fast_paths`, hv-abi's `FastPaths`; 0 from an hv whose leaves end before theirs) | None |
-| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup, in stage B with hv-abi's `FLAG_APIC` when `GET_INFO`'s features have `APIC`; beyond hv's partition cap, fails with `ENOSPC` | `CreatePartition` |
+| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup, in stage B with hv-abi's `FLAG_APIC` when `GET_INFO`'s features have `APIC`; beyond hv's partition cap, fails with `ENOSPC`, and while any core has two threads online, with `EPERM` unless the calling thread has a core-scheduling cookie that no other partition has, and Linux pairs each core's threads | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
 | `MAP_GPA` | `MapGpa` | Pins memory of the caller's, and maps it into the partition | `MapGpaPages` |
 | `UNMAP_GPA` | `UnmapGpa` | Unmaps the mappings inside a range, and unpins their memory | `UnmapGpaPages` |
 | `CREATE_VP` | `CreateVp` | Creates a VP and its run page, and returns the run page's `mmap` offset | `CreateVp` |
 | `DELETE_VP` | `Vp` | Deletes a VP that isn't running | `DeleteVp` |
-| `RUN_VP` | `Vp` | Runs the VP until it exits to the VMM, or `immediate_exit` or a signal stops it | `DispatchVp` |
+| `RUN_VP` | `Vp` | Runs the VP until it exits to the VMM, or `immediate_exit` or a signal stops it; while any core has two threads online, only on a thread with the partition's cookie, and only if Linux pairs each core's threads (`EPERM`) | `DispatchVp` |
 | `GET_VP_STATE`, `SET_VP_STATE` | `VpState` | Copies a VP's state, such as its XSAVE state, from or to the caller's buffer | `GetVpState`, `SetVpState` |
 | `HVCALL` | `Hvcall` | Makes a hypercall from a short list, with an input that the caller encodes | One of `HVCALLS` |
 
@@ -170,22 +211,68 @@ sleep, interruptibly, until a wake or a signal, and goes around the loop, whose 
 thread too ([the run loop](abi.md#the-run-loop)). A wake comes from another VP's `interrupted` dispatch or a shutdown
 exit that superseded it, for the VPs in its run page's wake set, before redispatch or return to the VMM;
 from a successful `ASSERT_INTERRUPT`, for the VP that it names;
+from a successful `ASSERT_VIRTUAL_INTERRUPT`, for the VPs in the wake set that hv writes to its output;
 from a successful `SET_VP_REGISTERS` that sets a VP's TSC, which moves every deadline of the partition, for all its VPs;
+from [hv-ctl](#hv-ctl)'s entry k, for every VP whose thread went to sleep on CPU k, since the thread joins CPU k's
+sleepers before it checks its wake flag and leaves them once it's awake;
 and from the VP's timer. hvdrv reads the run page's deadline as each dispatch returns, and arms a per-VP hrtimer there,
 on the CPU that dispatches the VP: it moves the timer to that CPU before each dispatch, and arms it again there once the
 CPU has gone offline, when Linux moved it, so the timer's interrupt ends the VP's run, or wakes its sleeping thread, and
-it tells hv the deadline that it armed in the run page's `armed`, as hv's ABI asks. A deadline beyond the TSC's reach
-(all ones) arms nothing, and hvdrv arms at most 2^40 ns ahead, then again when that passes. hvdrv reads the wake set
+it tells hv where the timer is armed, in the run page's `armed`, as hv's ABI asks. A deadline beyond the TSC's reach
+(all ones) arms nothing, and hvdrv arms at most 2^40 ns ahead, then again when that passes. A deadline that has passed
+arms nothing either, whether hv reports it so (1) or it passes before hvdrv arms the timer again, as the one that
+wakes a halted VP's thread does: hv's next dispatch expires the timer before it would enter the VP, so a timer that
+fired at once would only cost the VP an entry and an exit. A halted VP's thread doesn't sleep for it. For the same
+reason, hvdrv waits out a deadline that's at most 2 µs away, with interrupts off. It then tells hv 0, so hv returns once
+more for the next deadline, when a periodic count goes on or the guest sets one. A VP that ticks is spared that return.
+Once three of its deadlines have come equally far apart, hvdrv arms its timer for the next one as each passes, 1 µs
+before it, and tells hv that (`beat.rs`). It does so only with at least half a period left, since hv may keep a periodic
+count's next interrupt back for its floor. If hvdrv guesses wrong, that costs time, but no tick: hv still returns for a
+deadline before the timer, and a timer that fires before the deadline finds nothing due
+([performance](perf.md#known-costs) has what it saves). hvdrv reads the wake set
 once for each return, and wakes only the partition's VPs, since the VMM can write the run page too. A VP's wake flag,
 which hvdrv clears as a dispatch begins and checks once the thread is marked as sleeping, keeps a wake from getting
 lost; a spurious one costs a dispatch. While its thread sleeps, the VP still counts as running (`EBUSY`). An hvdrv that
-doesn't serve stage B leaves `APIC` out of `GET_INFO`'s features, and refuses the flag (`EINVAL`), so its VMMs keep
-stage A; so does this one under an hv that reports no TSC frequency, which the timer needs. `GET_VP_STATE` and
+doesn't serve stage B leaves `APIC`, `APIC_FREQUENCY`, and `LATCHED_INIT_SIPI` out of `GET_INFO`'s features, and
+refuses the flag (`EINVAL`), so its VMMs keep stage A; so does this one under an hv that reports no TSC frequency, which
+the timer needs.
+`GET_VP_STATE` and
 `SET_VP_STATE` copy the state through pages that hvdrv lends hv, up to 509 of them, and need a VP that no thread runs
 (`EBUSY`). A get reports the state's size in `size`, even when the buffer is too small for it (`ENOSPC`,
 `INSUFFICIENT_BUFFER`), so an empty buffer asks for the size. hvdrv checks the buffer to the byte, though hv checks only
 the pages that it gets: a set first asks hv for the state's size, so a buffer that ends inside the state's last page
 fails (`ENOSPC`) instead of setting zeros.
+
+**SMT siblings.** With hv's SMT on, both threads of a core run root vCPUs, and so may run two partitions' VPs, which
+then share the core's caches, buffers, and branch predictors. Linux's core scheduling runs only threads with the same
+cookie on a core's threads at once ([hvctl](hvctl.md#core-scheduling)), so hvdrv ties each partition to one. While any
+core has two threads online, `CREATE_PARTITION` fails with `EPERM`, before it asks hv for anything, unless the calling
+thread has a cookie that no other partition has, of any file. The cookie is then the partition's until the partition
+goes. `RUN_VP` checks that the calling thread has the partition's cookie, with interrupts disabled, right before each
+dispatch, and ends with `EPERM` otherwise, also once another thread changes the cookie (`PR_SCHED_CORE`). The threads
+that a partition's creator starts inherit its cookie. A partition that was created without one, while no core had two
+threads online, runs until a core has.
+
+hvdrv compares cookies as Linux does, by number, and Linux gives a number again once no thread has it. A partition can
+outlive its number's last thread: its creator took another cookie, or another process holds its file. It keeps the
+number then, so the number's new threads can't create another partition, and no two partitions ever run under one
+cookie: a reused number can refuse a VMM a partition, but never let two partitions share a core. So a process with
+several partitions creates each under a cookie of its own, and keeps a thread with each one's cookie.
+
+hvdrv finds out whether any core has two threads online by the CPUs' x2APIC IDs, above the bits that CPUID gives for a
+core's threads: as it loads, as a CPU comes online, before the CPU runs user tasks, and before `CREATE_PARTITION`
+refuses a partition, since CPUs may have gone offline. As a CPU comes online, hvdrv also interrupts every other CPU,
+which ends the dispatches that began while it was offline. It logs each change, with two CPUs that share a core. The
+kernel's `sched_smt_active()` wouldn't do, since Linux turns it on only once two threads are in each other's sibling
+masks. With hv's SMT off, hv shows the root one thread per core, and none of this applies.
+
+Core scheduling goes by the same sibling masks, and Linux builds those from more than the topology that CPUID gives.
+It leaves two threads of a core out of each other's masks (`thread_siblings_list`) where the firmware's SRAT puts them
+on different NUMA nodes, or, on processors with AMD's TOPOEXT, where their node or last-level-cache IDs differ, and
+runs threads with different cookies on them at once. So while two online threads of a core aren't in each other's
+masks, `CREATE_PARTITION` and `RUN_VP` fail with `EPERM` whatever cookie the thread has, for every partition, also for
+VPs that already run, and hvdrv logs an error that names the two CPUs. With one of the two offline, partitions run
+again once a `CREATE_PARTITION` has looked at the CPUs, as above.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID, MSR, and hypercall policies, the log, and
@@ -195,7 +282,10 @@ the input names first is one of the file's (the reads of properties and counters
 call, and copies the start of its output page back. The calls that need an idle VP (registers, translation, and
 CPUID) claim the VP that the input names next, as `RUN_VP` does: it must be the partition's (`ENOENT`), and they fail
 with `EBUSY` while a thread runs it. `ASSERT_INTERRUPT` works on a running VP too, and in stage B it wakes a halted
-one. The calls that pass root frames,
+one. `ASSERT_VIRTUAL_INTERRUPT`, which hv serves only in stage B, names no VP: hv resolves its destination among the
+partition's VPs, whatever their states. After it succeeds, hvdrv wakes the halted VPs that took the interrupt, which
+hv names in the wake set at the start of its output: hvdrv reads its own output page before it copies the output
+back. The calls that pass root frames,
 or that hvdrv must track (deposits, maps, VPs and their state, dispatch, and partition lifetimes), have their own
 ioctls, and hv's `QueryGpaPages` and `ProtectGpaPages` aren't available.
 
@@ -209,7 +299,7 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
 
 | errno | Cause |
 |---|---|
-| `EPERM` | `open` without `CAP_SYS_ADMIN` |
+| `EPERM` | `open` without `CAP_SYS_ADMIN`; while any core has two threads online, `CREATE_PARTITION` on a thread without a core-scheduling cookie, or with another partition's, `RUN_VP` on a thread without the partition's, and both while Linux doesn't pair a core's threads |
 | `ENOTTY` | An unknown ioctl, including a known one with another size |
 | `EINVAL` | A malformed argument (a reserved field, alignment, a size), a call outside `HVCALLS`, or `INVALID_PARAMETER`, `UNKNOWN_PROPERTY`, `PROPERTY_VALUE_OUT_OF_RANGE`, `INVALID_VP_INDEX`, `INVALID_REGISTER_VALUE`, `UNKNOWN_REGISTER_NAME`, and the CPUID validation errors |
 | `ENOENT` | A partition or VP that isn't the file's, or `INVALID_PARTITION_ID` |
@@ -228,14 +318,26 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
 - **Host unit tests** cover the modules that don't use the kernel crate (above), in every `hvdrv-kmod` build.
 - **Without hv:** hvdrv reaches hv only through its `cpu` module, which its test build (`--cfg hvdrv_fake`)
   replaces with a fake hv, `tests/fake_hv.rs`. Its discovery leaves describe an hv v0 that offers stage B, and it
-  answers hvdrv's hypercalls as hv's ABI says, with small fixed capacities; its stage B VPs halt, wake others, or set a
-  deadline, as the test asks through their RAX. So hvdrv registers `/dev/hv` on a root without hv, and
+  answers hvdrv's hypercalls as hv's ABI says, with small fixed capacities; its stage B VPs halt, wake others, set a
+  deadline, or tick, as the test asks through their RAX. So hvdrv registers `/dev/hv` on a root without hv, and
   the user-space test, `tests/user/`, drives its ioctls. `tests/build.sh` builds both with the kernel's
   toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the
-  test build, runs the user-space test with 4 huge pages reserved and then the stress test below against the fake hv
-  for 10 seconds (`HVDRV_STRESS_SECONDS`), checks that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an
-  open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads the installed hvdrv again.
+  test build, runs the user-space test with 4 huge pages reserved, the cookies' cases below if the root has SMT
+  siblings online, and then the stress test below against the fake hv for 10 seconds (`HVDRV_STRESS_SECONDS`), checks
+  that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an open file keeps the module loaded, fails on any
+  kernel warning or hvdrv error, and loads the installed hvdrv again.
+- **The cookies' cases** (`hvdrv-test cookies [--fake]`, `tests/user/cookies.rs`) cover what hvdrv does about SMT
+  siblings (above), on a root that has them online, such as QEMU's `-smp 4,cores=2,threads=2`, against hv, or the fake
+  hv. hvdrv must refuse a partition to a thread without a cookie, and to one with another partition's, also where Linux
+  has given that partition's number again, and take the cookie once that partition is gone; run a VP on a thread with
+  the partition's cookie until another thread changes it, and not on one without a cookie, or with another; and, with
+  the siblings offline, run a partition without a cookie until they come back. The last case takes the siblings offline
+  and back. `hvdrv-test unpaired [--fake]` has the case for a root where Linux doesn't pair one core's threads, such as
+  QEMU's with a `-numa cpu` option for each thread that puts two of a core on different nodes: a thread with a cookie
+  gets no partition, and with one of the two CPUs offline, it gets one that runs until the CPU is back. Against hv, the
+  `children-smt-on` and `svm-children-smt-on` scenarios run the first cases, and `svm-smt-split` the last
+  ([testing](testing.md)).
 - **The run-loop stress test** (`hvdrv-test stress [--fake] [--no-hotplug] [--pin] [seconds]`, `tests/user/stress.rs`)
   runs a VP on each CPU of its affinity mask, each on its own thread, for 60 seconds or `seconds`, while signals hit
   the threads every millisecond, migrations move them between those CPUs every 2 ms, timers interrupt each of them

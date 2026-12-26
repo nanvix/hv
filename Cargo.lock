@@ -265,6 +265,7 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-ept",
+ "hv-guest",
  "hv-hwspec",
  "hv-hypercall",
  "hv-intrinsics",
@@ -351,6 +352,7 @@ dependencies = [
  "hv-paging",
  "hv-partition",
  "hv-vmx",
+ "hv-vp",
 ]
 
 [[package]]
@@ -451,7 +453,9 @@ dependencies = [
  "hv-mm",
  "hv-paging",
  "hv-shootdown",
+ "hv-smp",
  "hv-spec",
+ "hv-svm",
  "hv-virt",
  "vstd",
 ]
@@ -491,6 +495,7 @@ dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
  "hv-paging",
+ "hv-spec",
  "hv-virt",
  "vstd",
 ]
@@ -591,6 +596,7 @@ name = "hvloader-core"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-bm-format",
  "hv-boot",
 ]
 

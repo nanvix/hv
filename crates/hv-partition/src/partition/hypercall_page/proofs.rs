@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::policy::{hypercall_msr, reference_tsc_msr};
-use hv_spec::exit::page_mapped;
-use hv_spec::exit::time::tsc_page_mapped;
+use hv_spec::exit::time::{tsc_page_gfn, tsc_page_mapped};
+use hv_spec::exit::{page_gfn, page_mapped};
 use hv_spec::prim::*;
 use hv_spec::state::{HypercallPage, Partition, State};
 use vstd::prelude::*;
@@ -17,7 +17,8 @@ verus! {
 
 /// The reference TSC MSR places its page by the hypercall MSR's bits: what `page_target` decides
 /// for `msr` as partition `part`'s hypercall MSR, from `old`, its reference TSC MSR, is what hv-spec
-/// decides for `msr` as its reference TSC MSR (`time::tsc_page_mapped`).
+/// decides for `msr` as its reference TSC MSR (`time::tsc_page_mapped`), and the guest page that
+/// `msr` names is the same as either MSR.
 pub(super) proof fn lemma_tsc_target(part: Partition, old: nat, msr: nat)
     requires
         old == part.hypercall_page.reference_tsc,
@@ -26,6 +27,7 @@ pub(super) proof fn lemma_tsc_target(part: Partition, old: nat, msr: nat)
             Partition { hypercall_page: HypercallPage { msr: old, ..part.hypercall_page }, ..part },
             msr,
         ) == tsc_page_mapped(part, msr),
+        page_gfn(msr) == tsc_page_gfn(msr),
 {
     assert(reference_tsc_msr::ENABLE == hypercall_msr::ENABLE);
     assert(reference_tsc_msr::PAGE_SHIFT == hypercall_msr::PAGE_SHIFT);

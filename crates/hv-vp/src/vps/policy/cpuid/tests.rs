@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
+use hv_abi_verus::policy::LEAF_1_APIC;
 
 const ALL: [u32; 4] = [u32::MAX; 4];
 
@@ -79,6 +80,23 @@ fn admits_features_that_hv_offers() {
     assert!(!admits(entry(7, None, [0, 0, 0, 0]), cpu));
     // WAITPKG (ECX bit 5), which hv doesn't offer.
     assert!(!admits(entry(7, Some(0), [0, 0, 0x20, 0]), cpu));
+}
+
+#[test]
+fn admits_the_tsc_deadline_mode_of_hvs_local_apic_on_every_cpu() {
+    // CPUID.01H:ECX's TSC-deadline mode, which GET_SUPPORTED_CPUID never reports, on a CPU that
+    // has it or not.
+    for host in [ALL, [0; 4]] {
+        let cpu = support(1, 0, host);
+        assert_eq!(cpu[2] & LEAF_1_APIC[2], 0);
+        assert!(admits(entry(1, None, [0, 0, 1 << 24, 0]), cpu));
+        assert!(admits(entry(1, Some(0), [0, 0, 1 << 24, 0]), cpu));
+    }
+    // Leaf 1's alone: leaf 7's ECX bit 24, bus-lock detection, isn't offered.
+    assert!(!admits(
+        entry(7, Some(0), [0, 0, 1 << 24, 0]),
+        support(7, 0, ALL)
+    ));
 }
 
 #[test]

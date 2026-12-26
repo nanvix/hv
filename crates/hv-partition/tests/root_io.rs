@@ -87,6 +87,14 @@ fn sleep_requests_other_than_s5_are_dropped() {
         (0x604, 2, 0x0401, Outcome::Forward),
         (0x602, 4, 0x2400_0000, Outcome::Dropped),
         (0x600, 4, 0x2400_0000, Outcome::Forward),
+        // The first byte, by a sleep control register's format, whose port a FADT may give there.
+        (0x604, 1, 0x20, Outcome::Forward),
+        (0x604, 1, 0x24, Outcome::Dropped),
+        (0x604, 2, 0x0034, Outcome::Dropped),
+        (0x603, 2, 0x2400, Outcome::Dropped),
+        (0x601, 4, 0x2400_0000, Outcome::Dropped),
+        (0x604, 1, 0x1c, Outcome::Forward),
+        (0x606, 1, 0x24, Outcome::Forward),
     ];
     for (port, size, value, outcome) in cases {
         assert_eq!(
@@ -99,6 +107,49 @@ fn sleep_requests_other_than_s5_are_dropped() {
     assert_eq!(handle(0x604, 2, Some(0x2000), true, &Q35), Outcome::Gp);
     // String I/O elsewhere is the root's own, and never exits by its filter.
     assert_eq!(handle(0x60, 1, None, true, &Q35), Outcome::Forward);
+}
+
+/// A normal root's writes to PM1 control pass, but for a sleep state other than S5. Linux makes them
+/// in ACPICA (`acpi_hw_register_write` and `acpi_hw_legacy_sleep`, Linux 6.12): it reads the
+/// register, whose reserved bits read as 0 (ACPI 6.5 §4.6.1), changes a bit of the first byte, or
+/// SLP_TYP and then SLP_EN, and writes the other bits back as it read them, as one word or
+/// doubleword, or byte by byte, as the FADT's access size says.
+#[test]
+fn a_normal_roots_writes_to_pm1_control_pass() {
+    const SCI_EN: u32 = 1 << 0;
+    const BM_RLD: u32 = 1 << 1;
+    const GBL_RLS: u32 = 1 << 2;
+    const SLP_EN: u32 = 1 << 13;
+    let slp_typ = |kind: u32| kind << 10;
+    let intel = Config {
+        pm1a: Some(Pm1 {
+            port: 0x1804,
+            len: 2,
+        }),
+        s5: Some((7, 0)),
+        ..Q35
+    };
+    // All of the write's parts pass.
+    let passes = |value: u32| {
+        let out = |port, size, value| handle(port, size, Some(value), false, &intel);
+        let passed = [
+            out(0x1804, 2, value) == Outcome::Forward,
+            out(0x1804, 4, value) == Outcome::Forward,
+            out(0x1804, 1, value & 0xff) == Outcome::Forward
+                && out(0x1805, 1, value >> 8) == Outcome::Forward,
+        ];
+        assert!(passed == [true; 3] || passed == [false; 3], "{value:#x}");
+        passed[0]
+    };
+    // What it reads: ACPI on, with the sleep type of an earlier write still there, or without.
+    for read in [SCI_EN, SCI_EN | BM_RLD, SCI_EN | slp_typ(7)] {
+        for value in [read, read ^ BM_RLD, read | GBL_RLS] {
+            assert!(passes(value), "{value:#x}");
+        }
+        let sleep = |kind| (read & !(slp_typ(7) | SLP_EN)) | slp_typ(kind);
+        assert!(passes(sleep(7)) && passes(sleep(7) | SLP_EN));
+        assert!(passes(sleep(5)) && !passes(sleep(5) | SLP_EN));
+    }
 }
 
 #[test]
@@ -171,9 +222,9 @@ fn each_register_checks_its_own_s5_type() {
 }
 
 #[test]
-fn s4bios_requests_at_the_smi_command_port_are_dropped() {
-    // The APM control port at B2H, where S4BIOS_REQ is F2H; ACPI_ENABLE (F0H) and every other
-    // command pass.
+fn commands_at_the_smi_command_port_go_to_hvs_glue_but_for_s4bios() {
+    // The APM control port at B2H, where S4BIOS_REQ is F2H; hv's glue makes ACPI_ENABLE (F0H) and
+    // every other command, and every read.
     let smm = Config {
         smi: Some(Smi {
             port: 0xb2,
@@ -184,9 +235,9 @@ fn s4bios_requests_at_the_smi_command_port_are_dropped() {
     assert!(exits(0xb2, &smm) && !exits(0xb3, &smm) && !exits(0xb2, &Q35));
     let cases = [
         (0xb2, 1, 0xf2, Outcome::Dropped),
-        (0xb2, 1, 0xf0, Outcome::Forward),
+        (0xb2, 1, 0xf0, Outcome::Smi),
         (0xb2, 2, 0x00f2, Outcome::Dropped),
-        (0xb2, 2, 0xf200, Outcome::Forward),
+        (0xb2, 2, 0xf200, Outcome::Smi),
         (0xb1, 2, 0xf200, Outcome::Dropped),
         (0xb0, 4, 0x00f2_0000, Outcome::Dropped),
         (0xb3, 1, 0xf2, Outcome::Forward),
@@ -198,8 +249,23 @@ fn s4bios_requests_at_the_smi_command_port_are_dropped() {
             "{port:#x} {value:#x}"
         );
     }
-    assert_eq!(handle(0xb2, 1, None, false, &smm), Outcome::Forward);
+    assert_eq!(handle(0xb2, 1, None, false, &smm), Outcome::Smi);
+    assert_eq!(handle(0xaf, 4, None, false, &smm), Outcome::Smi);
     assert_eq!(handle(0xb2, 1, Some(0xf0), true, &smm), Outcome::Gp);
+    // Next to the configuration ports, an access that touches both raises #GP, since hv's glue would
+    // forward it under the configuration lock.
+    let close = Config {
+        smi: Some(Smi {
+            port: 0xcfb,
+            s4bios: 0xf2,
+        }),
+        hidden: IOMMUS,
+        ..Q35
+    };
+    assert_eq!(handle(0xcfb, 1, Some(0), false, &close), Outcome::Smi);
+    assert_eq!(handle(0xcfb, 2, Some(0), false, &close), Outcome::Gp);
+    assert_eq!(handle(0xcf8, 4, None, false, &close), Outcome::Gp);
+    assert_eq!(handle(0xcfc, 4, None, false, &close), Outcome::Config);
 }
 
 /// The functions that hv hides: AMD's IOMMU at 00:00.2, and QEMU's amd-iommu at 00:02.0.

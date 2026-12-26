@@ -34,7 +34,7 @@ const PAGE_OFFSET: u64 = PAGE_SIZE as u64 - 1;
 pub enum Form {
     /// In pages: an input page, and an output page if `output`.
     Simple { output: bool },
-    /// In registers: RDX and R8 in, RDX and R8 out.
+    /// In registers: the inputs in RDX and R8, and DispatchVp's outcome in RDX.
     Fast,
     /// A rep call of at most `max` reps. Its input page holds a `header`-byte header and then,
     /// if `element`, one 8-byte element per rep; its output page, if `output`, one 8-byte
@@ -98,9 +98,10 @@ pub fn form(code: u16) -> (f: Option<Form>)
         0x0205 => Some(simple),
         0x0206 => Some(with_output),
         0x0207 => Some(simple),
-        // Translation and events: translate a GVA, assert an interrupt.
+        // Translation and events: translate a GVA, assert an interrupt, assert a virtual interrupt.
         0x0301 => Some(with_output),
         0x0302 => Some(simple),
+        0x0303 => Some(with_output),
         // Policy: get the supported CPUID, set a VP's CPUID, set the MSR policy, set the hypercall
         // policy.
         0x0401 => Some(with_output),

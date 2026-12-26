@@ -12,6 +12,8 @@
 //! Each of hv-virt's setters encodes its change in the shadow (`view`) likewise. An activity that
 //! hv never enters, such as wait-for-SIPI, changes only the shadow, never a VMCS.
 
+#[cfg(verus_only)]
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_virt::block::ControlBlock;
@@ -66,6 +68,11 @@ pub struct Block {
     /// The guest's IA32_SPEC_CTRL, which the trampoline loads before each entry and saves after
     /// each exit, where the processor switches it (`cpu::Mitigations::spec_ctrl`).
     pub(crate) spec_ctrl: u64,
+    /// hv-spec's report of the last exit (`ControlBlock::exit_report`), which `Cpu::enter` sets.
+    pub(crate) exit_report: Ghost<hv_spec::exit::ExitInfo>,
+    /// Why `Cpu::enter` ended the last entry on an unsupported exit (`processor::spec::gave`),
+    /// which it sets with `exit_report`.
+    pub(crate) gave: Ghost<crate::processor::Gave>,
 }
 
 /// A part of a segment register, as hv-virt names it.
@@ -85,7 +92,7 @@ impl Block {
     /// placeholder: every entry writes the entering processor's host state. `child` tells whether
     /// the VP is a child's, for good: hv-virt then enters it only with the exits that every child
     /// needs, and its VMCS keeps TPAUSE, UMONITOR, and UMWAIT from running natively
-    /// (`caps::PROC2_USER_WAIT`) and its XSAVES and XRSTORS from reaching the supervisor state
+    /// (`caps::PROC2_USER_WAIT`), and its XSAVES and XRSTORS from reaching the supervisor state
     /// that IA32_XSS enables (`Unchecked::xss_exiting`).
     ///
     /// # Safety
@@ -102,6 +109,7 @@ impl Block {
             b.guest().timer is None,
             b.guest().tsc_offset == 0,
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
+            b.nothing_set(),
             b.is_canonical(),
             forall|c: virt::Caps| #[trigger]
                 b.filter_ok(c) == spec::filter_frames_ok(
@@ -115,7 +123,7 @@ impl Block {
             external_interrupts: false,
             idle_exits: false,
             ia32e: false,
-            user_wait: !child,
+            root_vp: !child,
             eptp: 0,
             vpid: 0,
             io_bitmap_a: io,
@@ -155,6 +163,8 @@ impl Block {
             launched: false,
             child,
             spec_ctrl: 0,
+            exit_report: Ghost(arbitrary()),
+            gave: Ghost(arbitrary()),
         };
         proof {
             assert(forall|x: u32| x & 0x28 == 0x28 ==> (x & 0x20 != 0) == (x & 8 != 0))
@@ -758,6 +768,10 @@ impl ControlBlock for Block {
         self.placed()
     }
 
+    open spec fn exit_report(&self) -> hv_spec::exit::ExitInfo {
+        self.last_report()
+    }
+
     open spec fn filter_view(filter: &Filter) -> Intercepted {
         filter@
     }
@@ -779,6 +793,34 @@ impl ControlBlock for Block {
         Fixed { cr0: 0x20, cr4: 0x2000, efer: 0 }
     }
 
+    /// VMX's transitions do, with any controls that hv enters with, or hv-vmx's own code.
+    open spec fn switches(r: HwReg, spec_ctrl: bool) -> bool {
+        vmcs::spec::transitions_switch(r) || vmcs::spec::code_switches(r, spec_ctrl)
+    }
+
+    open spec fn held(g: Guest, r: HwReg) -> int {
+        crate::run::fields::child_due(g, r)
+    }
+
+    open spec fn untouched(r: HwReg) -> bool {
+        vmcs::spec::transitions_spare(r) && !vmcs::spec::code_switches(r, true)
+    }
+
+    open spec fn switches_syscall() -> bool {
+        false
+    }
+
+    fn syscall_in_block() -> (r: bool) {
+        false
+    }
+
+    proof fn lemma_syscall(&self) {
+    }
+
+    proof fn lemma_switches(r: HwReg, spec_ctrl: bool) {
+        vmcs::proofs::lemma_switches(r, spec_ctrl);
+    }
+
     /// The bitmaps' three frames, the I/O bitmaps' two from `Filter::io_pa` and the MSR bitmap's at
     /// `Filter::msr_pa`, are 4-KByte aligned and lie below 2^`caps.phys_width`.
     open spec fn filter_wf(filter: &Filter, caps: virt::Caps) -> bool {
@@ -790,8 +832,8 @@ impl ControlBlock for Block {
         self.bitmaps_ok(caps.phys_width)
     }
 
-    /// The state beyond the view follows from it (`spec::canonical_guest`,
-    /// `spec::canonical_controls`).
+    /// The state beyond the view follows from it and from whether the VP is a child's, and the
+    /// controls name the filter's bitmaps (`Block::is_canonical`).
     open spec fn canonical(&self) -> bool {
         self.is_canonical()
     }
@@ -820,9 +862,13 @@ impl ControlBlock for Block {
         self.read(r)
     }
 
-    fn set_reg(&mut self, r: Reg, v: u64) {
+    fn set_reg(&mut self, r: Reg, v: u64)
+        ensures
+            spec::soft_assigned(*old(self), *final(self), r, v),
+    {
         self.write(r, v);
         proof {
+            proofs::lemma_soft_assigned(*old(self), *self, r, v);
             reveal(spec::canonical_guest);
             reveal(spec::assigned);
             lemma_regs(r);
@@ -837,7 +883,10 @@ impl ControlBlock for Block {
     /// Wait-for-SIPI also clears what INIT discards beyond the view: blocking by SMI and by enclave
     /// interruption, and the pending debug exceptions that `PendingDebug` doesn't hold. hv clears
     /// that register itself, with INIT's other registers.
-    fn set_activity(&mut self, a: Activity) {
+    fn set_activity(&mut self, a: Activity)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         self.vmcs.checked.guest.activity = view::activity_state(a);
         if let Activity::WaitForSipi = a {
             // Only INIT leads to wait-for-SIPI. INIT acts outside SMM and enclave mode, so it
@@ -875,7 +924,10 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool) {
+    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         let g = &self.vmcs.checked.guest;
         let intr = view::blocking(g.interruptibility, g.rflags & 0x200 != 0, shadow, nmi_blocked);
         self.vmcs.checked.guest.interruptibility = intr;
@@ -885,7 +937,10 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_plan(&mut self, p: Plan) {
+    fn set_plan(&mut self, p: Plan)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         let (event, error_code, length) = view::injection_fields(p.inject);
         let proc1 = view::window_controls(
             self.vmcs.checked.controls.proc1,
@@ -901,7 +956,10 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_intercepts(&mut self, x: Intercepts) {
+    fn set_intercepts(&mut self, x: Intercepts)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         let c = &self.vmcs.checked.controls;
         let (pin, proc1, proc2) = view::intercept_controls(c.pin, c.proc1, c.proc2, x);
         self.vmcs.checked.controls.pin = pin;
@@ -913,7 +971,10 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_filter(&mut self, filter: &Filter) {
+    fn set_filter(&mut self, filter: &Filter)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         let (io, msr) = (filter.io_pa(), filter.msr_pa());
         self.filter = *filter;
         self.vmcs.checked.controls.io_bitmap_a = io;
@@ -932,7 +993,10 @@ impl ControlBlock for Block {
         )
     }
 
-    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
+    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         self.vmcs.unchecked.cr0_mask = cr0.mask;
         self.vmcs.unchecked.cr0_read_shadow = cr0.shadow;
         self.vmcs.unchecked.cr4_mask = cr4.mask;
@@ -944,7 +1008,10 @@ impl ControlBlock for Block {
 
     /// The deadline stays in the view only: the backend offers no guest timer, so no entry arms
     /// one.
-    fn set_timer(&mut self, deadline: Option<u64>) {
+    fn set_timer(&mut self, deadline: Option<u64>)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         self.timer = deadline;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
@@ -953,7 +1020,10 @@ impl ControlBlock for Block {
 
     /// The TSC-offset field (`Unchecked::tsc_offset`), which every entry writes: "use TSC
     /// offsetting" is always on.
-    fn set_tsc_offset(&mut self, offset: u64) {
+    fn set_tsc_offset(&mut self, offset: u64)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         self.vmcs.unchecked.tsc_offset = offset;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
@@ -964,10 +1034,17 @@ impl ControlBlock for Block {
         self.nested_root
     }
 
+    fn vp_tag(&self) -> (t: u64) {
+        self.vp_tag
+    }
+
     /// The EPT pointer is a write-back 4-level walk from `nested_root`, and the VPID is `vp_tag`.
     /// A root that isn't page-aligned, or a tag beyond 16 bits, gives 0 instead, which fails the
     /// entry checks rather than tagging the VP's translations as another's.
-    fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
+    fn set_translation(&mut self, nested_root: u64, vp_tag: u64)
+        ensures
+            spec::soft_same(*old(self), *final(self)),
+    {
         self.nested_root = nested_root;
         self.vp_tag = vp_tag;
         self.vmcs.checked.controls.eptp = if nested_root & 0xfff == 0 {

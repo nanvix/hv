@@ -13,6 +13,7 @@ use vstd::prelude::*;
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::field;
+use hv_spec::abi::registers::proofs::lemma_none_external;
 use hv_spec::abi::xsave::{XSAVE_REST, area_size, mxcsr_byte};
 use hv_spec::exit::{CHILD_CODE_ATTRIBUTES, child_init_state, init_state, sipi_state};
 use hv_spec::prim::RegId;
@@ -20,7 +21,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 
 use super::spec::*;
-use crate::exits::OWNED_CR4;
+use crate::exits::HIDDEN_CR4;
 use crate::inputs::lemma_interrupt_small;
 use crate::record::Record;
 use crate::vps::regs::Loc;
@@ -67,7 +68,7 @@ pub proof fn lemma_init_name(k: int, signature: nat, cr0: nat)
 {
     lemma_loc(init_name(k) as nat);
     lemma2_to64();
-    assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(HIDDEN_CR4 == 0x1_0388_6000) by (compute_only);
     assert(0u64 & 0x1_0388_6000u64 == 0 && 0u64 & 1u64 == 0) by (bit_vector);
 }
 
@@ -196,8 +197,16 @@ pub proof fn lemma_init_held<B: ControlBlock>(before: Record<B>, after: Record<B
     lemma_rest_kept(e, area(after), area(before));
     assert(names().contains(name::CR0.0 as nat));
     assert(b[name::CR0.0 as nat] == cr0);
+    // INIT clears the pending interruption, and so its PIC origin.
+    let o = name::PENDING_INTERRUPTION_ORIGIN.0 as nat;
+    assert(a[o] == s[o]) by {
+        lemma_init_name(42, signature, cr0);
+        assert(init_name(42) == name::PENDING_INTERRUPTION.0);
+        assert(at(after, Loc::Pending) == 0);
+        lemma_none_external();
+    }
     assert forall|n: RegId| #[trigger] names().contains(n) implies a[n] == s[n] by {
-        if n != XSAVE_REST {
+        if n != o && n != XSAVE_REST {
             lemma_loc(n);
             if init_index(n) < INITS {
                 lemma_init_index(n);
@@ -223,12 +232,13 @@ pub proof fn lemma_init_held<B: ControlBlock>(before: Record<B>, after: Record<B
     assert(a =~= s);
 }
 
-/// A record that a SIPI with `vector` wrote, keeping its other parts, has the view that hv-spec's
-/// `exit::sipi_state` gives `before`'s: CS at the vector's page, with the child's code attributes,
-/// and RIP 0.
+/// A record that a SIPI with `vector` wrote, keeping its other parts and its mark of the PIC's
+/// delivery, has the view that hv-spec's `exit::sipi_state` gives `before`'s: CS at the vector's
+/// page, with the child's code attributes, and RIP 0.
 pub proof fn lemma_start_held<B: ControlBlock>(before: Record<B>, after: Record<B>, vector: nat)
     requires
         kept(before, after),
+        after.redo_pic == before.redo_pic,
         at(after, Loc::Segment(Segment::Cs)) == sipi_cs(vector),
         at(after, Loc::Block(Reg::Rip)) == 0,
         forall|m: Loc|

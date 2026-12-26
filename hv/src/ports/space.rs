@@ -8,12 +8,13 @@
 //! wiring").
 
 use hv_ept::child::{self, Child};
+use hv_hwspec::svm::npt::NptCaps;
 use hv_intrinsics::cpu;
 use hv_mm::frames::Frames;
 use hv_paging::ept::Ept;
 use hv_paging::mem::{DirectLoad, DirectMem, FrameAlloc};
 use hv_paging::nested::Nested;
-use hv_paging::npt::Npt;
+use hv_paging::npt::{Npt, fault};
 use hv_partition::ports::{AddressSpace, NoMemory, Rights};
 
 use crate::log::error;
@@ -21,6 +22,9 @@ use crate::{memory, stop, svm, vmx};
 
 /// CPUID.01H:EDX[27], self-snoop: where it's set, a child's PAT applies to its write-back pages.
 const SELF_SNOOP: u32 = 1 << 27;
+
+/// CPUID 8000_0001H:EDX[26], 1-GByte pages.
+const PAGE_1G: u32 = 1 << 26;
 
 /// A child's address space, in nested format `F`.
 pub struct Space<F: ChildFormat>(Child<F, DirectMem>);
@@ -33,6 +37,11 @@ pub trait ChildFormat: Nested {
     /// The width, the PAT's application, and large leaves, for child `p`'s new tables. Stops hv
     /// where the backend can't give them.
     fn params(p: u16) -> (u64, bool, bool);
+
+    /// Whether an entry that this CPU's walk of `gpa` reads in the tables in this format whose root
+    /// is at `root` sets a reserved bit, as `load` finds them: a child's tables or the root's. It
+    /// tells whose fault a nested fault is that the processor reports with one.
+    fn malformed(load: &DirectLoad, root: u64, gpa: u64) -> bool;
 }
 
 impl ChildFormat for Ept {
@@ -51,13 +60,18 @@ impl ChildFormat for Ept {
         let large_leaves = vmx::large_leaves().unwrap_or(false);
         (maxphyaddr, guest_pat, large_leaves)
     }
+
+    fn malformed(_: &DirectLoad, _: u64, _: u64) -> bool {
+        // A malformed EPT entry has an exit of its own, the misconfiguration.
+        false
+    }
 }
 
 impl ChildFormat for Npt {
     fn params(p: u16) -> (u64, bool, bool) {
-        // An NPT entry holds only the address bits that memory encryption leaves: the width that
-        // SVM's shared capabilities give (`phys_width`), which the root's NPT uses too. This CPU
-        // runs the root's VMMCALL, so it runs guests and has them.
+        // An NPT entry holds an address of the width that SVM's shared capabilities give
+        // (`phys_width`), which the root's NPT uses too. This CPU runs the root's VMMCALL, so it
+        // runs guests and has them.
         let Some(maxphyaddr) = svm::shared().map(|caps| caps.phys_width) else {
             stop::fatal(|| error!("child {p}'s NPT: this CPU has no shared SVM capabilities"))
         };
@@ -69,6 +83,18 @@ impl ChildFormat for Npt {
         // nested paging, and the processors that hv runs SVM on, AMD's and Hygon's, aren't
         // affected by iTLB multihit, so a large page is one 2 MiB leaf.
         (maxphyaddr, true, true)
+    }
+
+    fn malformed(load: &DirectLoad, root: u64, gpa: u64) -> bool {
+        // hv runs with 4-level paging and EFER.NXE set (`paging::enter`), and a CPU that runs
+        // guests has the shared width.
+        let caps = NptCaps {
+            page_1g: cpu::cpuid(0x8000_0001, 0).edx & PAGE_1G != 0,
+            phys_width: svm::shared().map_or(52, |caps| caps.phys_width),
+            nxe: true,
+            la57: false,
+        };
+        fault::malformed_in(load, root, gpa, &caps).0
     }
 }
 

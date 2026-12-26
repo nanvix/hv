@@ -34,6 +34,7 @@ use crate::apic::halt::{Halt, Waiting};
 use crate::apic::history::LocalView;
 use crate::apic::latched;
 use crate::apic::plan::spec::{accepts_pic, interrupt, tied_view};
+use crate::child::Decided;
 use crate::record::Record;
 use crate::vps::regs::spec::{event_bits, interruption, pending_bits};
 
@@ -113,7 +114,7 @@ proof fn lemma_can_take(regs: Regs, activity: Activity, e: Event)
 
 /// TLFS pending interruption `pending_bits(kind, ..)` of a type below 8 has its pending bit, bit 0,
 /// set, and its type in bits 3:1, whatever its vector, error code and instruction length.
-proof fn lemma_pending_type(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8)
+pub(crate) proof fn lemma_pending_type(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8)
     requires
         kind < 8,
     ensures
@@ -149,7 +150,7 @@ proof fn lemma_pending_type(kind: u64, vector: u8, error_code: Option<u32>, insn
 /// interruption (`vps::regs::spec::interruption`): its pending bit is set exactly for a delivery,
 /// and its type is an external interrupt's exactly for an interrupt, and an NMI's exactly for an
 /// NMI.
-proof fn lemma_redo_fields(redo: Option<Injection>)
+pub(super) proof fn lemma_redo_fields(redo: Option<Injection>)
     ensures
         ({
             let p = interruption(redo) as nat;
@@ -395,9 +396,43 @@ pub proof fn lemma_halt_b<B: ControlBlock>(
         assert(model::accepts_pic(vp) == model::accepts_pic(b));
         assert(interrupt_b(vp, pic) == interrupt_b(b, pic));
         lemma_event_wakes(vp, apic, pic, w.state);
+        // Each decision is the model's, one at a time.
+        let h = model_halt(decision(activity, apic, w, pic));
+        if h is Wake {
+            assert(model::halt_decision(vp) is Wake);
+        } else if h is Window {
+            assert(model::halt_decision(vp) is Window);
+        } else {
+            assert(!model::wakes(vp));
+            assert(!model::window_opens(vp));
+            assert(model::halt_decision(vp) is Sleep);
+        }
     } else {
         assert(!model::window_opens(vp));
+        assert(model::halt_decision(vp) is Sleep);
     }
+}
+
+/// A decision that hv made for a stage B VP that isn't active as `apic::halt::spec::decision`
+/// decides, from what `decided` names, is hv-spec's for the VP's model (T5, `child::Decided::ok`),
+/// as `lemma_halt_b` says.
+pub proof fn lemma_decided<B: ControlBlock>(decided: Decided<B>)
+    requires
+        tied_view(decided.apic),
+        apic_wf(decided.apic.apic),
+        decided.pic matches Some(v) ==> 16 <= v,
+        !(decided.activity is Active),
+        decided.decision == decision(
+            decided.activity,
+            decided.apic,
+            waiting(decided.rec, decided.window),
+            decided.pic,
+        ),
+    ensures
+        decided.ok(),
+{
+    reveal(Decided::ok);
+    lemma_halt_b(decided.rec, decided.apic, decided.activity, decided.pic, decided.window);
 }
 
 } // verus!

@@ -55,6 +55,19 @@ pub fn enter() {
     percpu::current().in_hv_since.store(now, Ordering::Release);
 }
 
+/// Starts this CPU's stay in hv anew, if it's in hv for a partition: once the firmware's SMI handler,
+/// which hv can't hurry, may have taken part of it (`smi`).
+pub fn restart() {
+    if percpu::current().in_hv_since.load(Ordering::Relaxed) != 0 {
+        enter();
+    }
+}
+
+/// How long a CPU may stay in hv for a partition before the watchdog stops hv, in microseconds.
+pub fn threshold_us() -> u64 {
+    limits().0
+}
+
 /// Marks this CPU as back in its partition: right before a VM entry.
 pub fn leave() {
     percpu::current().in_hv_since.store(0, Ordering::Release);

@@ -1,9 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! T6's refinement of the register split (`spec::switched`): while a child's VP runs, each
-//! register that it reaches holds the value that hv-spec's model of the VP (`Record::view`) gives
-//! it, so the VP runs on its own registers.
+//! T6's refinement of the register split (`spec::switched`): what the world switch must load into
+//! each register that a child reaches is the value that hv-spec's model of the VP (`Record::view`)
+//! gives it. That the processor then holds it, so that the VP runs on its own registers, `finds`
+//! proves from the switch's own contracts.
 //!
 //! The world switch loads each such register from the VP's record (`loaded`):
 //! - a VM entry, from the control block's guest state;
@@ -14,9 +15,9 @@
 //!   bitmap.
 //!
 //! `lemma_loaded` shows that each value is the one that the VP's registers in its view give
-//! (`hw`). The model leaves two registers out (`modeled`): IA32_SPEC_CTRL, which the backend keeps
-//! beside the control block, and IA32_DEBUGCTL, which the control block holds and the ABI doesn't
-//! name. Both are the VP's own, which only its runs and hv change.
+//! (`hw`). The model leaves two registers out (`modeled`): IA32_SPEC_CTRL and IA32_DEBUGCTL, which
+//! the control block holds and the ABI doesn't name. Both are the VP's own, which only its runs and
+//! hv change.
 
 use vstd::prelude::*;
 
@@ -32,32 +33,19 @@ use hv_spec::abi::xsave::{XSAVE_REST, rest};
 use hv_spec::prim::Regs;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, Fixed, Reg, Segment};
 
 use super::spec::*;
 use super::*;
-use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::exits;
 use crate::record::Record;
+use crate::record::spec::determined;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     area, at, held, loc, names, segment_at, segment_bits, segment_index, table_bits, xmm_bits,
 };
 
 verus! {
-
-/// hv's ownership of the CR0 and CR4 bits of a child's VP, as `vps::regs`'s writes, CreateVp's
-/// block, and `exits::mov_to_cr0` set it, and as a run keeps it (`hv_virt::guest::spec::ran`):
-/// CR0's CD, NW, NE, and PG (`exits::OWNED_CR0`), which the child runs with clear, clear, set
-/// where the backend keeps it set (`ControlBlock::fixed`; VMX does) and else as it reads it, and as
-/// it reads it (its shadow's PG), and CR4's `exits::OWNED_CR4`, which it reads as 0 and runs with
-/// only the backend's fixed bits set (VMX: VMXE).
-pub open spec fn hv_owned<B: ControlBlock>(rec: Record<B>) -> bool {
-    let g = rec.block.guest();
-    &&& g.cr0_owned.mask == OWNED_CR0
-    &&& g.reg(Reg::Cr0) == (g.cr0_owned.visible(g.reg(Reg::Cr0)) & !CHILD_CR0) | B::spec_fixed().cr0
-    &&& g.cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 })
-    &&& g.reg(Reg::Cr4) & OWNED_CR4 == B::spec_fixed().cr4
-}
 
 /// Register `r` is one that hv-spec's model of a VP holds: every register that a child reaches
 /// but IA32_SPEC_CTRL and IA32_DEBUGCTL, which the ABI doesn't name.
@@ -92,9 +80,10 @@ pub open spec fn cr0_run(v: int, fixed: Fixed) -> int {
 }
 
 /// The CR4 that a child that reads CR4 as `v` runs with, on a backend that keeps the bits `fixed`
-/// set: the fixed bits set (VMX: VMXE, which VMX operation needs), and hv's other bits clear.
+/// set (`exits::cr4_run`): the fixed bits set (VMX: VMXE, which VMX operation needs), and MCE, so
+/// that a machine check exits, and hv's other bits clear.
 pub open spec fn cr4_run(v: int, fixed: Fixed) -> int {
-    (((v as u64) & !OWNED_CR4) | fixed.cr4) as int
+    exits::cr4_run(v as u64, fixed.cr4) as int
 }
 
 /// The place in the record's `msrs` of MSR `index`, one of `SWITCHED_MSRS`.
@@ -201,8 +190,7 @@ pub open spec fn segment_value(g: hv_virt::guest::spec::Guest, s: Segment) -> in
 }
 
 /// The values that the world switch loads into hardware register `r`, one that a child reaches,
-/// from record `rec` for its VP's runs (`spec::switched`), in `hw`'s format. IA32_SPEC_CTRL has
-/// none here: the backend keeps it beside the control block, outside hv-virt's view of it.
+/// from record `rec` for its VP's runs (`spec::switched`), in `hw`'s format.
 pub open spec fn loaded<B: ControlBlock>(rec: Record<B>, r: HwReg) -> Seq<int> {
     let g = rec.block.guest();
     match r {
@@ -247,6 +235,8 @@ pub open spec fn loaded<B: ControlBlock>(rec: Record<B>, r: HwReg) -> Seq<int> {
             seq![g.reg(Reg::Efer) as int]
         } else if index == IA32_DEBUGCTL {
             seq![g.reg(Reg::DebugCtl) as int]
+        } else if index == IA32_SPEC_CTRL {
+            seq![g.spec_ctrl as int]
         } else if software_msr(index) {
             seq![rec.msrs[msr_slot(index)] as int]
         } else {
@@ -268,35 +258,30 @@ pub proof fn lemma_held<B: ControlBlock>(rec: Record<B>, events: Set<Event>, id:
     assert(rec.view(events).regs == held(rec, rec.limits.features));
 }
 
-/// What CR0 and CR4 read as, under hv's ownership, gives the values that the child runs with.
+/// What CR0 and CR4 read as, under hv's ownership (`determined`), gives the values that the child
+/// runs with.
 proof fn lemma_owned_crs<B: ControlBlock>(rec: Record<B>)
     requires
-        hv_owned(rec),
+        determined(rec.block.guest(), B::spec_fixed()),
     ensures
         cr0_run(at(rec, Loc::Cr0), B::spec_fixed()) == (rec.block.guest().reg(Reg::Cr0)
             & !CHILD_CR0) as int,
         cr4_run(at(rec, Loc::Cr4), B::spec_fixed()) == rec.block.guest().reg(Reg::Cr4) as int,
 {
     let g = rec.block.guest();
-    let (cr0, cr4, f) = (g.reg(Reg::Cr0), g.reg(Reg::Cr4), B::spec_fixed());
-    let (vis, f0, f4) = (g.cr0_owned.visible(cr0), f.cr0, f.cr4);
+    let (cr0, f0) = (g.reg(Reg::Cr0), B::spec_fixed().cr0);
+    let vis = g.cr0_owned.visible(cr0);
     B::lemma_fixed();
-    assert(CHILD_CR0 == 0x6000_0000 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(CHILD_CR0 == 0x6000_0000) by (compute_only);
     assert((vis & !0x6000_0000u64) | f0 == cr0 & !0x6000_0000u64) by (bit_vector)
         requires
             cr0 == (vis & !0x6000_0000u64) | f0,
             f0 & !0x20u64 == 0,
     ;
-    assert((((cr4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | f4
-        == cr4) by (bit_vector)
-        requires
-            cr4 & 0x1_0388_6000u64 == f4,
-            f4 & !0x2000u64 == 0,
-    ;
 }
 
 /// A segment register's TLFS name is where the record holds it.
-pub proof fn lemma_segment_name(s: Segment)
+proof fn lemma_segment_name(s: Segment)
     ensures
         loc(segment_name(s)) == Loc::Segment(s),
 {
@@ -312,14 +297,15 @@ pub proof fn lemma_segment_name(s: Segment)
     }
 }
 
-/// While a child's VP runs, each register that it reaches and the model holds has the value that
-/// the VP's registers in its view give it (T6): the world switch loads it from the VP's record,
-/// and the view reads it there. CR0 and CR4 read as the child reads them, and hv's ownership
-/// fixes the bits that it doesn't read. The model doesn't hold IA32_SPEC_CTRL, so whether hv
-/// switches it doesn't matter here: `reachable` takes the case where it does, which reaches the most.
+/// What the world switch must load into each register that a child reaches and the model holds is
+/// the value that the VP's registers in its view give it (T6): the switch loads it from the VP's
+/// record, and the view reads it there. CR0 and CR4 read as the child reads them, and hv's
+/// ownership fixes the bits that it doesn't read. The model doesn't hold IA32_SPEC_CTRL, so whether
+/// hv switches it doesn't matter here: `reachable` takes the case where it does, which reaches the
+/// most.
 pub proof fn lemma_loaded<B: ControlBlock>(rec: Record<B>, events: Set<Event>, r: HwReg)
     requires
-        hv_owned(rec),
+        determined(rec.block.guest(), B::spec_fixed()),
         reachable(r, true),
         modeled(r),
     ensures

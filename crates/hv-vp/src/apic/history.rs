@@ -21,7 +21,9 @@
 //! The VP port marks a stage B VP's side at its holds of the side (`clean`), and keeps the side's
 //! `mark`, the pending events and the activity that it found there. While the side isn't dirty,
 //! only `grow`s came since, so the side keeps the mark (`kept`): its events keep the mark's, but a
-//! latched SIPI, and its activity is the mark's.
+//! latched SIPI, and its activity is the mark's. The port also seals the side (`seal`) at the end
+//! of each hold of a VP that it holds, and only the side's slot's holder unseals it (`sealed`), so
+//! while the port holds the VP, or keeps it parked shut, the side stays clean.
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]
@@ -30,6 +32,7 @@ use verus_state_machines_macros::tokenized_state_machine;
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::timer::Count;
 #[cfg(verus_only)]
 use hv_spec::exit::is_sipi;
 use hv_spec::state::{Activity, Event};
@@ -40,12 +43,18 @@ pub mod proofs;
 verus! {
 
 /// What a stage B VP's APIC side is, as hv-spec's stage B VP takes it: the vLAPIC's registers
-/// (`apic`), IA32_APIC_BASE, and IA32_TSC_DEADLINE; the VP's pending events that the APIC side
-/// keeps, with their sources, the IRR's vectors and the NMI's, vector 2; and the VP's activity.
+/// (`apic`), IA32_APIC_BASE, IA32_TSC_DEADLINE, the timer's count, and the rate of the clock that
+/// it counts on; the VP's pending events that the APIC side keeps, with their sources, the IRR's
+/// vectors and the NMI's, vector 2; and the VP's activity. `held` is hv's own: the clock value
+/// before which the count raises no interrupt (hv-vlapic's `Counter::held`), of which hv-spec's VP
+/// knows nothing, since the model lets an interrupt come late.
 pub struct LocalView {
     pub apic: Apic,
     pub base: u64,
     pub deadline: u64,
+    pub count: Count,
+    pub held: nat,
+    pub rate: u64,
     pub events: Set<Event>,
     pub activity: Activity,
 }
@@ -109,6 +118,17 @@ tokenized_state_machine! {
             /// The side's pending events and activity as the VP port last marked the side.
             #[sharding(variable)]
             pub mark: Mark,
+
+            /// The side is sealed: no write that marks it dirty comes until its holder unseals
+            /// it. Only the side's slot's holder carries it, while it holds the slot: the slot's
+            /// run claim (`crate::directory::slot::Claim`), or the VP port, which keeps it while
+            /// it holds the VP, or parked it shut. The slot's word keeps it while no claim holds
+            /// the slot. So only the slot's holder, the VP port or a dispatch, writes the side but
+            /// for deliveries (`grow`). The port seals the side at the end of each of its holds of
+            /// a VP that it holds, after it marks the side, so its next hold finds the side clean
+            /// (`sealed_clean`) unless a dispatch unsealed it since.
+            #[sharding(variable)]
+            pub sealed: bool,
         }
 
         init! {
@@ -116,13 +136,15 @@ tokenized_state_machine! {
                 init clock = Clock { time: 0, now: None, dirty: true };
                 init history = Map::empty().insert(0, None);
                 init mark = Mark { events: Set::empty(), activity: Activity::Active };
+                init sealed = false;
             }
         }
 
         // A write under the lock makes the APIC side `v`, which may drop pending events: it marks
-        // the side dirty.
+        // the side dirty, so it needs the side unsealed.
         transition! {
             write(v: Option<LocalView>) {
+                require !pre.sealed;
                 update clock = Clock { time: pre.clock.time + 1, now: v, dirty: true };
                 add history (union)= [pre.clock.time + 1 => v];
             }
@@ -156,6 +178,21 @@ tokenized_state_machine! {
             }
         }
 
+        // The VP port seals a side that isn't dirty, under the lock.
+        transition! {
+            seal() {
+                require !pre.clock.dirty;
+                update sealed = true;
+            }
+        }
+
+        // The seal's holder unseals the side, for its writes.
+        transition! {
+            unseal() {
+                update sealed = false;
+            }
+        }
+
         // An entry of the history is from a time until now, and the entry for now is the APIC side
         // now.
         property! {
@@ -174,6 +211,14 @@ tokenized_state_machine! {
             }
         }
 
+        // A sealed side isn't dirty: no write but deliveries came since the port sealed it.
+        property! {
+            sealed_clean() {
+                require pre.sealed;
+                assert !pre.clock.dirty;
+            }
+        }
+
         /// The history holds every time until now, and now's APIC side.
         #[invariant]
         pub fn recorded(&self) -> bool {
@@ -186,6 +231,12 @@ tokenized_state_machine! {
         #[invariant]
         pub fn marked(&self) -> bool {
             !self.clock.dirty ==> (self.clock.now matches Some(n) && keeps(self.mark, n))
+        }
+
+        /// A sealed side isn't dirty.
+        #[invariant]
+        pub fn clean_sealed(&self) -> bool {
+            self.sealed ==> !self.clock.dirty
         }
 
         #[inductive(initialize)]
@@ -226,6 +277,14 @@ tokenized_state_machine! {
 
         #[inductive(clean)]
         fn clean_inductive(pre: Self, post: Self) {
+        }
+
+        #[inductive(seal)]
+        fn seal_inductive(pre: Self, post: Self) {
+        }
+
+        #[inductive(unseal)]
+        fn unseal_inductive(pre: Self, post: Self) {
         }
     }
 }

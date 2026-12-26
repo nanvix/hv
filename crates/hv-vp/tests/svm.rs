@@ -25,7 +25,8 @@ use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
 use hv_paging::mem::DirectMem;
-use hv_partition::ports::{HostRam, Vps};
+use hv_partition::ports::{CurrentRoot, HostRam, Stores, Vps};
+use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Interruptibility, Plan};
@@ -33,9 +34,10 @@ use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
+use hv_vp::switch::ChildFilter;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
-use vstd::prelude::{Ghost, Tracked};
+use vstd::prelude::{Ghost, Map, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 /// The child that the tests give VPs, the partition identifiers that the port has, its CPUs, and
@@ -43,14 +45,15 @@ use vstd::raw_ptr::PointsTo;
 const P: u16 = 1;
 const IDS: u16 = 2;
 const CPUS: u64 = 4;
-/// The switched MSRs' rules of the CPUs that run the VPs: Intel's, with 4-level paging.
+/// The switched MSRs' rules of the CPUs that run the VPs: AMD's, with 4-level paging, which take
+/// STAR's bits 31:0 as legacy mode's SYSCALL target.
 const RULES: MsrRules = MsrRules {
     la57: false,
-    star_low_reserved: true,
+    star_low_reserved: false,
 };
 const CPU: u64 = 2;
 /// The root of the child's nested tables (SVM: its NPT), and the run pages of VPs 0 and 1.
-const NESTED_ROOT: u64 = 0x10_0000;
+const NESTED_ROOT: (u64, Tracked<CurrentRoot<'static>>) = (0x10_0000, Tracked::assume_new());
 const RUN_PAGES: [[u64; 2]; 2] = [[0x80, 0x81], [0x82, 0x83]];
 /// The RAM frames of the tests' physical memory, from frame 0.
 const FRAMES: u64 = 0x10;
@@ -73,6 +76,10 @@ impl ControlBlock for SvmBlock {
             cr4: 0,
             efer: 0,
         }
+    }
+
+    fn syscall_in_block() -> bool {
+        true
     }
 
     fn reg(&self, r: Reg) -> u64 {
@@ -131,13 +138,17 @@ impl ControlBlock for SvmBlock {
         self.0.nested_root()
     }
 
+    fn vp_tag(&self) -> u64 {
+        self.0.vp_tag()
+    }
+
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
         self.0.set_translation(nested_root, vp_tag);
     }
 }
 
-/// The tests' records, in their physical memory, and their CPUs, which force no exit on and read
-/// none of the root's memory.
+/// The tests' records, in their physical memory, and their CPUs, which force no exit on, read none
+/// of the root's memory, and panic where hv would stop.
 struct Host;
 
 impl Records<Record<SvmBlock>> for Host {
@@ -152,8 +163,14 @@ impl Records<Record<SvmBlock>> for Host {
 }
 
 impl Blocks<SvmBlock> for Host {
+    fn child_filter() -> ChildFilter {
+        ChildFilter { spec_ctrl: true }
+    }
+
     unsafe fn fresh(region: u64) -> SvmBlock {
-        SvmBlock(mock::Block::for_child(region, Self::forced()))
+        let mut b = mock::Block::for_child(region, Self::forced());
+        b.set_filter(&mock::Filter::build(&Self::child_filter()));
+        SvmBlock(b)
     }
 
     fn forced() -> Intercepts {
@@ -179,11 +196,11 @@ impl Blocks<SvmBlock> for Host {
         unreachable!()
     }
 
-    unsafe fn write_hypercall_page(_: u64) {
+    unsafe fn write_root_word(_: &mut Stores, _: usize, _: u64) {
         unreachable!()
     }
 
-    unsafe fn write_tsc_page(_: u64, _: u32, _: u64) {
+    fn hypercall_instruction() -> [u8; 3] {
         unreachable!()
     }
 
@@ -195,7 +212,7 @@ impl Blocks<SvmBlock> for Host {
         0
     }
 
-    fn tsc_frequency() -> u64 {
+    fn kick_runner(_: usize) {
         unreachable!()
     }
 
@@ -208,13 +225,17 @@ impl Blocks<SvmBlock> for Host {
     fn ram() -> NoRam {
         NoRam
     }
+
+    fn stop() {
+        panic!("hv stops");
+    }
 }
 
 /// Host RAM, which no test reads.
 struct NoRam;
 
 impl HostRam for NoRam {
-    fn load(&self, _: u64) -> u64 {
+    fn load_ram(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         unreachable!()
     }
 }
@@ -243,15 +264,14 @@ fn vps(count: u32) -> (Port, &'static VpDirectory) {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
     let directory: &'static VpDirectory =
-        Box::leak(Box::new(Directory::new(IDS.into(), CPUS, RULES)));
+        // As SVM's processors, which map the children's shared tag to ASIDs.
+        Box::leak(Box::new(Directory::new(IDS.into(), CPUS, RULES, false)));
     let mut port = Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new());
     port.open(P);
     for i in 0..count {
         let run_page = RUN_PAGES[i as usize];
-        assert_eq!(
-            port.create(&mut frames, P, i, NESTED_ROOT, run_page, false),
-            Ok(())
-        );
+        let made = port.create(&mut frames, P, i, NESTED_ROOT, run_page, None);
+        assert!(made.is_ok());
     }
     (port, directory)
 }
@@ -272,7 +292,14 @@ fn block<T>(directory: &VpDirectory, i: u32, look: impl FnOnce(&SvmBlock) -> T) 
 }
 
 #[test]
-fn a_child_runs_with_its_own_cr0_and_cr4_bits_but_cd_and_nw() {
+fn a_vmm_sets_a_star_with_bits_31_0_which_amds_cpus_take() {
+    let (mut port, _) = vps(1);
+    set(&mut port, 0, name::STAR.0, 0x0023_0010_0003_0004);
+    assert_eq!(port.get(P, 0, name::STAR.0), 0x0023_0010_0003_0004);
+}
+
+#[test]
+fn a_child_runs_with_its_own_cr0_and_cr4_bits_but_cd_nw_and_mce() {
     let (mut port, directory) = vps(2);
     // VP 0 keeps its reset values, and VP 1 takes a VMM's.
     set(&mut port, 1, name::CR0.0, 0x11);
@@ -280,9 +307,10 @@ fn a_child_runs_with_its_own_cr0_and_cr4_bits_but_cd_and_nw() {
     let read = |i| (port.get(P, i, name::CR0.0), port.get(P, i, name::CR4.0));
     assert_eq!([read(0), read(1)], [(0x6000_0010, 0), (0x11, 0x20)]);
     port.finalize(P);
-    // Each runs with CD and NW clear, and with neither NE nor VMXE, which VMX's backend adds.
+    // Each runs with CD and NW clear and MCE set, and with neither NE nor VMXE, which VMX's backend
+    // adds.
     let runs = |i| block(directory, i, |b| (b.reg(Reg::Cr0), b.reg(Reg::Cr4)));
-    assert_eq!([runs(0), runs(1)], [(0x10, 0), (0x11, 0x20)]);
+    assert_eq!([runs(0), runs(1)], [(0x10, 0x40), (0x11, 0x60)]);
 }
 
 #[test]

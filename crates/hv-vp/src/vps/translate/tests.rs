@@ -373,9 +373,9 @@ fn pae_paging_refuses_the_pdptes_that_mov_to_cr3_refuses() {
 
 /// A control block that holds the registers written to it, and hv's ownership of CR0's and CR4's
 /// bits.
-struct Block {
-    regs: Vec<(Reg, u64)>,
-    owned: (Owned, Owned),
+pub(crate) struct Block {
+    pub(crate) regs: Vec<(Reg, u64)>,
+    pub(crate) owned: (Owned, Owned),
 }
 
 impl ControlBlock for Block {
@@ -387,6 +387,10 @@ impl ControlBlock for Block {
             cr4: 0x2000,
             efer: 0,
         }
+    }
+
+    fn syscall_in_block() -> bool {
+        false
     }
 
     fn reg(&self, r: Reg) -> u64 {
@@ -431,6 +435,10 @@ impl ControlBlock for Block {
     fn set_timer(&mut self, _: Option<u64>) {}
 
     fn nested_root(&self) -> u64 {
+        0
+    }
+
+    fn vp_tag(&self) -> u64 {
         0
     }
 
@@ -480,6 +488,7 @@ fn a_vps_paging_registers_come_from_its_record_or_the_dirty_fields() {
     }
     let rec = Record::new(
         block,
+        Tracked::assume_new(),
         [0; 2],
         0,
         Tracked::assume_new(),

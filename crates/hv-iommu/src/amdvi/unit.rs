@@ -83,7 +83,8 @@ pub struct Hw {
     /// fetched may still store, and its store stays accounted for.
     pub submitted: Seq<Command>,
     /// Where the COMPLETION_WAITs among them that have finished are in `submitted`: each finishes
-    /// once the commands since the previous COMPLETION_WAIT have completed (§2.4.1).
+    /// once the commands since the previous COMPLETION_WAIT have completed (§2.4.1). The model
+    /// counts one finished only once its store, which it makes once, is done.
     pub finished: Set<int>,
 }
 
@@ -111,14 +112,53 @@ pub open spec fn ready(hw: Hw) -> bool {
 pub struct Regs<B: Bus> {
     bus: B,
     efr_sup: bool,
+    /// The control register as hv wrote it last, or as `new` found it, which `restart_events`
+    /// repeats. Once the root runs, hv doesn't read the register for it: the root can move a
+    /// device's BAR over the IOMMU's registers, and then the device may answer
+    /// (docs/threat-model.md).
+    control: u64,
     // Only ghost code reads the model, and plain builds erase it.
     #[allow(dead_code)]
     hw: Ghost<Hw>,
+    #[allow(dead_code)]
+    evt_heads: Ghost<Seq<u64>>,
+}
+
+/// A tail pointer that hv read from an IOMMU's event log tail register (`Regs::evt_tail`), which
+/// only that read makes, with the event log base register's value in the model when hv read it.
+pub struct Tail {
+    index: u64,
+    #[allow(dead_code)]
+    log: Ghost<Option<u64>>,
+}
+
+impl Tail {
+    pub closed spec fn spec_index(&self) -> u64 {
+        self.index
+    }
+
+    /// The event log base register's value in the model when hv read the tail.
+    pub closed spec fn spec_log(&self) -> Option<u64> {
+        self.log@
+    }
+
+    /// The entry that the tail pointer pointed at.
+    pub fn index(&self) -> (i: u64)
+        ensures
+            i == self.spec_index(),
+    {
+        self.index
+    }
 }
 
 impl<B: Bus> Regs<B> {
     pub closed spec fn hw(&self) -> Hw {
         self.hw@
+    }
+
+    /// The heads that hv wrote to the event log's head pointer register, in order (`set_evt_head`).
+    pub closed spec fn evt_heads(&self) -> Seq<u64> {
+        self.evt_heads@
     }
 
     /// Takes over the IOMMU whose registers `bus` reaches, where `efr_sup` says whether its
@@ -136,7 +176,8 @@ impl<B: Bus> Regs<B> {
             regs.hw().submitted.len() == 0,
             regs.hw().finished == Set::<int>::empty(),
     {
-        Regs { bus, efr_sup, hw: Ghost::assume_new() }
+        let control = bus.read64(CONTROL);
+        Regs { bus, efr_sup, control, hw: Ghost::assume_new(), evt_heads: Ghost::assume_new() }
     }
 
     /// Reads what the Extended Feature Registers report, or 0 for both where the IOMMU has none:
@@ -172,13 +213,15 @@ impl<B: Bus> Regs<B> {
     /// next, from EventTailPtr (bits 18:4). The IOMMU moves it on its own, past each event that it
     /// has written, rolling over at the end of the log, and never onto the head pointer: the log
     /// is full with every entry but one unread (§2.5). The read has no side effect and leaves the
-    /// model's state alone.
+    /// model's state alone. The tail carries the event log base register's value in the model,
+    /// which names the log whose tail it is.
     #[verifier::external_body]
-    pub fn evt_tail(&self) -> (i: u64)
+    pub fn evt_tail(&self) -> (t: Tail)
         ensures
-            i < 0x8000,
+            t.spec_index() < 0x8000,
+            t.spec_log() == self.hw().evt_log,
     {
-        index(self.bus.read64(EVT_TAIL))
+        Tail { index: index(self.bus.read64(EVT_TAIL)), log: Ghost::assume_new() }
     }
 
     /// Writes the event log's head pointer register (MMIO 2010h) with the head that `log` tracks:
@@ -189,7 +232,8 @@ impl<B: Bus> Regs<B> {
     /// head, and `Log::new`'s caller vouches that nothing else writes the register. The write,
     /// uncached, doesn't pass hv's earlier reads of the entry (APM Vol. 2 §7.4.2, Table 7-4's rule
     /// c). Only software writes the register; the IOMMU keeps it, but for a write of the base
-    /// register, which clears it. The model's state doesn't change.
+    /// register, which clears it. The model's state doesn't change, and the heads that hv wrote gain
+    /// the log's.
     #[verifier::external_body]
     pub(super) fn set_evt_head(&mut self, log: &Log)
         requires
@@ -199,6 +243,7 @@ impl<B: Bus> Regs<B> {
                 && super::regs::spec::log_base_of(r) == log.spec_addr(),
         ensures
             final(self).hw() == old(self).hw(),
+            final(self).evt_heads() == old(self).evt_heads().push(log.spec_head()),
     {
         self.bus.write64(EVT_HEAD, pointer(log.head()))
     }
@@ -215,7 +260,7 @@ impl<B: Bus> Regs<B> {
     /// control register ends as hv wrote it, CmdBufEn set, which also restarts a command buffer
     /// that halted (a write of 1 has no effect only while CmdBufRun is set): the IOMMU may then go
     /// on with the commands that hv handed it, which the model's progress already allows. The
-    /// model's state doesn't change.
+    /// model's state doesn't change, nor do the heads that hv wrote.
     #[verifier::external_body]
     pub(super) fn restart_events(&mut self)
         requires
@@ -223,15 +268,15 @@ impl<B: Bus> Regs<B> {
             old(self).hw().control & EVENT_LOG_EN != 0,
         ensures
             final(self).hw() == old(self).hw(),
+            final(self).evt_heads() == old(self).evt_heads(),
     {
-        let control = self.bus.read64(CONTROL);
-        self.bus.write64(CONTROL, control & !EVENT_LOG_EN);
+        self.bus.write64(CONTROL, self.control & !EVENT_LOG_EN);
         let mut polls = 0;
         while polls < RESTART_POLLS && self.bus.read64(STATUS) & EVENT_LOG_RUN != 0 {
             polls += 1;
         }
         self.bus.write64(STATUS, EVENT_OVERFLOW);
-        self.bus.write64(CONTROL, control)
+        self.bus.write64(CONTROL, self.control)
     }
 
     /// Quiesces an IOMMU that isn't on, as §2.4's and §2.5's restart procedures do: writes the
@@ -253,7 +298,8 @@ impl<B: Bus> Regs<B> {
                 ..old(self).hw()
             }),
     {
-        self.bus.write64(CONTROL, self.bus.read64(CONTROL) & !ENABLES);
+        self.control = self.bus.read64(CONTROL) & !ENABLES;
+        self.bus.write64(CONTROL, self.control);
         let mut polls = 0;
         while polls < QUIESCE_POLLS {
             if self.bus.read64(STATUS) & RUNS == 0 {
@@ -357,7 +403,8 @@ impl<B: Bus> Regs<B> {
                 ..old(self).hw()
             }),
     {
-        self.bus.write64(CONTROL, control_on(self.bus.read64(CONTROL)))
+        self.control = control_on(self.bus.read64(CONTROL));
+        self.bus.write64(CONTROL, self.control)
     }
 
     /// Writes the command buffer's tail pointer register (MMIO 2008h): hands the IOMMU the
@@ -367,9 +414,11 @@ impl<B: Bus> Regs<B> {
     /// handed it before, so hv overwrote none that it may still fetch: the last of them, a
     /// COMPLETION_WAIT, has finished, and the IOMMU fetches commands in order, never fetching one
     /// twice (§2.4). Its head pointer is at the old tail then, and the new tail, fewer than
-    /// `SLOTS` entries on, stays short of it, as MMIO 2008h requires. A fence first orders hv's
-    /// earlier writes to memory, the command buffer and the tables alike, before the write to the
-    /// register.
+    /// `SLOTS` entries on, stays short of it, as MMIO 2008h requires. With `clear`, it first
+    /// zeroes the store's word, once every COMPLETION_WAIT to it has finished, and so stored
+    /// (`settled`): only the new ones store to it from then on. A fence then orders hv's earlier
+    /// writes to memory, the word, the command buffer and the tables alike, before the write to
+    /// the register.
     ///
     /// # Safety
     ///
@@ -379,7 +428,13 @@ impl<B: Bus> Regs<B> {
     /// COMPLETION_WAITs submitted through these registers alone, and hv uses its word for nothing
     /// else until they finish.
     #[verifier::external_body]
-    pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64, store: &Store)
+    pub unsafe fn submit<M: TableMem>(
+        &mut self,
+        queue: &M,
+        tail: u64,
+        store: &mut Store,
+        clear: bool,
+    )
         requires
             spec::running(old(self).hw()),
             spec::fetched(old(self).hw()),
@@ -399,8 +454,9 @@ impl<B: Bus> Regs<B> {
                     old(self).hw().tail,
                     tail,
                 ),
-                store.spec_addr(),
+                old(store).spec_addr(),
             ),
+            clear ==> spec::settled(old(self).hw(), old(store).spec_addr()),
         ensures
             final(self).hw() == (Hw {
                 tail,
@@ -411,20 +467,31 @@ impl<B: Bus> Regs<B> {
                 ),
                 ..old(self).hw()
             }),
+            final(store).spec_addr() == old(store).spec_addr(),
+            final(store).spec_from() == if clear {
+                old(self).hw().submitted.len() as int
+            } else {
+                old(store).spec_from()
+            },
     {
         // The IOMMU reads the command buffer itself, at its base, and stores to the word itself.
-        let _ = (queue, store);
+        let _ = queue;
+        if clear {
+            // SAFETY: `Store::new`'s caller guarantees that `va` maps the word, to which no
+            // COMPLETION_WAIT stores again (`settled`).
+            unsafe { core::ptr::write_volatile(store.va as *mut u64, 0) };
+        }
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         self.bus.write64(CMD_TAIL, pointer(tail))
     }
 
     /// Reads the completion store `store`, while the IOMMU may progress. A value other than 0 is
-    /// the data of one of the COMPLETION_WAITs that hv handed the IOMMU through these registers,
-    /// which has finished. Each of those that stores to the word stores data below 2^32, so the
-    /// word's upper 4 bytes stay 0: a read that sees the IOMMU's 8-byte store as two halves still
-    /// reads 0 or one COMPLETION_WAIT's data, as long as it sees each aligned 4-byte half whole,
-    /// as VT-d's status words are seen. To tell which COMPLETION_WAIT finished, the caller gives
-    /// each a distinct, nonzero datum.
+    /// the data of one of the COMPLETION_WAITs that hv handed the IOMMU through these registers
+    /// since the word was last zeroed (`Store::spec_from`), which has finished. Each of those
+    /// stores data below 2^32, so the word's upper 4 bytes stay 0: a read that sees the IOMMU's
+    /// 8-byte store as two halves still reads 0 or one COMPLETION_WAIT's data, as long as it sees
+    /// each aligned 4-byte half whole, as VT-d's status words are seen. To tell which
+    /// COMPLETION_WAIT finished, the caller gives each a distinct, nonzero datum.
     ///
     /// # Safety
     ///
@@ -433,10 +500,20 @@ impl<B: Bus> Regs<B> {
     #[verifier::external_body]
     pub unsafe fn wait_store(&mut self, store: &Store) -> (value: u64)
         requires
-            spec::fresh(old(self).hw().submitted, store.spec_addr(), 0x1_0000_0000),
+            spec::fresh(
+                old(self).hw().submitted,
+                store.spec_from(),
+                store.spec_addr(),
+                0x1_0000_0000,
+            ),
         ensures
             spec::progress(old(self).hw(), final(self).hw()),
-            value == 0 || spec::waited(final(self).hw(), store.spec_addr(), value),
+            value == 0 || spec::waited(
+                final(self).hw(),
+                store.spec_from(),
+                store.spec_addr(),
+                value,
+            ),
     {
         store.read()
     }
@@ -446,11 +523,20 @@ impl<B: Bus> Regs<B> {
 pub struct Store {
     va: usize,
     addr: u64,
+    // Only ghost code reads it, and plain builds erase it.
+    #[allow(dead_code)]
+    from: Ghost<int>,
 }
 
 impl Store {
     pub closed spec fn spec_addr(&self) -> u64 {
         self.addr
+    }
+
+    /// How many commands hv had handed the IOMMU when the word was last zeroed: of the
+    /// COMPLETION_WAITs that store to it, only those from then on may still store.
+    pub closed spec fn spec_from(&self) -> int {
+        self.from@
     }
 
     /// The word at physical address `addr`, which `va` maps: 8-byte aligned and below 2^52, as a
@@ -468,11 +554,12 @@ impl Store {
             addr < 0x10_0000_0000_0000,
         ensures
             store.spec_addr() == addr,
+            store.spec_from() == 0,
     {
         // SAFETY: the caller guarantees that `va` maps the word, which only hv and the IOMMU
         // access.
         unsafe { core::ptr::write_volatile(va as *mut u64, 0) };
-        Store { va, addr }
+        Store { va, addr, from: Ghost::assume_new() }
     }
 
     pub fn addr(&self) -> (addr: u64)

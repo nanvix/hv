@@ -61,6 +61,11 @@ pub fn run(h: &mut Harness) {
             "the loader entered with interrupts off",
             entry.rflags & INTERRUPTS == 0,
         );
+        // The entry code moves an image that's off its alignment, which would hide that hv put it
+        // there.
+        h.check_under_hv("the payload runs where the loader put it", || {
+            entry.image == base
+        });
     } else {
         h.skip("the Linux entry state", "booted through PVH");
     }

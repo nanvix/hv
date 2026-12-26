@@ -6,7 +6,6 @@
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::mode::apic_wf;
-use hv_hwspec::lapic::timer::due;
 use hv_spec::abi::apic::nmi_pending;
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Activity, Event, IrqSource};
@@ -15,7 +14,9 @@ use hv_virt::event::Injection;
 use super::{Halt, Waiting};
 use crate::apic::history::LocalView;
 use crate::apic::latched;
-use crate::apic::plan::spec::{accepts_pic, expires, interrupt, tied_view};
+use crate::apic::plan::spec::{accepts_pic, expires, interrupt, tied_view, vlapic_regs_wf};
+use crate::apic::timer::Now;
+use crate::apic::timer::spec::due_at;
 
 verus! {
 
@@ -76,11 +77,13 @@ pub open spec fn asleep(v: LocalView, halting: bool) -> Activity {
 
 /// A hold of stage B VP `vp`'s lock found APIC side `start`, decided from `before` with the VMM's
 /// NMI pended if `nmi` (`pended`), and left `after`, with decision `d`, for a VP that halts at its
-/// HLT if `halting`, with `w`, the PIC's vector `pic`, and the VP's TSC `tsc`: `before` is `start`
-/// (`same`), unless the timer was due at `tsc` and expired; `d` is none for an active VP that
+/// HLT if `halting`, with `w`, the PIC's vector `pic`, and the time `now`: `before` is `start`
+/// (`same`), unless the timer was due at `now` and expired; `d` is none for an active VP that
 /// doesn't halt, and otherwise `decision` in the activity in which hv decides (`asleep`); and
 /// `after` is the side that the decision read, active if the VP wakes, and otherwise in that
-/// activity. The three are tied, and `before`'s registers are well formed.
+/// activity. The three are tied, `before`'s registers are well formed, and `start`'s vLAPIC is as
+/// hv-vlapic's always is (`plan::spec::vlapic_regs_wf`), so that hv-spec's model of the VP reads
+/// it, at the timer's expiry (`switch::stage_b::expire`).
 pub open spec fn holds(
     start: LocalView,
     before: LocalView,
@@ -91,7 +94,7 @@ pub open spec fn holds(
     halting: bool,
     w: Waiting,
     pic: Option<u8>,
-    tsc: u64,
+    now: Now,
     d: Option<Halt>,
 ) -> bool {
     let read = pended(before, nmi);
@@ -100,9 +103,10 @@ pub open spec fn holds(
     &&& tied_view(before)
     &&& tied_view(after)
     &&& apic_wf(before.apic)
-    &&& same == !due(start.apic, start.deadline, tsc)
+    &&& vlapic_regs_wf(start)
+    &&& same == !due_at(start, now)
     &&& same ==> before == start
-    &&& !same ==> expires(start, vp, tsc, before)
+    &&& !same ==> expires(start, vp, now, before)
     &&& d == if activity is Active {
         None
     } else {

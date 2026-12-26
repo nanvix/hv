@@ -29,7 +29,7 @@ use core::str;
 
 use hv_abi::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, HvMemory, MemoryMap, PAGE_SIZE,
-    PhysRange, RootPayloads, UnsafeSettings,
+    PhysRange, RootPayloads, Settings, UnsafeSettings,
 };
 use hv_bm_format::prevlog::{self, Prevlog};
 use hvloader_core::config::{self, Config, Stage};
@@ -251,8 +251,8 @@ fn boot_hv(
     let mut memory = Pages::allocate(image.size())?;
     image.load(memory.as_mut_slice());
     let framebuffer = platform::framebuffer();
-    let memory_end = platform::memory_end()?.max(framebuffer.memory.base + framebuffer.memory.size);
-    let entry = handoff::entry_state(&image, memory.base(), memory_end, &mut handover)?;
+    let identity = platform::identity(framebuffer.memory)?;
+    let entry = handoff::entry_state(&image, memory.base(), &identity, &mut handover)?;
     let entry_point = image.entry();
     let image = PhysRange {
         base: handover.add(memory).base,
@@ -334,7 +334,15 @@ fn boot_hv(
                 UnsafeSettings::UNLOCKED_PLATFORM
             } else {
                 0
+            } | if config.hv.unsafe_missing_microcode {
+                UnsafeSettings::MISSING_MICROCODE
+            } else {
+                0
             },
+            reserved: 0,
+        },
+        settings: Settings {
+            flags: if config.hv.smt { Settings::SMT } else { 0 },
             reserved: 0,
         },
     };

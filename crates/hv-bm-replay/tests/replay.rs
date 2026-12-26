@@ -5,17 +5,22 @@
 
 use hv_abi::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, EntryState, FirmwareTables, Framebuffer,
-    HvMemory, LogLevel, MemoryMap, PERSISTENT_LOG_PAGES, PhysRange, RootPayloads, UnsafeSettings,
+    HvMemory, LogLevel, MemoryMap, PERSISTENT_LOG_PAGES, PhysRange, RootPayloads, Settings,
+    UnsafeSettings,
 };
 use hv_bm_format::bootinfo::{self, Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, Writer};
 use hv_bm_replay::{Census, Replay, Verdict, replay};
 use hv_mm::frames::PoolSize;
+use hv_vp::mitigation::{
+    AMD_AUTO_IBRS, AMD_IBPB, AMD_IBRS, AMD_LFENCE_SERIALIZING, AMD_STIBP, ARCH_CAPABILITIES,
+    IBRS_ALL, IBRS_IBPB, L1D_FLUSH, MD_CLEAR, MDS_NO, MMIO_NO, RDCL_NO, SPEC_CTRL_MSR, TAA_NO,
+};
 
 /// Where the platform's BootInfo lies.
 const BOOT_INFO: u64 = 0x160_0000;
 
 /// The checks, in hv's order.
-const CHECKS: [&str; 18] = [
+const CHECKS: [&str; 20] = [
     "bootinfo",
     "locks-host-bridge",
     "locks-closed",
@@ -25,6 +30,7 @@ const CHECKS: [&str; 18] = [
     "dmar-units",
     "dmar-unit-count",
     "dmar-unit-window",
+    "dmar-own-units",
     "frame-table",
     "vtd-pool-reach",
     "vtd-clflush",
@@ -34,6 +40,7 @@ const CHECKS: [&str; 18] = [
     "root-mtrrs",
     "root-maxphyaddr",
     "root-ept",
+    "mitigations",
 ];
 
 /// What hvloader records of a platform: a native boot records no BootInfo and no command line.
@@ -46,6 +53,7 @@ struct Platform {
     cpuid: Vec<Cpuid>,
     vmx: Vec<Reading>,
     locks: Vec<Reading>,
+    bases: Vec<Reading>,
     mtrrs: Vec<Reading>,
     vtd: Vec<VtdUnit>,
     queues: Vec<VtdQueue>,
@@ -56,15 +64,9 @@ struct Platform {
 /// RAM up to 128 MiB, and an ACPI table above it. Its physical addresses are 39 bits wide, and its
 /// DMAR has a unit that catches every device, QEMU's, and an RMRR of 1 MiB in RAM at 64 MiB. Its
 /// host bridge is one whose locks hv knows, with every lock closed, and SMRR covers its TSEG, 8 MiB
-/// at 0x7b800000.
+/// at 0x7b800000. The unit is that host bridge's default one, and the processor has neither graphics
+/// nor an imaging unit. It has the fixes against speculation that it needs, as far as it says.
 fn platform() -> Platform {
-    let descriptor = |(kind, start, pages): (u32, u64, u64)| {
-        let mut bytes = vec![0; 48];
-        bytes[0..4].copy_from_slice(&kind.to_le_bytes());
-        bytes[8..16].copy_from_slice(&start.to_le_bytes());
-        bytes[24..32].copy_from_slice(&pages.to_le_bytes());
-        bytes
-    };
     let map: Vec<u8> = [
         (7, 0, 0x9f),
         (0, 0x9_f000, 0x61),
@@ -113,6 +115,7 @@ fn platform() -> Platform {
             cmdline: range(0xf0_0000, 9),
         },
         unsafe_settings: UnsafeSettings::default(),
+        settings: Settings::default(),
     };
     Platform {
         native: false,
@@ -123,13 +126,32 @@ fn platform() -> Platform {
         cpuid: vec![
             leaf(0, 0, [0x16, 0, 0, 0]),
             leaf(1, 0, [0, 0, 0, (1 << 19) | (1 << 12)]),
-            leaf(7, 0, [0; 4]),
+            leaf(
+                7,
+                0,
+                [
+                    0,
+                    0,
+                    0,
+                    MD_CLEAR | IBRS_IBPB | L1D_FLUSH | ARCH_CAPABILITIES,
+                ],
+            ),
             leaf(0x8000_0000, 0, [0x8000_0008, 0, 0, 0]),
             leaf(0x8000_0001, 0, [0; 4]),
             leaf(0x8000_0008, 0, [0x3027, 0, 0, 0]),
         ],
-        vmx: Vec::new(),
+        vmx: vec![Reading {
+            space: Reading::MSR,
+            index: 0x10a,
+            value: RDCL_NO | IBRS_ALL | MDS_NO | TAA_NO | MMIO_NO,
+        }],
         locks: locks(),
+        bases: vec![
+            base(Reading::MCHBAR, 0x5410, 0xfed9_0001),
+            base(Reading::MCHBAR, 0x5400, 0),
+            base(Reading::CONFIG, GRAPHICS, 0xffff_ffff),
+            base(Reading::CONFIG, IMAGING, 0xffff_ffff),
+        ],
         mtrrs: vec![Reading {
             space: Reading::MSR,
             index: 0xfe,
@@ -138,6 +160,25 @@ fn platform() -> Platform {
         vtd: vec![unit(0xfed9_0000)],
         queues: Vec::new(),
     }
+}
+
+/// The indices of the IDs of the graphics, 00:02.0, and of the imaging unit, 00:05.0.
+const GRAPHICS: u32 = Reading::config(0x10, 0);
+const IMAGING: u32 = Reading::config(0x28, 0);
+
+/// The reading of a register that places a VT-d unit, at `index` in `space`.
+fn base(space: u32, index: u32, value: u64) -> Reading {
+    Reading {
+        space,
+        index,
+        value,
+    }
+}
+
+/// Gives `platform` graphics, whose VT-d unit's registers are at `at`.
+fn graphics(platform: &mut Platform, at: u64) {
+    platform.bases[1].value = at | 1;
+    platform.bases[2].value = 0x4680_8086;
 }
 
 /// The registers of QEMU's VT-d unit (hv-iommu's fixtures) at `base`, with translation and queued
@@ -158,6 +199,8 @@ fn unit(base: u64) -> VtdUnit {
 fn locks() -> Vec<Reading> {
     let config = [
         (0x00, 0x4610_8086),
+        (0x48, 0xfedc_0001),
+        (0x4c, 0),
         (0x50, 1),
         (0x58, 1 << 2),
         (0x5c, 1),
@@ -240,6 +283,15 @@ fn rmrr(base: u64, last: u64) -> Vec<u8> {
     [&[1, 0, 24, 0, 0, 0, 0, 0][..], &fields].concat()
 }
 
+/// The descriptor of `pages` pages of UEFI memory type `kind` at `start`.
+fn descriptor((kind, start, pages): (u32, u64, u64)) -> Vec<u8> {
+    let mut bytes = vec![0; 48];
+    bytes[0..4].copy_from_slice(&kind.to_le_bytes());
+    bytes[8..16].copy_from_slice(&start.to_le_bytes());
+    bytes[24..32].copy_from_slice(&pages.to_le_bytes());
+    bytes
+}
+
 /// Replays the record that hvloader writes of `platform`.
 fn replayed(platform: &Platform) -> Replay {
     let mut buffer = vec![0; 0x8000];
@@ -270,6 +322,12 @@ fn replayed(platform: &Platform) -> Replay {
     let locks = &platform.locks;
     writer
         .section(Tag::LOCKS, |p| locks.iter().try_for_each(|e| p.entry(e)))
+        .unwrap();
+    let bases = &platform.bases;
+    writer
+        .section(Tag::VTD_BASES, |p| {
+            bases.iter().try_for_each(|e| p.entry(e))
+        })
         .unwrap();
     let mtrrs = &platform.mtrrs;
     writer
@@ -329,8 +387,9 @@ fn detail<'a>(replay: &'a Replay, id: &str) -> Option<&'a str> {
 fn replays_a_platform_that_hv_boots_on_into_its_census() {
     let replay = replayed(&platform());
     let decided = CHECKS.iter().map(|&id| match id {
-        // The record doesn't show what hv's heap takes of the boot pool before VT-d.
-        "vtd-domain-pool" => (id, Verdict::Unknown),
+        // The record shows neither what hv's heap takes of the boot pool before VT-d, nor the
+        // other CPUs.
+        "vtd-domain-pool" | "mitigations" => (id, Verdict::Unknown),
         _ => (id, Verdict::Pass),
     });
     assert_eq!(verdicts(&replay), decided.collect::<Vec<_>>());
@@ -361,12 +420,42 @@ fn caps_the_frame_table_at_the_root_epts_width() {
     assert_eq!(replay.census, census(1 << 36));
     let table = detail(&replay, "frame-table").unwrap();
     assert!(table.starts_with("root EPT: 48-bit addresses;"), "{table}");
+    // With multi-key memory encryption on (CPUID.(EAX=07H,ECX=0):ECX[13], IA32_TME_ACTIVATE), 6 of
+    // the 52 bits choose the key, so the table ends where the addresses of key ID 0 do.
+    platform.cpuid[2].ecx |= 1 << 13;
+    platform.vmx.push(Reading {
+        space: Reading::MSR,
+        index: 0x982,
+        value: 6 << 32 | 0b11,
+    });
+    let replay = replayed(&platform);
+    assert_eq!(replay.census, census(1 << 34));
+    let table = detail(&replay, "frame-table").unwrap();
+    assert!(table.starts_with("root EPT: 46-bit addresses;"), "{table}");
     // Without a reading of IA32_VMX_BASIC, which the processor enumerates, the width is unknown.
     platform.vmx.retain(|recorded| recorded.index != 0x480);
     let replay = replayed(&platform);
     let table = replay.checks.iter().find(|check| check.id == "frame-table");
     assert_eq!(table.map(|check| check.verdict), Some(Verdict::Unknown));
     assert_eq!(replay.census, None);
+}
+
+#[test]
+fn leaves_out_what_holds_no_memory_past_the_frame_table() {
+    // The root's EPT ends at 48 address bits, and so does the frame table, on a processor with 52.
+    let listed = |kind| {
+        let mut platform = platform();
+        nested(&mut platform);
+        platform.map.extend(descriptor((kind, 1 << 48, 0x100)));
+        platform.boot.memory_map.size = platform.map.len() as u64;
+        let replay = replayed(&platform);
+        let table = replay.checks.iter().find(|check| check.id == "frame-table");
+        (table.map(|check| check.verdict), replay.census)
+    };
+    // MMIO, as some firmware lists a PCI host bridge's.
+    assert_eq!(listed(11), (Some(Verdict::Pass), census(1 << 36)));
+    // Persistent memory. RAM there wouldn't get this far: the entry identity map can't reach it.
+    assert_eq!(listed(14), (Some(Verdict::Refuse), None));
 }
 
 #[test]
@@ -435,7 +524,7 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 21] = [
+    let cases: [(Change, &str, &str); 23] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
@@ -534,6 +623,12 @@ fn stops_at_the_refusal_that_hv_logs() {
             "hv refuses to start: the VT-d unit at 0x100000000 lies beyond the entry identity map",
         ),
         (
+            |p| graphics(p, 0xfed9_1000),
+            "dmar-own-units",
+            "hv refuses to start: nothing translates the DMA of the graphics (00:02.0): the DMAR \
+             leaves out GFXVTBAR's VT-d unit, at 0xfed91000",
+        ),
+        (
             |p| {
                 p.dmar = Some(dmar(&[
                     drhd(1, 0xfed9_0000),
@@ -589,6 +684,15 @@ fn stops_at_the_refusal_that_hv_logs() {
             "root-maxphyaddr",
             "hv refuses to start: MAXPHYADDR is 31 bits",
         ),
+        (
+            // With IA32_SPEC_CTRL and without IBRS, hv's line is the same whatever the other CPUs
+            // have.
+            |p| p.vmx[0].value &= !IBRS_ALL,
+            "mitigations",
+            "hv refuses to start: CPU 0 lacks IBRS or Automatic IBRS, against branch target \
+             injection; hv loads no microcode, so only newer firmware, a newer CPU, or the \
+             hypervisor below hv, if any, may provide them",
+        ),
     ];
     for (change, id, line) in cases {
         let mut platform = platform();
@@ -597,8 +701,10 @@ fn stops_at_the_refusal_that_hv_logs() {
         let refused = replay.checks.last().unwrap();
         let found = (refused.id, refused.verdict, refused.message.as_deref());
         assert_eq!(found, (id, Verdict::Refuse, Some(line)));
-        // hv builds its frame table before VT-d's checks and the root's.
-        let late = id.starts_with("vtd-") || id.starts_with("root-");
+        // hv builds its frame table before VT-d's checks, the root's, and the mitigations'.
+        let late = ["vtd-", "root-", "mitigations"]
+            .iter()
+            .any(|late| id.starts_with(late));
         assert_eq!(replay.census.is_some(), late);
     }
 }
@@ -634,9 +740,8 @@ fn decides_what_a_record_shows() {
     no_cmdline.cmdline = None;
     for platform in [native, no_cmdline] {
         let decided = CHECKS.iter().map(|&id| match id {
-            "bootinfo" | "frame-table" | "vtd-pool-reach" | "vtd-units" | "vtd-domain-pool" => {
-                (id, Verdict::Unknown)
-            }
+            "bootinfo" | "frame-table" | "vtd-pool-reach" | "vtd-units" | "vtd-domain-pool"
+            | "mitigations" => (id, Verdict::Unknown),
             _ => (id, Verdict::Pass),
         });
         assert_eq!(verdicts(&replayed(&platform)), decided.collect::<Vec<_>>());
@@ -684,6 +789,152 @@ fn decides_what_a_record_shows() {
     let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
     let window = window.map(|check| (check.verdict, check.message.as_deref()));
     assert_eq!(window, Some((Verdict::Refuse, None)));
+}
+
+/// The verdict on the processor's own VT-d units in `platform`'s record, whether hv stops if it
+/// refuses them, and the detail.
+fn own_units(platform: &Platform) -> (Verdict, bool, Option<String>) {
+    let checks = replayed(platform).checks;
+    let check = checks
+        .into_iter()
+        .find(|check| check.id == "dmar-own-units");
+    check.map(|c| (c.verdict, c.stops, c.detail)).unwrap()
+}
+
+#[test]
+fn compares_the_dmar_with_the_registers_that_the_record_shows() {
+    let mut listed = platform();
+    listed.dmar = Some(dmar(&[drhd(0, 0xfed9_1000), drhd(1, 0xfed9_0000)]));
+    graphics(&mut listed, 0xfed9_1000);
+    let detail = "the DMAR lists the units of the processor's own devices";
+    let pass = (Verdict::Pass, true, Some(detail.to_owned()));
+    assert_eq!(own_units(&listed), pass);
+    // A note has what hvloader read, on a refusal, too.
+    let mut left_out = platform();
+    graphics(&mut left_out, 0xfed9_1000);
+    let note = "the registers that place the processor's own VT-d units: MCHBAR + 5410h reads \
+                0xfed90001, MCHBAR + 5400h reads 0xfed91001, 00:02.0 + 0h reads 0x46808086, \
+                00:05.0 + 0h reads 0xffffffff";
+    for platform in [&listed, &left_out] {
+        assert!(replayed(platform).notes.iter().any(|found| found == note));
+    }
+    // Where IPUVTDBAR says that the imaging unit's unit is off, hv takes the DMAR's word, if a scope
+    // of its names 00:05.0.
+    let mut word = platform();
+    word.bases[3].value = 0x465d_8086;
+    for offset in [0xf0, 0xf4] {
+        (word.bases).push(base(Reading::CONFIG, IMAGING + offset, 0));
+    }
+    let mut unit = drhd(0, 0xfed9_2000);
+    unit[2] = 24;
+    unit.extend([1, 8, 0, 0, 0, 0, 5, 0]);
+    let (unnamed, _, _) = own_units(&word);
+    word.dmar = Some(dmar(&[unit, drhd(1, 0xfed9_0000)]));
+    let detail = "IPUVTDBAR reads 0x0, so hv takes the DMAR's word on the imaging unit's VT-d unit";
+    let named = (Verdict::Pass, true, Some(detail.to_owned()));
+    assert_eq!((unnamed, own_units(&word)), (Verdict::Refuse, named));
+    // hvloader's record lacks the section if it's an older one's.
+    let mut older = platform();
+    older.bases.clear();
+    let why = "the record lacks MCHBAR + 5410h, which hv reads";
+    let unknown = |why: &str| (Verdict::Unknown, true, Some(why.to_owned()));
+    assert_eq!(own_units(&older), unknown(why));
+    // A native boot's record can't say whether the entry identity map reaches a window above 4 GiB.
+    let mut high = platform();
+    high.native = true;
+    set(&mut high, Reading::HOST_BRIDGE, 0x4c, 1);
+    let why = "MCHBAR's window lies above 4 GiB, and the entry identity map's end is BootInfo's";
+    assert_eq!(own_units(&high), unknown(why));
+    // With the graphics' unit left out, hv refuses wherever that map ends, but its line varies.
+    graphics(&mut high, 0xfed9_1000);
+    let refused = replayed(&high).checks.pop().unwrap();
+    let found = (refused.id, refused.verdict, refused.stops, refused.message);
+    let stops = ("dmar-own-units", Verdict::Refuse, true, None);
+    assert_eq!(found, stops);
+    let detail = refused.detail.unwrap();
+    let line = "hv logs: hv refuses to start: nothing translates the DMA of the graphics";
+    assert!(detail.contains(line), "{detail}");
+    // Under hv.toml's unsafe_vtd_without_catch_all, hv only warns.
+    let mut allowed = platform();
+    allowed.boot.unsafe_settings.flags = UnsafeSettings::VTD_WITHOUT_CATCH_ALL;
+    graphics(&mut allowed, 0xfed9_1000);
+    let warning = "VT-d: nothing translates the DMA of the graphics (00:02.0): the DMAR leaves out \
+                   GFXVTBAR's VT-d unit, at 0xfed91000";
+    let warned = (Verdict::Refuse, false, Some(warning.to_owned()));
+    assert_eq!(own_units(&allowed), warned);
+}
+
+#[test]
+fn decides_the_mitigations_that_the_record_shows() {
+    let found = |platform: &Platform| {
+        let mut replay = replayed(platform);
+        let check = replay.checks.pop().unwrap();
+        assert_eq!(check.id, "mitigations");
+        (check.verdict, check.stops, check.message, check.detail)
+    };
+    // Under hv.toml's unsafe_missing_microcode, hv only warns of what the processor lacks, and a
+    // note says why.
+    let mut allowed = platform();
+    allowed.boot.unsafe_settings.flags = UnsafeSettings::MISSING_MICROCODE;
+    allowed.cpuid[2].edx &= !IBRS_IBPB;
+    allowed.cpuid[5].ebx = AMD_IBPB | AMD_IBRS;
+    allowed.vmx[0].value &= !IBRS_ALL;
+    let ibrs = "the bootstrap processor lacks IBRS or Automatic IBRS, against branch target \
+                injection";
+    assert_eq!(
+        found(&allowed),
+        (Verdict::Refuse, false, None, Some(ibrs.into()))
+    );
+    let note = "hv.toml's unsafe_missing_microcode is set: hv only warns of missing fixes";
+    assert!(replayed(&allowed).notes.iter().any(|found| found == note));
+    // With IBRS, hv's line also names it if another CPU lacks it.
+    let refuses = |platform: &Platform, lacks: &str| {
+        let (verdict, stops, message, detail) = found(platform);
+        assert_eq!((verdict, stops, message), (Verdict::Refuse, true, None));
+        let detail = detail.unwrap();
+        let more = ", and maybe more, by the other CPUs or what hv's own writes find";
+        assert!(
+            detail.starts_with(lacks) && detail.ends_with(more),
+            "{detail}"
+        );
+    };
+    let mut flush = platform();
+    flush.cpuid[2].edx &= !L1D_FLUSH;
+    flush.vmx[0].value &= !RDCL_NO;
+    refuses(
+        &flush,
+        "the bootstrap processor lacks L1D_FLUSH, against L1TF",
+    );
+    // Without IA32_SPEC_CTRL, it leaves IBRS out where another CPU has it.
+    let ibpb = "the bootstrap processor lacks IBPB, against Spectre v2 across partitions";
+    let mut old = platform();
+    old.cpuid[2].edx &= !SPEC_CTRL_MSR;
+    refuses(&old, ibpb);
+    // Whether a Zen 3's IBPB drops the branch types' predictions takes hv's write of SBPB.
+    let mut amd = platform();
+    amd.cpuid = vec![
+        leaf(0, 0, [0x10, 0x6874_7541, 0x444d_4163, 0x6974_6e65]),
+        leaf(1, 0, [0x00a2_0f10, 0, 0, (1 << 19) | (1 << 12)]),
+        leaf(7, 0, [0; 4]),
+        leaf(0x8000_0000, 0, [0x8000_0021, 0, 0, 0]),
+        leaf(0x8000_0001, 0, [0; 4]),
+        leaf(0x8000_0008, 0, [0x3027, AMD_IBPB | AMD_IBRS, 0, 0]),
+        leaf(0x8000_0021, 0, [AMD_LFENCE_SERIALIZING, 0, 0, 0]),
+    ];
+    assert_eq!(found(&amd).0, Verdict::Unknown);
+    // Whether one without IA32_SPEC_CTRL lacks IBRS is up to the CPUs that have it.
+    amd.cpuid[5].ebx = AMD_IBPB;
+    assert_eq!(found(&amd).0, Verdict::Unknown);
+    // Where hv refuses however its writes end, its line may still depend on one of them: DE_CFG's,
+    // where CPUID doesn't say that LFENCE serializes; SBPB; or EFER's, for Automatic IBRS.
+    for (extended, features, lacks) in [
+        (AMD_STIBP, 0, ibrs),
+        (AMD_STIBP | AMD_IBPB, AMD_LFENCE_SERIALIZING, ibrs),
+        (AMD_STIBP, AMD_LFENCE_SERIALIZING | AMD_AUTO_IBRS, ibpb),
+    ] {
+        (amd.cpuid[5].ebx, amd.cpuid[6].eax) = (extended, features);
+        refuses(&amd, lacks);
+    }
 }
 
 #[test]
@@ -802,4 +1053,15 @@ fn counts_vtds_frames_and_leaves_firmwares_queue_to_the_hardware() {
     let detail = detail.unwrap();
     let caveat = detail.contains("; at the latest, hv logs") && detail.ends_with("vtd-units first");
     assert!(caveat, "{detail}");
+    // Firmware enabled the unit's protected memory regions, and PRS hasn't shown it yet. Once it
+    // has, hv turns them off itself.
+    let mut regions = platform();
+    regions.vtd[0].pmen = 1 << 31;
+    let why = "firmware left a change of unit 0's protected memory regions pending: if it stays \
+               so, hv logs \"hv refuses to start: VT-d: Unit(0, Timeout)\"";
+    let unknown = Some((Verdict::Unknown, None, Some(why.into())));
+    assert_eq!(found(&regions, "vtd-takeover"), unknown);
+    regions.vtd[0].pmen |= 1;
+    let verdict = found(&regions, "vtd-takeover").map(|(verdict, ..)| verdict);
+    assert_eq!(verdict, Some(Verdict::Pass));
 }

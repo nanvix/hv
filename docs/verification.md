@@ -151,6 +151,10 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 - **Comparisons** use the fields, as in `t.0 == memory_type::CONVENTIONAL.0`: `==` on an hv-abi type calls
   its derived `PartialEq`, which Verus knows nothing about, so it proves nothing.
 - **Methods** of hv-abi have no specifications, and verified code doesn't call them.
+- **Functions** whose output verified code models are defined again as verified functions, whose
+  postconditions give the model that the module's `spec.rs` defines, next to a compile-time assertion that
+  checks each against hv-abi's for every input hv uses: `tlfs::hypercall_code`, for both hypercall
+  instructions.
 - **A new hv-abi type or constant** that verified code needs gets its specification or verified copy in
   `hv-abi-verus`, and each specification a row under "Library specifications" in [TRUSTED.md](TRUSTED.md).
 
@@ -232,8 +236,8 @@ Both pass with WHPX and with `-accel tcg`, and print
 **Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
 PR passes: `cargo xtask verify`.** It runs one `cargo verus focus` per verified crate, under that crate's
 budget ([Budgets](#budgets-and-proof-stability)), with all of the crate's features, so that code that a
-feature gates is verified too (hv-iommu's `test-dma`, which only hv's test builds turn on). `cargo verus
-build` works too, for both bare-metal targets, but hv doesn't use it.
+feature gates is verified too (hv-iommu's `test-dma` and hv-vmx's `test-child`, which only hv's test builds turn
+on). `cargo verus build` works too, for both bare-metal targets, but hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
@@ -282,7 +286,28 @@ selects: erased for plain builds, and through the Verus driver for verification,
   re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
   passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
-  builds on it.
+  builds on it. These five can't show a proof that only another seed exhausts (#2932), so before a
+  release, after larger proof work, and with a new Verus, measure every crate under all 15 variants:
+  `gh workflow run verify-stability.yml -R nanvix/hv -f crates=all -f variants=all`, about three runner
+  hours.
+- **Margins:** a proof that passes with little budget to spare fails on the next small change or seed
+  (#2347). The nightly runs also re-verify under the default seed, and all five run with `--margins`,
+  which measures each function's largest query as a share of its crate's budget: Verus's transcript of
+  its exchange with Z3 has Z3's resource count before and after each query, and Verus's SMT log names
+  the query's function. Two lines: each run's summary lists every function above **70%**, and
+  the run fails for one above **80%**, with its function, variant and share. A function above 80%
+  that an open issue brings back under is named in its crate's `[package.metadata.hv.above-margin]`
+  table, as `"<function>" = <issue>`: the summary shows the issue, the run doesn't fail for it, and
+  the entry goes with the fix. To reproduce a row locally, run the variant on its crate, and on the
+  function's module for speed: `cargo xtask verify --margins --crate <crate> [--verify-module <module>]
+  [-- <options>]`, as `cargo xtask verify --margins --crate hv-partition --verify-module
+  dispatch::vp::registers -- --smt-option smt.random_seed=2`.
+- **Comparing margins:** with `--save <file>`, `--margins` also writes every function's share. `cargo xtask
+  margins <dir>` makes one table from such files, `<dir>/branch/<variant>.tsv`, beside those of another
+  tree, `<dir>/base/<variant>.tsv`: the functions above 70%, and those that moved by more than 2 points.
+  The functions whose shares swing between the variants come below it ([CI](ci.md)). On demand, the
+  stability workflow makes it for a branch and its base ([CI](ci.md#a-branchs-proof-margins)), and a pull
+  request may take its margins from there.
 - **Hiding a definition costs a query its budget:** a function-level `hide(f)` makes Verus state the fuel of
   the function's whole query with an axiom of its own, in place of its default fact, and Z3 instantiates that
   axiom once for each spec function in the query's context, and again after each backtrack. A `reveal(f)`
@@ -293,9 +318,64 @@ selects: erased for plain builds, and through the Verus driver for verification,
   the definition, and `reveal(f)` in the proofs that use its body. A `hide` of another crate's definition
   costs the same: measure the query with and without it. A `hide` may stay where nothing cheaper replaces it,
   because the query costs more with the definition visible and, for a crate's own definition, as much with it
-  opaque, and the PR that keeps it records those measurements (#2314). Without a `hide`, a step that fails can make
-  Z3 unfold the visible definitions until the rlimit stops it, and Verus then reports the rlimit rather than the
-  step: to find it, hide the definitions whose bodies the proof doesn't need, for that run only.
+  opaque, and the PR that keeps it records those measurements (#2314). Replace all of a query's hides at once,
+  since the axiom stays while one of them does: hv-vp's `child::handle_exit` kept five, because making `ready`
+  and `settled` opaque instead gained nothing, and took from 67.3% to 72.3% under the default seed and seeds 1
+  to 13. With none left, and only `ready` and `vlapic_access` opaque, it takes at most 21.3% (#2864). Without a
+  `hide`, a step that fails can make Z3 unfold the visible definitions until the rlimit stops it, and Verus then
+  reports the rlimit rather than the step: to find it, hide the definitions whose bodies the proof doesn't need,
+  for that run only.
+- **A proof that only some seeds exhaust usually leaves Z3 one small fact to find,** often arithmetic.
+  That two multiples of 0x1000 are at least 0x1000 apart took hv-ept's `mtrr::run_at` to 96.9% of rlimit
+  10 under one seed, and it takes at most 2.2% with the fact in a lemma (#2932). So state the fact in a
+  lemma whose conclusion is the goal's own terms. To find the goal, replay the query from Verus's SMT log
+  under many seeds: each goal has a label, `%%location_label%%<n>`, and a label asserted false drops its
+  goal. The goal may cost the most by itself, as in `run_at`. If none costs much, leave out one at a
+  time: the goal at fault is the one without which the query is cheap under each of several bad seeds, as
+  in hv-svm's `Filter::msr_exits`. Under a single seed, leaving out any goal may help, by luck. If the
+  query is steady by itself under every seed, what runs before it in its module's prover makes it swing.
+  If it's also small, as hv-paging's `PageTable::map_table` is, give it a prover of its own
+  (`#[verifier::spinoff_prover]`). If it's big, that only keeps it big, so leave out one goal at a time here
+  too: hv-vp's `child::vlapic_access` took 52%, and 14% without either of two goals that made each other
+  dearer. With one of the two in a lemma, it takes 2.1% (#2945).
+- **A function that routes keeps its query to the routing:** each case's handling goes to a function of its own,
+  whose ensures state only what the router needs, not the case's whole effect. hv-vp's `child::handle_exit` took
+  72.5% of rlimit 10 while five callees' ensures restated the guest state (92% of its quantifier instances were
+  vstd's `Map` and `Set` axioms), and 29.1% with each exit kind's handling in a function that ensures only the
+  record's frame, as `halt_exit` does (#2483). The steps before a call count too: hv-svm's `Runner::enter_once`
+  took 74.6% while its query held the composed VMCB's terms, from the callees that compose the entry, and
+  38.1% at most, with no `spinoff_prover`, once those steps went to `prepare_entry`, which ensures only what
+  the run and the exit read (#2524). Returns count as well, since each one proves all of the function's ensures:
+  the loop of hv-vp's `child::run`, with nine returns, took from 34.6% to 83.7% under seeds 0 to 13, and from
+  22.9% to 23.4% under seeds 0 to 3 and `-V spinoff-all` once the entry and its three returns for an entry that
+  ran nothing went to a function of their own, `enter_run` (#2746). It had grown back to 28.8%, and takes
+  15.3% since its four returns before an entry are in `before_entry`, which takes 6.3% (#3034). A `match`'s
+  arms count like returns: `child::handle_exit` took 29.5%, and 12.1% once the exits that hv doesn't handle
+  itself were in `unserved_exit`, which takes 3.7% (#3211). A lemma routes
+  too: hv-spec's T6 lemmas over a child's exits and calls took up to 66.7% while each proved every kind of
+  exit or call in one query, and at most 22.8% with each kind in a lemma of its own. What each kind's lemma
+  takes counts as well: one that took the system invariant where it needed only the VP's existence, which the
+  router gets once, took 28.96% rather than 16.84% (#2691). The steps after a call count, too: hv-svm's
+  `enter_once` had grown back to 69.8%, and takes 8.1% since those after its run are in `Runner::conclude_run`
+  (#3025).
+- **Where to split a query is worth a trial:** the goals needn't be what costs. hv-vp's
+  `answered::lemma_flush_regs` took 50.0%, and each of its two goals alone, one for each stage, 40.7% and 54.4%.
+  What cost was to find in one query what hv-spec's steps do to the VP's registers, and what hv's return does to
+  the record's. With the first in a lemma of its own (`flushed::lemma_flush_returns`, 14.8%), it takes 4.0%. And
+  half a split can cost more than none: with what a run keeps of its block in a lemma, hv-svm's `Block::run` went
+  from 47.2% to 72.5%, and with the registers' part in a function of its own as well, it takes 9.7% (#3020). To
+  compare several splits in one run, put each into a copy of the function beside it.
+- **An invariant keeps its definitions' bodies out of the queries that don't change what they say:** a
+  quantifier in an invariant fires in every query that assumes the invariant and holds a term that matches
+  its trigger. hv-vp's port invariant said of every record `r` that `M::parked(r) ==
+  r.parkable::<M>(M::caps())`: each entry's `M::parked` term unfolded `Record::parkable`, and with it the
+  record's XSAVE and CPUID conditions, in each of the port's queries. With the conjunct behind an opaque
+  `parks_parkable`, revealed only by lemmas that the record-changing proofs call, `Children::hold`'s query
+  went from 28% of rlimit 10 to 13% and `Children::delete`'s from 17% to 4%. A function whose
+  postcondition is a closed `wf` spells out each of its conjuncts with a lemma, as `lemma_keeps_writers_kept`
+  does, rather than leaving the solver to find them: under two of seeds 0 to 13,
+  `Children::get_apic_state`'s query alone (`-V spinoff-all`) found its `wf` unknown with every conjunct
+  proved (#2487).
 
 ## Unsafe code
 
@@ -335,11 +415,12 @@ each call site against these contracts.
 T8's proof reaches the hardware through two facts that Verus can't check
 ([theorem-coverage.md](theorem-coverage.md), T8):
 
-- **Only the checked path executes VMWRITE, VMLAUNCH, and VMRESUME.** `cargo xtask trust-report` checks it:
-  only hv-intrinsics' wrappers and hv-vmx's `run`, the files that [TRUSTED.md](TRUSTED.md)'s restricted-names
-  table lists, may name the instructions, their wrappers, or the entry trampoline, and none of the code that it
-  checks may come from a file that it doesn't read, such as through `include!`. An instruction that assembly
-  encodes as raw bytes, and an assembly macro that a macro's metavariable names, escape the check, so review
+- **Only the checked path executes VMWRITE, VMLAUNCH, and VMRESUME, and it makes no other VMCS current in between.**
+  `cargo xtask trust-report` checks it: only hv-intrinsics' wrappers and hv-vmx's `run`, the files that
+  [TRUSTED.md](TRUSTED.md)'s restricted-names table lists, may name the instructions, their wrappers, or the entry
+  trampoline. `run`'s files may not name VMPTRLD, which hv-vmx's `Processor::load` executes. And none of the code
+  that the report checks may come from a file that it doesn't read, such as through `include!`. An instruction that
+  assembly encodes as raw bytes, and an assembly macro that a macro's metavariable names, escape the check, so review
   still covers those.
 - **The VMCS field encodings match the SDM's.** On 2026-12-03, at `main` 2f64bb3a, every encoding that hv
   uses matched Linux's `enum vmcs_field` (`arch/x86/include/asm/vmx.h`): the 87 in hv-vmx's `vmcs::field`,
@@ -347,7 +428,11 @@ T8's proof reaches the hardware through two facts that Verus can't check
   in the VMCS shadow matched its encoding's width. `crates/hv-vmx/tests/field_encodings.rs` (#1110) checks each
   encoding in `vmcs::field` against a second transcription of SDM Vol. 3D Appendix B, by width, type, and
   index, with the reserved bits clear, so that a typo in either one shows. A field that `vmcs::field` gains
-  needs a row there: review checks that, since the test can't tell that a constant has none.
+  needs a row there, and the test reads the module's source and fails on a public constant without one.
+
+T6 takes a fact of the first kind: while hv runs guests, only the switch between them writes a register that hv must
+switch in software, which is CR2, DR0 to DR3, or DR6 under VMX, and DR0 to DR3 under SVM. The same check confines
+these registers' wrappers, and their names in assembly, to the files that the table lists.
 
 ## Timings
 

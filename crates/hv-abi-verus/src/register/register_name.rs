@@ -154,6 +154,14 @@ pub const GUEST_OS_ID: RegisterName = RegisterName(0x0009_0002);
 
 pub const REFERENCE_TSC: RegisterName = RegisterName(0x0009_0017);
 
+pub const PENDING_INTERRUPTION_ORIGIN: RegisterName = RegisterName(0x8001_0002);
+
+pub const HELD_EVENTS0: RegisterName = RegisterName(0x8001_0004);
+
+pub const HELD_EVENTS1: RegisterName = RegisterName(0x8001_0005);
+
+pub const LATCHED_INIT_SIPI: RegisterName = RegisterName(0x8001_0006);
+
 } // verus!
 
 const _: () = {
@@ -230,4 +238,8 @@ const _: () = {
     assert!(HYPERCALL.0 == RegisterName::HYPERCALL.0);
     assert!(GUEST_OS_ID.0 == RegisterName::GUEST_OS_ID.0);
     assert!(REFERENCE_TSC.0 == RegisterName::REFERENCE_TSC.0);
+    assert!(PENDING_INTERRUPTION_ORIGIN.0 == RegisterName::PENDING_INTERRUPTION_ORIGIN.0);
+    assert!(HELD_EVENTS0.0 == RegisterName::HELD_EVENTS0.0);
+    assert!(HELD_EVENTS1.0 == RegisterName::HELD_EVENTS1.0);
+    assert!(LATCHED_INIT_SIPI.0 == RegisterName::LATCHED_INIT_SIPI.0);
 };

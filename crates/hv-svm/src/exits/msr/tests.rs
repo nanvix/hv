@@ -148,7 +148,6 @@ fn writes_fault_as_on_a_processor_with_the_vps_features() {
             (LONG, 0x1000),
             "{value:#x}"
         );
-        assert!(!b.asid_flush(), "{value:#x}");
     }
 }
 
@@ -157,22 +156,19 @@ fn writes_complete_with_bits_7_to_1_reading_as_zero() {
     let mut b = native();
     assert_eq!(write(&mut b, LONG | 0xfe), Handled::Completed);
     assert_eq!((b.reg(Reg::Efer), b.reg(Reg::Rip)), (LONG, 0x1002));
-    assert!(!b.asid_flush());
 }
 
 #[test]
-fn a_write_that_changes_the_paging_mode_flushes() {
+fn a_write_that_changes_the_paging_mode_completes() {
     let mut b = native();
     assert_eq!(write(&mut b, LONG & !0x800), Handled::Completed);
     assert_eq!(b.reg(Reg::Efer), 0x501);
-    assert!(b.asid_flush());
     let mut b = native();
     b.set_reg(Reg::Cr0, 0x11);
     b.set_reg(Reg::Efer, 0);
     b.set_reg(Reg::Attributes(Name::Cs), 0x409b);
     assert_eq!(write(&mut b, 0x100), Handled::Completed);
     assert_eq!((b.reg(Reg::Efer), b.reg(Reg::Rip)), (0x100, 0x1002));
-    assert!(b.asid_flush());
 }
 
 #[test]

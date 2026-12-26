@@ -43,11 +43,12 @@ flowchart LR
    root disk and the Azure Linux child disk (`images/azurelinux/`). It runs in its own privileged
    container, between two build-container steps that stage its inputs and then extract and check
    its outputs; `cargo xtask images` runs all three. Besides `kernel-hv`, `hvdrv-kmod`, and
-   `hv-tools`, the root disk gets `openvmm-hv`, and the Intel Wi-Fi firmware and regulatory database
-   that the bare-metal client drivers need. For the bare-metal stick, it also gets a persistent
-   journal, `curl`, the OpenSSH clients, `dosfstools`, `tar`, `ethtool`, `hv-stick.service`, which
-   mounts the stick's results volume, and `hv-bm.service`, its runner, which starts only on the
-   stick's command lines ([bare metal](bare-metal.md#the-usb-image)).
+   `hv-tools`, the root disk gets `openvmm-hv`, `util-linux`, whose `coresched` the scenarios with SMT
+   on read core-scheduling cookies with ([hvctl](hvctl.md#core-scheduling)), and the Intel Wi-Fi
+   firmware and regulatory database that the bare-metal client drivers need. For the bare-metal
+   stick, it also gets a persistent journal, `curl`, the OpenSSH clients, `dosfstools`, `tar`,
+   `ethtool`, `hv-stick.service`, which mounts the stick's results volume, and `hv-bm.service`, its
+   runner, which starts only on the stick's command lines ([bare metal](bare-metal.md#the-usb-image)).
 4. **Minimal child.** A small kernel from the same kernel source (`x86_64_defconfig` plus
    `images/minimal/kernel.config`) and a busybox initramfs, built in the build container.
 
@@ -98,12 +99,93 @@ is logged in automatically. Once the boot has finished, a unit of the image,
 The minimal child has no disk: a VMM boots its `vmlinuz` and `initramfs.img` directly, with
 `console=ttyS0 earlycon=uart8250,io,0x3f8` on the command line. Its init prints
 `hv-minimal: kernel <release>, cpus <online CPUs>` on the console, then `HV_MINIMAL_SHELL_READY`,
-and then starts a shell. Two words on the command line change that:
+and then starts a shell. Seven words on the command line change that:
 
 - `hv_minimal.cpus=N`: the marker needs N CPUs online. Otherwise init prints
   `HV_MINIMAL_FAIL: <reason>` instead, on one line.
+- `hv_minimal.hotplug`: before the marker, and before the checks below, init takes each CPU but CPU
+  0 offline and online again, so that each one takes an INIT and SIPIs after it ran, and not only at
+  boot, where it waits for them from the start. Until its INIT, an offline CPU halts with its
+  interrupts off. For each CPU, init prints three `hv-minimal: hotplug:` lines: `taking cpu1
+  offline`, `cpu1 is offline`, and `cpu1 is back online`. If a CPU stays online, or doesn't report
+  within Linux's 10 s that it's alive, or if the child has only CPU 0, init prints
+  `HV_MINIMAL_FAIL: hotplug: <reason>` in place of the marker. Linux waits for the rest without a
+  limit: if a CPU hangs there, init does too, and its last line names the step.
+- `hv_minimal.hv1`, for a child with the HV#1 interface (OpenVMM's `--hv`): before the marker,
+  init reports, as `hv-minimal: hv1:` lines, what the child sees of the interface, and checks it:
+  - each CPU's VP index (`HV_X64_MSR_VP_INDEX`, through the msr driver), which must be the CPU's
+    number;
+  - that the TSC's frequency (`HV_X64_MSR_TSC_FREQUENCY`) isn't 0; init never prints the frequency;
+  - the clocksources;
+  - the clockevent device, which must be the synthetic timers' (`Hyper-V clockevent`), so that the
+    sleeps below wake on them;
+  - a sleep of 5 s with the TSC as the clocksource, and one with the reference TSC page, each after
+    init reads the current clocksource back, since the kernel keeps its clocksource when it can't
+    switch, and each as the uptime and the reference counter (`HV_X64_MSR_TIME_REF_COUNT`) measure
+    it, which must agree to within 2%, and within the counter's uncertainty: init reads the uptime
+    between two reads of the counter, whose gap a loaded host can widen;
+  - the synthetic timers' interrupts during the sleeps, which mustn't be 0;
+  - what a read of the reference counter, of the VP index, and of the SynIC's `SCONTROL`, which the
+    VMM answers, costs, in nanoseconds, over 100 reads each, with the other CPUs taken offline, so
+    that no read waits for an IPI to CPU 0. More reads would take minutes on the KVM lane's slowest
+    runners;
+  - the kernel's lines about Hyper-V and its clocksource, but none that gives a frequency;
+  - and, over the whole run, no kernel line about an unstable or skewed clock.
+
+  The first check that fails prints `HV_MINIMAL_FAIL: hv1: <reason>` in place of the marker.
+- `hv_minimal.stageb`, for a child that runs in stage B, where hv keeps its CPUs' local APICs
+  ([OpenVMM on hv](architecture/openvmm.md#interrupts)): before the marker, init checks that
+  - each CPU has the TSC-deadline timer (`tsc_deadline_timer` in `/proc/cpuinfo`), which
+    OpenVMM's CPUID reports only to a stage B partition;
+  - each online CPU's clockevent device is the local APIC's in TSC-deadline mode
+    (`lapic-deadline`), which Linux prefers to the timer's other modes
+    ([vLAPIC](architecture/vlapic.md)). With `hv_minimal.hv1`, Linux ticks on the HV#1 interface's
+    synthetic timers instead, so init checks only the CPUID flag;
+  - and each CPU's APIC is in the mode that Linux picks, which init reads from `IA32_APIC_BASE`
+    through the msr driver: x2APIC mode with `hv_minimal.hv1`, since the HV#1 interface vouches for
+    it without interrupt remapping, and xAPIC mode without it. hv serves the first through the
+    APIC's MSRs and the second through its page, so a child that a new kernel or VMM moved to the
+    other mode would no longer test the path that it's there for.
+
+  It reports what it found, with the kernel's lines about the TSC-deadline timer, on
+  `hv-minimal: stageb:` lines, and prints `HV_MINIMAL_FAIL: stageb: <reason>` in place of the
+  marker if a check fails.
+- `hv_minimal.timer=oneshot` or `hv_minimal.timer=periodic`, beside `hv_minimal.stageb`, for a child
+  whose kernel leaves TSC-deadline mode alone (`lapic=notscdeadline`), and so hides its flag from
+  `/proc/cpuinfo`: no CPU may have the flag, and each online CPU's clockevent device must be the
+  local APIC's in its other modes (`lapic`) and tick in the mode that the word names, by
+  `/proc/timer_list`. Linux ticks in one-shot mode, or, with `nohz=off highres=off`, in periodic
+  mode (`child-linux-apic-timer`). Init waits until the console has sent what it printed, since
+  those bytes cost CPU 0 its ticks on a slow host. It then keeps every CPU busy for 2 s, and each
+  one's timer must give it the interrupts that Linux programmed for that time, by `LOC` in
+  `/proc/interrupts`: at least a seventh of them, since a slow host merges ticks, and at most half
+  as many again, for the error in Linux's measure of the timer's rate. In one-shot mode, it may be
+  three times as many, since a tick that such an error makes early costs a second interrupt. Every
+  other CPU's timer must give at least half of what CPU 0's gives. No CPU may take the PIT's ticks
+  instead: with a dead APIC timer, Linux still comes up on those, and its clockevent devices can
+  still be called `lapic`. The timer's rate must be about the 200 MHz of OpenVMM's APICs, from two
+  thirds of that to half as much again. Linux measures it as it boots, and programs its ticks by
+  that, so their number says nothing about the rate. With `apic=verbose`, it logs how far the timer
+  and the TSC counted in the same time, and init takes the rate from the two and from the TSC's own
+  (`tsc_early_khz`). So it's right even where Linux's measure isn't: on a very slow host, Linux
+  takes longer than the 4.7 s after which its PM timer wraps, and gets both numbers too high by the
+  same factor. Linux then programs fewer ticks by that factor, and init expects as many. This word
+  needs `apic=verbose` and `tsc_early_khz`. With `hv_minimal.hold`, init also judges that wait, in
+  which the CPUs are idle and only their timers wake them. In one-shot mode, it may take twice as
+  long as Linux programmed at most, by the child's own clock. In periodic mode, it may take any
+  time, since on a very slow host, a tick can cost more than its period, and leave the processes no
+  time for many seconds. But a quarter of the ticks must come meanwhile.
+- `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, and prints
+  `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept T s` right
+  after it, with T by the child's own clock. So children started one after another all run at once,
+  however fast they boot (`children-4x`), and a scenario can time the wait on the root's clock,
+  since only the child's clockevent ends it (`child-linux`). The first line comes once the console
+  has sent what init printed before, which would delay it on a slow host. With `hv_minimal.timer`,
+  the wait then starts once the console has sent that line too.
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
-  instead of starting a shell, so that the VMM exits.
+  instead of starting a shell, so that the VMM exits. It closes the console first, which waits
+  until the UART has sent everything: `poweroff -f` doesn't wait, and a fast child lost its marker
+  that way.
 
 Its kernel has Hyper-V's clock and timers (`CONFIG_HYPERV`), which stay idle without Hyper-V's
 CPUID leaves. It boots under OpenVMM's Linux direct boot without `--hv`, on the PIT and the PM
@@ -156,7 +238,10 @@ Image Customizer 1.7.0 needs three workarounds for Azure Linux 4 inputs:
   drops the `ttyS0` defaults.
 
 It also indexes the `--rpm-source` directory in place, so the directory must be writable, and the
-build runs it with `--disable-telemetry`.
+build runs it with `--disable-telemetry`. `cargo xtask images --rpms <dir>` takes a downloaded
+`linux-artifacts` `rpms/` folder as-is, `repodata/` included: the build copies the folder's RPMs
+into a repository of its own in the build cache and leaves the folder untouched, since Docker
+Desktop's Windows bind mounts can't rewrite an existing `repodata/`.
 
 The `minimal-os` artifact is an ORAS-style OCI artifact: an index whose linux/amd64 manifest (the
 pinned digest) has three layers, the disk (`image.vhdx.xz`), its SPDX SBOM, and the SBOM's

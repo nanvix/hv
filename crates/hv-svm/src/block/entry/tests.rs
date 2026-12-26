@@ -17,7 +17,7 @@ use crate::block::events::{OwnDebug, V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
 use crate::block::{Block, GuestBits};
 use crate::filter::{Filter, Maps};
 use crate::fixtures::KEPT;
-use crate::intercepts::{HLT, INTR, INVLPGB, IRET, NMI_VECTOR, VINTR};
+use crate::intercepts::{HLT, INTR, INVLPGB, IRET, VINTR};
 use crate::step::vectors;
 use crate::view::CR0_SELECTIVE;
 use crate::vmcb::Vmcb;
@@ -39,9 +39,10 @@ fn caps() -> SvmCaps {
 }
 
 /// A block whose guest passes the entry checks, in 64-bit mode at CPL 0, over a VMCB that the test
-/// leaks, and the VMCB, on a processor that virtualizes IA32_SPEC_CTRL if `spec_ctrl_virtualized`,
-/// and whose guest may set IA32_SPEC_CTRL's bits 2:0 and IA32_EFER's SCE, LME, LMA, and NXE.
-fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
+/// leaks, and the VMCB: a child's if `child`, on a processor that virtualizes IA32_SPEC_CTRL if
+/// `spec_ctrl_virtualized`, and whose guest may set IA32_SPEC_CTRL's bits 2:0 and IA32_EFER's SCE,
+/// LME, LMA, and NXE.
+fn guest_of(child: bool, spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     // SAFETY: the maps are integers too.
@@ -54,7 +55,7 @@ fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
         spec_ctrl: 7,
         efer: 0xd01,
     };
-    let mut b = Block::new(pa, page, perm, &filter, false, spec_ctrl_virtualized, bits);
+    let mut b = Block::new(pa, page, perm, &filter, child, spec_ctrl_virtualized, bits);
     // LME and LMA; PG, ET, and PE; PAE; RFLAGS' bit 1; a 64-bit code segment and a data segment;
     // and a busy TSS.
     for (r, v) in [
@@ -71,9 +72,9 @@ fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     (b, page)
 }
 
-/// `guest_on` a processor without IA32_SPEC_CTRL's virtualization.
+/// The root's block of `guest_of`, on a processor without IA32_SPEC_CTRL's virtualization.
 fn guest() -> (Block, *mut Vmcb) {
-    guest_on(false)
+    guest_of(false, false)
 }
 
 /// Whether `guest`'s block passes the entry checks once `change` has changed it.
@@ -154,7 +155,8 @@ fn compose_writes_what_each_entry_writes_in_full() {
     let (c, s) = unsafe { ((*page).control, (*page).save) };
     assert_eq!((c.intercept_cr, c.intercept_dr), (x.cr, x.dr));
     assert_eq!(c.intercept_exceptions, x.exceptions | step.0);
-    assert_eq!(c.intercept_exceptions & NMI_VECTOR, 0);
+    // Every exception but vectors 2 and 9, whose intercepts the APM reserves.
+    assert_eq!(c.intercept_exceptions, 0xffff_fdfb);
     assert_eq!(
         (c.intercept_misc1, c.intercept_misc2),
         (x.misc1 | step.1, x.misc2)
@@ -167,6 +169,19 @@ fn compose_writes_what_each_entry_writes_in_full() {
     // Nothing that the view or the entry checks read changed.
     assert_eq!(b.check(&caps()), before);
     assert_eq!(b.reg(Reg::Cr0), 0x8000_0011);
+}
+
+#[test]
+fn only_a_childs_entry_intercepts_smis() {
+    // Bit 2 of 00Ch. The root's port I/O runs natively, so an SMI may be due to one of its I/O
+    // instructions, for which STGI's effect is undefined after the exit (§15.22.3).
+    for child in [false, true] {
+        let (mut b, page) = guest_of(child, false);
+        b.compose(&caps(), true, vectors(false), 5, 0);
+        // SAFETY: the test owns the VMCB, which nothing else reaches while it reads.
+        let word = unsafe { (*page).control.intercept_misc1 };
+        assert_eq!(word & (1 << 2) != 0, child);
+    }
 }
 
 #[test]
@@ -294,7 +309,7 @@ fn the_vps_spec_ctrl_sets_only_the_blocks_bits() {
         features: 1 | (1 << 20),
         ..caps()
     };
-    let (b, page) = guest_on(true);
+    let (b, page) = guest_of(false, true);
     // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
     unsafe { (*page).save.spec_ctrl = 4 };
     assert!(b.check(&virtualized));
@@ -446,6 +461,13 @@ fn the_nmi_window_waits_kicks_steps_or_is_open() {
     assert!(b.window_at_entry() == Window::Open && b.window_open());
 }
 
+/// `INT 80h`, as an exit cuts its delivery short.
+const INT_80: Injection = Injection::Software {
+    vector: 0x80,
+    insn_len: 2,
+    exception: false,
+};
+
 /// A plan that asks for both windows and injects `inject`, as hv-virt's plan does with events
 /// waiting behind a pending debug exception.
 fn both_windows(inject: Option<Injection>) -> Plan {
@@ -491,18 +513,26 @@ fn a_pending_breakpoint_rewrites_b3_to_b0_but_a_disabled_one_waits_for_nothing()
     b.set_reg(Reg::PendingDebug, 0x6);
     b.set_plan(both_windows(None));
     assert_eq!(b.take_debug(), OwnDebug::Injected);
-    // B3 to B0 become the enabled breakpoint detected, and BD stays.
-    assert_eq!(b.reg(Reg::Dr6), 0xffff_2ff2);
-    // A breakpoint that DR7 doesn't enable isn't delivered, as on VMX.
+    // B3 to B0 become the enabled breakpoint detected, and BD stays. B2 is gone with it.
+    assert_eq!(
+        (b.reg(Reg::Dr6), b.reg(Reg::PendingDebug)),
+        (0xffff_2ff2, 0)
+    );
+    // A breakpoint that DR7 doesn't enable isn't delivered, and it's gone, as VMX's exit clears it.
     let (mut c, _) = guest();
     c.set_reg(Reg::PendingDebug, 0x1);
     c.set_plan(both_windows(None));
+    assert_eq!(c.take_debug(), OwnDebug::Discarded);
+    assert_eq!((c.reg(Reg::PendingDebug), c.take_injection()), (0, None));
+    // So a guest that enables it later takes no #DB for it.
+    c.set_reg(Reg::Dr7, 0x401);
+    c.set_plan(both_windows(None));
     assert_eq!(c.take_debug(), OwnDebug::Nothing);
-    assert_eq!(c.reg(Reg::PendingDebug), 0x1);
+    assert_eq!(c.take_injection(), None);
 }
 
 #[test]
-fn a_delivery_discards_a_pending_debug_exception_but_a_software_one_in_a_shadow_is_refused() {
+fn a_delivery_discards_a_pending_debug_exception() {
     let (mut b, _) = guest();
     let fault = Injection::Exception {
         vector: 14,
@@ -513,21 +543,10 @@ fn a_delivery_discards_a_pending_debug_exception_but_a_software_one_in_a_shadow_
     assert_eq!(b.take_debug(), OwnDebug::Discarded);
     assert_eq!((b.reg(Reg::PendingDebug), b.reg(Reg::Dr6)), (0, 0));
     assert_eq!(b.take_injection(), Some(fault));
-    // A software interrupt's redelivery discards it too, outside a shadow.
-    let int = Injection::Software {
-        vector: 0x80,
-        insn_len: 2,
-        exception: false,
-    };
+    // A software interrupt's redelivery discards it too.
     b.set_reg(Reg::PendingDebug, 0x10);
-    b.set_plan(both_windows(Some(int)));
+    b.set_plan(both_windows(Some(INT_80)));
     assert_eq!(b.take_debug(), OwnDebug::Discarded);
-    // In a shadow, the view can't tell MOV SS's, which keeps the #DB, from STI's, which drops it.
-    b.set_reg(Reg::PendingDebug, 0x10);
-    b.set_plan(both_windows(Some(int)));
-    b.set_blocking(true, false);
-    assert_eq!(b.take_debug(), OwnDebug::Refused);
-    assert_eq!(b.reg(Reg::PendingDebug), 0x10);
 }
 
 #[test]
@@ -573,15 +592,49 @@ fn a_delivery_discards_pending_bits_that_dr7_doesnt_enable() {
 }
 
 #[test]
-fn a_pending_debug_exception_in_a_shadow_with_nothing_planned_is_refused() {
+fn the_checks_refuse_a_debug_exception_that_is_pending_in_a_shadow() {
     let (mut b, _) = guest();
-    b.set_reg(Reg::PendingDebug, 0x10);
-    b.set_plan(both_windows(None));
-    // MOV SS's shadow holds the #DB for an instruction, and STI's doesn't: the view can't tell.
-    b.set_blocking(true, false);
-    assert_eq!(b.take_debug(), OwnDebug::Refused);
-    assert_eq!(b.reg(Reg::PendingDebug), 0x10);
+    let rflags = b.reg(Reg::Rflags);
+    // RFLAGS.TF, DR7, the pending debug exceptions, and whether the checks take them in a shadow.
+    let rows = [
+        (0, 0x400, 0, true),
+        (0x100, 0x400, 0, true),
+        (0x100, 0x400, 0x10, false),
+        (0, 0x400, 0x10, false),
+        // Breakpoint 0, which DR7 enables, or doesn't, so that no entry delivers it.
+        (0, 0x401, 0x1, false),
+        (0, 0x400, 0x1, true),
+    ];
+    for (tf, dr7, pending, taken) in rows {
+        b.set_reg(Reg::Rflags, rflags | tf);
+        b.set_reg(Reg::Dr7, dr7);
+        b.set_reg(Reg::PendingDebug, pending);
+        // The view can't tell MOV SS's shadow, which holds the #DB back, from STI's, which doesn't,
+        // whatever goes in. Without a shadow, the checks take each of them.
+        for inject in [
+            None,
+            Some(INT_80),
+            Some(Injection::Interrupt { vector: 0x20 }),
+        ] {
+            b.set_plan(both_windows(inject));
+            b.set_blocking(true, false);
+            assert_eq!(b.check(&caps()), taken, "{tf:#x} {dr7:#x} {pending:#x}");
+            b.set_blocking(false, false);
+            assert!(b.check(&caps()), "{tf:#x} {dr7:#x} {pending:#x}");
+        }
+    }
 }
+
+#[test]
+fn a_disabled_breakpoint_pending_in_a_shadow_is_discarded() {
+    let (mut b, _) = guest();
+    b.set_reg(Reg::PendingDebug, 0x1);
+    b.set_plan(both_windows(None));
+    b.set_blocking(true, false);
+    assert_eq!(b.take_debug(), OwnDebug::Discarded);
+    assert_eq!((b.reg(Reg::PendingDebug), b.take_injection()), (0, None));
+}
+
 /// `caps`, with the next-RIP save if `nrips` (Fn8000_000A_EDX[3]).
 fn caps_with_nrips(nrips: bool) -> SvmCaps {
     SvmCaps {

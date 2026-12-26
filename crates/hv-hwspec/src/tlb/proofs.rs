@@ -348,6 +348,88 @@ pub proof fn lemma_eviction_keeps_clean(pre: TlbState, post: TlbState, rta: Phys
         post.combined.contains(c) ==> pre.combined.contains(c));
 }
 
+/// Whether every combined mapping that `tlb` caches is tagged with a nonzero VPID in `vpids`, as
+/// for the VP tags under which hv-virt's `Processor::linear` says a processor may cache
+/// guest-linear translations. With "enable VPID" 1, a VM entry needs a nonzero VPID (§29.2.1.1).
+pub open spec fn vpids_within(tlb: TlbState, vpids: Set<u64>) -> bool {
+    forall|c: CombinedCached| #[trigger]
+        tlb.combined.contains(c) ==> c.vpid != 0 && vpids.contains(c.vpid as u64)
+}
+
+/// A processor that runs with a nonzero VPID caches combined mappings only under it, so filling
+/// its cache adds at most that VPID.
+pub proof fn lemma_fill_keeps_within(
+    mem: PhysMem,
+    caps: EptCaps,
+    ctx: TlbContext,
+    pre: TlbState,
+    post: TlbState,
+    vpids: Set<u64>,
+)
+    requires
+        tlb_fill(mem, caps, ctx, pre, post),
+        vpids_within(pre, vpids),
+        ctx.vpid != 0,
+    ensures
+        vpids_within(post, vpids.insert(ctx.vpid as u64)),
+{
+    if !exists|c: GuestPhysCached| #[trigger]
+        ept_may_cache(mem, caps, pre.guest_phys, ctx.eptp, c) && post == (TlbState {
+            guest_phys: pre.guest_phys.insert(c),
+            ..pre
+        }) {
+        let c = choose|c: CombinedCached| #[trigger]
+            combined_may_cache(mem, caps, pre, ctx, c) && post == TlbState {
+                combined: pre.combined.insert(c),
+                ..pre
+            };
+        assert(combined_usable(c, ctx));
+    }
+}
+
+/// Evictions and invalidations only remove mappings, so they keep the VPIDs within what they were:
+/// INVEPT's single-context type, and VM entries and exits, included.
+pub proof fn lemma_eviction_keeps_within(pre: TlbState, post: TlbState, vpids: Set<u64>)
+    requires
+        tlb_evicts(pre, post),
+        vpids_within(pre, vpids),
+    ensures
+        vpids_within(post, vpids),
+{
+    assert(forall|c: CombinedCached| #[trigger]
+        post.combined.contains(c) ==> pre.combined.contains(c));
+}
+
+/// INVVPID of the single-context type drops its VPID, and the all-context type every nonzero one,
+/// so either drops `t` if it names it.
+pub proof fn lemma_invvpid_drops_within(
+    pre: TlbState,
+    post: TlbState,
+    kind: InvvpidType,
+    vpid: u16,
+    la: LinearAddr,
+    vpids: Set<u64>,
+    t: u64,
+)
+    requires
+        vpids_within(pre, vpids),
+        invvpid(pre, post, kind, vpid, la),
+        kind is AllContext || (kind is SingleContext && t == vpid as u64),
+    ensures
+        vpids_within(post, vpids.remove(t)),
+{
+    lemma_eviction_keeps_within(pre, post, vpids);
+}
+
+/// INVEPT of the all-context type leaves no combined mapping, under any VPID.
+pub proof fn lemma_invept_all_drops_within(pre: TlbState, post: TlbState, eptp: u64)
+    requires
+        invept(pre, post, InveptType::AllContext, eptp),
+    ensures
+        vpids_within(post, Set::empty()),
+{
+}
+
 /// Whether a walk from the EPT root that `eptp` locates reaches cached mapping `c`, for some
 /// guest-physical address that `eptp` can translate.
 pub open spec fn root_reaches(mem: PhysMem, caps: EptCaps, eptp: u64, c: GuestPhysCached) -> bool {

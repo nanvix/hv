@@ -16,10 +16,9 @@ pub struct RegisterName(pub u32);
 impl RegisterName {
     /// TLFS `HV_X64_INTERNAL_ACTIVITY_REGISTER`: bit 0, waiting for a SIPI; bit 1, halted; bit
     /// 2, idle. In v0 the VMM keeps these states itself (it doesn't dispatch such a VP), so the
-    /// register reads as zero and takes only zero. Writing it makes a VP that a triple fault shut
-    /// down active again, as a reset does. In a stage B partition, hv keeps the first two states,
-    /// so the register takes 0, bit 0, or bit 1, and a write clears an INIT or a SIPI that the VP
-    /// latched.
+    /// register reads as zero and takes only zero. Writing it makes a shut-down VP active again, as
+    /// a reset does. In a stage B partition, hv keeps the first two states, so the register takes 0,
+    /// bit 0, or bit 1, and a write clears an INIT or a SIPI that the VP latched.
     pub const INTERNAL_ACTIVITY_STATE: Self = Self(0x0000_0004);
     /// The [`PendingInterruption`] that hv delivers at the VP's next entry, such as one whose
     /// delivery an exit interrupted. Its type can be any of the TLFS's, 0 to 6: an exit can
@@ -46,10 +45,11 @@ impl RegisterName {
     /// shadow or a halt held back when it exited, such as a single step over `MOV SS`. hv sets the
     /// single-step bit itself when it completes an instruction for a VP whose RFLAGS.TF is set, as
     /// the processor would, and no other write changes the register implicitly. With an interrupt
-    /// shadow, VM entry needs the single-step bit set exactly when RFLAGS.TF is (and the guest's
-    /// IA32_DEBUGCTL.BTF clear), so `DISPATCH_VP` fails with `INVALID_REGISTER_VALUE` otherwise. A
-    /// VMM that saves and restores a VP's registers saves and restores this one too. It resets to
-    /// zero, and INIT clears it.
+    /// shadow, VM entry on Intel needs the single-step bit set exactly when RFLAGS.TF is (and the
+    /// guest's IA32_DEBUGCTL.BTF clear), so `DISPATCH_VP` fails with `INVALID_REGISTER_VALUE`
+    /// otherwise. On AMD, with an interrupt shadow, it fails so if the register holds a single step,
+    /// or a breakpoint that DR7 enables. A VMM that saves and restores a VP's registers saves and
+    /// restores this one too. It resets to zero, and INIT clears it.
     pub const PENDING_DEBUG_EXCEPTION: Self = Self(0x0001_0007);
 
     pub const RAX: Self = Self(0x0002_0000);
@@ -174,6 +174,46 @@ impl RegisterName {
     /// TLFS's VP index and reference counter registers aren't hv's: a VMM knows its VPs' indexes,
     /// and derives reference time from the TSC offset.
     pub const REFERENCE_TSC: Self = Self(0x0009_0017);
+    /// hv's own register, which no TLFS name can be: the TLFS numbers its names by class in bits
+    /// 31:16, and its classes stop below 0010h, so bit 31 marks hv's names. Bit 0 says that a
+    /// stage B VP's [`Self::PENDING_INTERRUPTION`] is the PIC's: an external interrupt that hv
+    /// took from the run page's injection, whose delivery an exit cut short. An exit that
+    /// displaces such a delivery gives its vector back to the run page's injection, not to the
+    /// vLAPIC's IRR, unless the VMM left another vector there, which keeps its place: then the
+    /// displaced one is lost. Bits 127:1 are reserved. It reads 0 while the pending interruption is
+    /// the vLAPIC's, as one that the VMM sets is, or while nothing is pending. A stage B VP's
+    /// `SetVpRegisters` takes 0, or 1 while the pending interruption, as the call's earlier pairs
+    /// left it, is an external interrupt from vector 16, and a later pair for the pending
+    /// interruption clears it, so a VMM restores the pending interruption first, then this
+    /// register; a stage A VP's register calls fail it with `UNKNOWN_REGISTER_NAME`.
+    pub const PENDING_INTERRUPTION_ORIGIN: Self = Self(0x8001_0002);
+    /// hv's own register, as [`Self::PENDING_INTERRUPTION_ORIGIN`] is: the events with vectors 0 to
+    /// 127 that hv holds for a stage A VP, as [`HeldEvents`]. [`Self::HELD_EVENTS1`] has those with
+    /// vectors 128 to 255. hv holds an event from when it takes it, with `ASSERT_INTERRUPT` or from
+    /// the run page's injection as a dispatch starts, until it injects it. If an exit then cuts the
+    /// delivery short, the event is the VP's [`Self::PENDING_INTERRUPTION`]. If an exception that hv
+    /// raises or reflects goes ahead of an NMI or an external interrupt that is pending there, even
+    /// one that the VMM set, hv holds that event again. A write replaces the events with the
+    /// register's vectors, and no others, so a VMM drops all of them with zeros in both registers.
+    /// It doesn't change the run page's injection, which hv takes at the next dispatch. A value that
+    /// sets a reserved bit fails with `INVALID_REGISTER_VALUE`. A stage B VP's register calls fail
+    /// both names with `UNKNOWN_REGISTER_NAME`, since hv's local APIC holds its interrupts. An hv has
+    /// both registers if its discovery leaf `LEAF_FEATURES` reports `Features::HELD_EVENTS`.
+    pub const HELD_EVENTS0: Self = Self(0x8001_0004);
+    /// The events with vectors 128 to 255 that hv holds for a stage A VP, as
+    /// [`Self::HELD_EVENTS0`].
+    pub const HELD_EVENTS1: Self = Self(0x8001_0005);
+    /// hv's own register, as [`Self::PENDING_INTERRUPTION_ORIGIN`] is: the INIT and the SIPI that
+    /// wait for a stage B VP's next dispatch, as [`LatchedInitSipi`]. hv latches each when an IPI
+    /// sends it. The dispatch applies the INIT first, and then the SIPI, if the VP waits for one. No
+    /// other register or state shows them, so a VMM that saves a VP saves this register too. A write
+    /// replaces both, so zero drops them. A write of [`Self::INTERNAL_ACTIVITY_STATE`] or of the
+    /// `APIC` state clears both, so a VMM restores those first, then this register. A value that sets
+    /// a reserved bit, or a vector without a SIPI, fails with `INVALID_REGISTER_VALUE`. Zero when the
+    /// VP is created. A stage A VP's register calls fail the name with `UNKNOWN_REGISTER_NAME`, since
+    /// its VMM keeps its INITs and SIPIs. An hv has the register if its discovery leaf
+    /// `LEAF_FEATURES` reports `Features::LATCHED_INIT_SIPI`.
+    pub const LATCHED_INIT_SIPI: Self = Self(0x8001_0006);
 }
 
 /// An entry of `SET_VP_REGISTERS`: TLFS `HV_REGISTER_ASSOC`.
@@ -288,6 +328,35 @@ impl PendingDebugException {
     pub const SINGLE_STEP: u64 = 1 << 4;
 }
 
+/// Half of the events that hv holds for a stage A VP, by vector: bit `v` of
+/// [`RegisterName::HELD_EVENTS0`] is vector `v`'s event, and bit `v` of
+/// [`RegisterName::HELD_EVENTS1`] is vector `128 + v`'s. Vector 2's event is an NMI, and those from
+/// vector 16 on are fixed interrupts.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeldEvents(pub u128);
+
+impl HeldEvents {
+    /// The NMI, in the first register.
+    pub const NMI: u128 = 1 << 2;
+    /// The first register's reserved bits, which are zero: hv holds no event with vector 0, 1, or 3
+    /// to 15. The second has none.
+    pub const RESERVED: u128 = 0xfffb;
+}
+
+/// The INIT and the SIPI that wait for a stage B VP's next dispatch
+/// ([`RegisterName::LATCHED_INIT_SIPI`]). Bit 0: the INIT; bit 1: the SIPI; bits 15:8: the SIPI's
+/// vector, zero without a SIPI. The other bits are zero.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LatchedInitSipi(pub u128);
+
+impl LatchedInitSipi {
+    pub const INIT: u128 = 1 << 0;
+    pub const SIPI: u128 = 1 << 1;
+    pub const VECTOR_SHIFT: u32 = 8;
+}
+
 const _: () = {
     assert!(size_of::<RegisterName>() == 4);
     assert!(size_of::<RegisterAssoc>() == 32 && align_of::<RegisterAssoc>() == 16);
@@ -297,6 +366,8 @@ const _: () = {
     assert!(size_of::<InterruptState>() == 8);
     assert!(size_of::<PendingException>() == 16);
     assert!(size_of::<PendingDebugException>() == 8);
+    assert!(size_of::<HeldEvents>() == 16);
+    assert!(size_of::<LatchedInitSipi>() == 16);
 };
 
 #[cfg(test)]

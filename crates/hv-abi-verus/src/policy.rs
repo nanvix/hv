@@ -24,7 +24,7 @@ pub const MSR_POLICY_MAX: u32 = 510;
 
 pub const HYPERCALL_POLICY_MAX: u32 = 2040;
 
-pub const HANDLEABLE_MSRS: [u32; 19] = [
+pub const HANDLEABLE_MSRS: [u32; 53] = [
     0x174,
     0x175,
     0x176,
@@ -44,6 +44,40 @@ pub const HANDLEABLE_MSRS: [u32; 19] = [
     0x49,
     0x4000_0000,
     0x4000_0001,
+    0x4000_0002,
+    0x4000_0022,
+    0x4000_0020,
+    0x4000_0021,
+    0xfe,
+    0x200,
+    0x201,
+    0x202,
+    0x203,
+    0x204,
+    0x205,
+    0x206,
+    0x207,
+    0x208,
+    0x209,
+    0x20a,
+    0x20b,
+    0x20c,
+    0x20d,
+    0x20e,
+    0x20f,
+    0x250,
+    0x258,
+    0x259,
+    0x268,
+    0x269,
+    0x26a,
+    0x26b,
+    0x26c,
+    0x26d,
+    0x26e,
+    0x26f,
+    0x2ff,
+    0xc001_0010,
 ];
 
 pub const LEAF_1_FEATURES: [u32; 4] = [0, 0, 0x77ff_ffff, 0xffff_ffff];
@@ -61,6 +95,8 @@ pub const LEAF_8000_0008_FEATURES: [u32; 4] = [0, 0xffff_ffff, 0, 0];
 pub const XSAVE_COMPONENTS: u64 = 0x2e7;
 
 pub const LEAF_1_OFFERED: [u32; 4] = [0, 0, 0x76fa_3203, 0x1f8b_fbff];
+
+pub const LEAF_1_APIC: [u32; 4] = [0, 0, 0x0100_0000, 0];
 
 pub const LEAF_7_0_OFFERED: [u32; 4] = [0, 0xfdbf_2ff9, 0x1a41_5f4f, 0x8c81_4d1c];
 
@@ -104,11 +140,45 @@ pub const VP_INDEX_MSRS: [u32; 2] = [0x4000_0002, 0x4000_0022];
 /// hypercalls.
 pub const REFERENCE_TIME_MSRS: [u32; 2] = [0x4000_0020, 0x4000_0021];
 
+/// `FAST_PATHS[5].msrs`, IA32_MTRRCAP's, the MTRRs', and SYSCFG's. It has no hypercalls.
+pub const MTRR_MSRS: [u32; 30] = [
+    0xfe,
+    0x200,
+    0x201,
+    0x202,
+    0x203,
+    0x204,
+    0x205,
+    0x206,
+    0x207,
+    0x208,
+    0x209,
+    0x20a,
+    0x20b,
+    0x20c,
+    0x20d,
+    0x20e,
+    0x20f,
+    0x250,
+    0x258,
+    0x259,
+    0x268,
+    0x269,
+    0x26a,
+    0x26b,
+    0x26c,
+    0x26d,
+    0x26e,
+    0x26f,
+    0x2ff,
+    0xc001_0010,
+];
+
 /// Each fast path's `needs`, as its bits.
-pub const FAST_PATH_NEEDS: [u32; 5] = [0, 1, 1, 0, 0];
+pub const FAST_PATH_NEEDS: [u32; 6] = [0, 1, 1, 0, 0, 0];
 
 /// Each fast path's `needs_apic`.
-pub const FAST_PATH_NEEDS_APIC: [bool; 5] = [false, false, true, false, false];
+pub const FAST_PATH_NEEDS_APIC: [bool; 6] = [false, false, true, false, false, false];
 
 } // verus!
 
@@ -140,6 +210,7 @@ const _: () = {
             hv_abi::policy::LEAF_8000_0008_FEATURES,
         ),
         (LEAF_1_OFFERED, hv_abi::policy::LEAF_1_OFFERED),
+        (LEAF_1_APIC, hv_abi::policy::LEAF_1_APIC),
         (LEAF_7_0_OFFERED, hv_abi::policy::LEAF_7_0_OFFERED),
         (LEAF_7_1_OFFERED, hv_abi::policy::LEAF_7_1_OFFERED),
         (LEAF_7_2_OFFERED, hv_abi::policy::LEAF_7_2_OFFERED),
@@ -212,5 +283,11 @@ const _: () = {
             i += 1;
         }
         k += 1;
+    }
+    assert!(paths[5].hypercalls.is_empty() && paths[5].msrs.len() == MTRR_MSRS.len());
+    let mut i = 0;
+    while i < MTRR_MSRS.len() {
+        assert!(paths[5].msrs[i] == MTRR_MSRS[i]);
+        i += 1;
     }
 };

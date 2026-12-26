@@ -17,21 +17,24 @@ use hv_abi_verus::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::Status;
+#[cfg(verus_only)]
+use hv_abi_verus::hypercall::status;
 use hv_abi_verus::memory::Access;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{Inputs, decode, generic_failure, root_ram};
-#[cfg(verus_only)]
-use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Rep, StatsScope, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::{inv, inv_tlbs};
+use hv_spec::prim::VpIndex;
 #[cfg(verus_only)]
 use hv_spec::prim::{CpuId, VpRef};
-use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::TlbEntry;
+use hv_spec::state::{State, Vp};
+#[cfg(verus_only)]
+use hv_spec::system::lock::runs_settle;
 
 use crate::page::Page;
 use crate::vmcall::VmcallRegs;
@@ -41,8 +44,47 @@ pub mod spec;
 
 verus! {
 
+/// A receiver's hold in a VMCALL: its position among the call's holds, and the VP before and after
+/// it, as hv-spec's `hypercall::interrupt::scan::Hold` has them (`spec::model`), which plain builds
+/// don't compile.
+pub ghost struct Hold {
+    pub at: nat,
+    pub before: Vp,
+    pub after: Vp,
+}
+
+/// The holds of a VMCALL's receivers, by VP index, which T7 takes
+/// (`hv_spec::theorems::t7_hypercall_correctness`): those of a finalized child's
+/// AssertVirtualInterrupt (0303h), and none for any other call.
+pub type Holds = Map<VpIndex, Hold>;
+
+/// What a VP call returns (`VpCalls::vp_call`): its status, the length of its output, the state
+/// after it as the components hold it, its output, the state that it ran in, the state after it, and
+/// its receivers' holds.
+pub type VpCallResult = (
+    Status,
+    usize,
+    Ghost<State>,
+    Ghost<Output>,
+    Ghost<State>,
+    Ghost<State>,
+    Ghost<Holds>,
+);
+
+/// One of hv's copies to the root's memory (`RootPages::copy_out`): `bytes`, at offset `at` of
+/// frame `frame`.
+pub ghost struct RootCopy {
+    pub frame: u64,
+    pub at: nat,
+    pub bytes: Seq<u8>,
+}
+
 /// hv's state, as the components that handle the calls hold it.
 pub trait Model {
+    /// hv's copies to the root's pages, oldest first: a ghost log, to which only
+    /// [`RootPages::copy_out`] adds, and which every other call keeps.
+    spec fn copies(&self) -> Seq<RootCopy>;
+
     /// The components' state refines abstract state `s` in the parts that they own, between
     /// calls. The root's VP registers, which a VMCALL's return changes, aren't among them.
     spec fn refines(&self, s: State) -> bool;
@@ -74,15 +116,6 @@ pub trait Model {
     /// keeps it, and so does a whole VMCALL ([`crate::vmcall::handle`]).
     spec fn kept(&self, old: &Self) -> bool;
 
-    /// hv runs no stage B partition yet (`Platform::apic`): the components refine only states
-    /// whose platform lacks it, so CreatePartition takes stage B's flag as a reserved one.
-    proof fn lemma_stage_a(&self, s: State)
-        requires
-            self.refines(s),
-        ensures
-            !s.platform.apic,
-    ;
-
     /// The components keep their own state.
     proof fn lemma_kept_refl(&self)
         ensures
@@ -101,25 +134,33 @@ pub trait Model {
 
 /// The partition calls (class 0). Partitions are named by ID, as hv-abi's `PartitionId`.
 pub trait PartitionCalls: Model {
-    /// Creates a child in setup, and returns its ID.
-    fn create_partition(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Status>, Ghost<State>))
+    /// Creates a child in setup, a stage B one if `apic`, CreatePartition's stage B flag, and
+    /// returns its ID. On a platform that runs no stage B partition (`Platform::apic`), the flag
+    /// fails with INVALID_PARAMETER and changes nothing, as hv-spec's decoding refuses it there.
+    fn create_partition(&mut self, pre: Ghost<State>, apic: bool) -> (r: (
+        Result<u64, Status>,
+        Ghost<State>,
+    ))
         requires
             old(self).refines(pre@),
             inv(pre@),
         ensures
             final(self).refines(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
+            apic && !pre@.platform.apic ==> r.0 == Err::<u64, Status>(status::INVALID_PARAMETER)
+                && r.1@ == pre@,
             match r.0 {
                 Ok(id) => spec::simple_ok(
                     pre@,
                     r.1@,
-                    Call::CreatePartition { apic: false },
+                    Call::CreatePartition { apic },
                     Output::Partition { id: id as nat },
                 ),
                 Err(status) => spec::simple_failed(
                     pre@,
                     r.1@,
-                    Call::CreatePartition { apic: false },
+                    Call::CreatePartition { apic },
                     status,
                 ),
             },
@@ -136,6 +177,7 @@ pub trait PartitionCalls: Model {
         ensures
             final(self).refines(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let call = Call::DeletePartition { partition: partition as nat };
                 match r.0 {
@@ -177,6 +219,7 @@ pub trait PartitionCalls: Model {
         ensures
             final(self).refines(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let call = Call::SetProperty {
                     partition: partition as nat,
@@ -201,6 +244,7 @@ pub trait PartitionCalls: Model {
         ensures
             final(self).refines(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let call = Call::FinalizePartition { partition: partition as nat };
                 match r.0 {
@@ -221,6 +265,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(s@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
     ;
 
     /// Ends the reps of one execution of a rep call, before hv returns to the root: the work that
@@ -232,6 +277,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines(s@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
     ;
 
     /// Moves root frame `frame` into hv's pool.
@@ -242,6 +288,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let rep = Rep::Deposit { frame: frame as nat };
                 match r.0 {
@@ -259,6 +306,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             match r.0 {
                 Ok(frame) => spec::rep_ok(
                     pre@,
@@ -288,6 +336,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let rep = Rep::MapGpa {
                     partition: partition as nat,
@@ -315,6 +364,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let rep = Rep::UnmapGpa { partition: partition as nat, gfn: gfn as nat, large };
                 match r.0 {
@@ -340,6 +390,7 @@ pub trait MemoryCalls: Model {
         ensures
             final(self).refines_reps(r.1@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             ({
                 let rep = Rep::ProtectGpa {
                     partition: partition as nat,
@@ -390,9 +441,15 @@ pub trait VpCalls: Model {
     /// it, its output, the state that it ran in, and the state after it. The state that it ran in
     /// is `pre` with the VPs that other CPUs ran meanwhile as the call found them, since the call
     /// holds no VP that runs. The components' state after it is the state after it, or that state
-    /// with the VPs that other CPUs run as the components last saw them: a call that finds its VP
-    /// running fails, and leaves the components as they were. The call decodes from some copy of
-    /// the other pages that it reads.
+    /// with the VPs that other CPUs run as the components last saw them, which keeps the invariant
+    /// (hv-spec's `system::lock::runs_lag`): a call that finds its VP running fails, and leaves the
+    /// components as they were. The call decodes from some copy of the other pages that it reads.
+    /// It also returns its receivers' holds, which only a finalized child's AssertVirtualInterrupt
+    /// (0303h) has. That call is instead hv-spec's execution of it with those holds
+    /// (`vmcall::spec::scan_ran`), possibly none, from the state that it ran in to the state after
+    /// it, before hv returns to the root, from where other CPUs' runs reach the components' state
+    /// after it, as long as the CPU runs the root at CPL 0, as `execution` needs and
+    /// `vmcall::proofs::lemma_t7` supplies.
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
@@ -400,10 +457,11 @@ pub trait VpCalls: Model {
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>))
+    ) -> (r: VpCallResult)
         requires
             old(self).refines(pre@),
             inv(pre@),
+            pre@.cpus.contains_key(cpu as nat),
             spec::vp_class(regs.rcx),
             forall|i: Inputs|
                 i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
@@ -411,30 +469,16 @@ pub trait VpCalls: Model {
         ensures
             final(self).refines(r.2@),
             final(self).kept(old(self)),
+            final(self).copies() == old(self).copies(),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, cpu as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu as nat),
-            exists|i: Inputs|
-                {
-                    &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
-                    &&& i.page == input@
-                    &&& crate::call::spec::simple_ran(
-                        r.4@,
-                        r.5@,
-                        #[trigger] decode(r.4@, i),
-                        r.0,
-                        r.3@,
-                    )
-                    &&& crate::call::spec::simple_wrote(
-                        r.4@,
-                        i,
-                        decode(r.4@, i),
-                        r.0,
-                        r.3@,
-                        final(output)@,
-                        r.1 as nat,
-                    )
-                },
+            spec::vp_single(cpu as nat, regs, input@, final(output)@, r) || spec::vp_scanned(
+                cpu as nat,
+                regs,
+                input@,
+                final(output)@,
+                r,
+            ),
     ;
 }
 
@@ -456,14 +500,25 @@ pub trait DiagCalls: Model {
             spec::log_read(self.log(), position, old(out)@, at as nat, final(out)@, r),
     ;
 
-    /// hv's counters.
-    fn hv_stats(&self) -> HvStats;
+    /// hv's counters, which count state `pre` (`spec::hv_counted`).
+    fn hv_stats(&self, pre: Ghost<State>) -> (stats: HvStats)
+        requires
+            self.refines(pre@),
+        ensures
+            spec::hv_counted(pre@, stats),
+    ;
 
     /// hv's VM exits by basic exit reason, from the root's VPs and from the children's.
     fn exit_stats(&self) -> ExitStats;
 
-    /// The census of the frames that hv's frame table covers, by owner.
-    fn frame_stats(&self) -> FrameStats;
+    /// The census of the frames that hv's frame table covers, by owner, in state `pre`
+    /// (`spec::frames_counted`).
+    fn frame_stats(&self, pre: Ghost<State>) -> (stats: FrameStats)
+        requires
+            self.refines(pre@),
+        ensures
+            spec::frames_counted(pre@, stats),
+    ;
 
     /// The counters of child `partition`.
     fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> (r: Result<
@@ -479,7 +534,11 @@ pub trait DiagCalls: Model {
                     scope: StatsScope::Partition { partition: partition as nat },
                 };
                 match r {
-                    Ok(_) => valid(pre@, call),
+                    Ok(stats) => valid(pre@, call) && spec::partition_counted(
+                        pre@,
+                        partition as nat,
+                        stats,
+                    ),
                     Err(status) => spec::simple_failed(pre@, pre@, call, status),
                 }
             }),
@@ -514,18 +573,25 @@ pub trait RootPages: Model {
             ram == root_ram(pre@, frame as nat),
     ;
 
+    /// hv read `bytes` from frame `frame` of the root's memory, each word once, while the
+    /// components held this state: a ghost predicate, which only [`RootPages::copy_in`] makes
+    /// true, as the glue promises (docs/TRUSTED.md, "hv's hypercall glue").
+    spec fn read(&self, frame: u64, bytes: Seq<u8>) -> bool;
+
     /// Copies frame `frame` into `page` if it's root RAM, and returns whether it is. The copy is
-    /// the snapshot that hv decodes and acts on, whatever the root writes to the frame meanwhile.
+    /// the snapshot that hv decodes and acts on, whatever the root writes to the frame meanwhile:
+    /// what hv read of the frame (`read`).
     fn copy_in(&self, pre: Ghost<State>, frame: u64, page: &mut Page) -> (copied: bool)
         requires
             self.refines(pre@),
         ensures
             copied == root_ram(pre@, frame as nat),
+            copied ==> self.read(frame, final(page)@),
             !copied ==> final(page)@ == old(page)@,
     ;
 
     /// Copies `page[at..at + len]` to the same bytes of frame `frame` if it's still root RAM, and
-    /// returns whether it is.
+    /// returns whether it is. The log of copies (`Model::copies`) grows by this one if it is.
     fn copy_out(
         &mut self,
         pre: Ghost<State>,
@@ -540,6 +606,13 @@ pub trait RootPages: Model {
         ensures
             final(self).refines(pre@),
             final(self).kept(old(self)),
+            final(self).copies() == if copied {
+                old(self).copies().push(
+                    RootCopy { frame, at: at as nat, bytes: page@.subrange(at as int, at + len) },
+                )
+            } else {
+                old(self).copies()
+            },
             copied == root_ram(pre@, frame as nat),
     ;
 }

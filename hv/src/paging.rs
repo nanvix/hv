@@ -100,11 +100,12 @@ pub fn enter(root: u64) {
     // nothing hv uses at a user address. Clearing CR4.PGE first drops every cached translation of
     // the entry tables, global ones included. The PAT value and EFER.NXE are what the entries'
     // memory types and no-execute bits assume, hv never writes to its read-only pages, and it has
-    // no user pages, which SMEP and SMAP would guard. The entry tables map everything through PAT
-    // entry 0, and so do hv's, which this PAT makes write-back, except the IOMMU's register
-    // windows: those stay uncacheable, as the MTRRs make device memory on the entry tables.
-    // Elsewhere the MTRRs decide every page's memory type, so a page that may hold dirty cache
-    // lines (write-back) stays write-back, and no cache needs flushing (SDM Vol. 3A §14.12.4).
+    // no user pages, which SMEP and SMAP would guard. The entry tables map all memory and the
+    // framebuffer through PAT entry 0, and so do hv's, which this PAT makes write-back: the MTRRs
+    // decide their types on both. What else hv maps, the IOMMU's register windows, stays
+    // uncacheable, as the MTRRs make device memory on the entry tables, and past the memory the
+    // pages themselves too. So a page that may hold dirty cache lines (write-back) stays
+    // write-back, and no cache needs flushing (SDM Vol. 3A §14.12.4).
     // Entries 4 and 5, which this PAT makes WC and WP for NPT's leaves, map nothing of either.
     unsafe {
         cr::write_cr4(cr4 & !CR4_PGE);
@@ -172,7 +173,7 @@ fn segments(boot: &BootInfo, layout: &Layout) -> Vec<Segment> {
 }
 
 /// The read-write, never executable mapping of `frames` at their identity addresses, through PAT
-/// entry 0, as every mapping of the entry tables is.
+/// entry 0, as the entry tables map all memory and the framebuffer.
 fn identity(frames: Frames) -> Segment {
     Segment {
         virt: frames.start * PAGE_SIZE,

@@ -3,7 +3,7 @@
 
 //! What the completion of an intercepted MSR access does (`msr_handled`).
 
-use hv_hwspec::svm::efer::{efer_after_write, efer_must_flush, efer_write_faults};
+use hv_hwspec::svm::efer::{efer_after_write, efer_write_faults};
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::Exit;
 use hv_virt::guest::Reg;
@@ -56,14 +56,45 @@ pub open spec fn debugctl_written(g: Guest, len: u8) -> Guest {
     completed(g, len).with_reg(Reg::DebugCtl, edx_eax(g))
 }
 
+/// Whether the completion of an access to `msr` in block `b`, a write if `write`, raises #GP(0)
+/// (`msr_handled`): a WRMSR of IA32_DEBUGCTL with a bit but BTF, or of IA32_EFER that faults.
+pub open spec fn raises(b: Block, msr: u32, write: bool) -> bool {
+    let g = b.guest();
+    &&& completes(b, msr, write)
+    &&& if msr == DEBUGCTL {
+        edx_eax(g) & !DEBUGCTL_BTF != 0
+    } else {
+        write && faults(g, b.efer_bits())
+    }
+}
+
+/// Block `b`'s guest once the backend completes an access to `msr`, a write if `write`, of `len`
+/// bytes (`msr_handled`), or None where it doesn't: the access exits (`completes`), raises #GP(0)
+/// (`raises`), or gives a child's VP a bit of IA32_DEBUGCTL that it lacks.
+pub open spec fn done(b: Block, msr: u32, write: bool, len: u8) -> Option<Guest> {
+    let g = b.guest();
+    if !completes(b, msr, write) || raises(b, msr, write) {
+        None
+    } else if msr == DEBUGCTL {
+        if b.placement().child && edx_eax(g) & !g.reg(Reg::DebugCtl) != 0 {
+            None
+        } else {
+            Some(debugctl_written(g, len))
+        }
+    } else if write {
+        Some(written(g, len))
+    } else {
+        Some(read(g, len))
+    }
+}
+
 /// What the completion of an intercepted access to `msr`, a write if `write`, of `len` bytes,
 /// does to block `old`, giving `new`, by its result `h`: the interface's MSR exit, but for an
 /// access that the backend completes (`completes`).
 /// - IA32_DEBUGCTL's WRMSR raises #GP(0) for a value with a bit but BTF, reports an unsupported
 ///   exit for one that gives a child's VP a bit that it lacks, and completes otherwise.
 /// - IA32_EFER's RDMSR completes; its WRMSR raises #GP(0) where it faults for the features of the
-///   block's `efer_bits`, and completes otherwise, with a fresh ASID at the next entry where it
-///   changes NXE, LMA, or LME.
+///   block's `efer_bits`, and completes otherwise.
 pub open spec fn msr_handled(
     old: Block,
     new: Block,
@@ -88,10 +119,7 @@ pub open spec fn msr_handled(
     } else if faults(g, old.efer_bits()) {
         h == (Handled::Raise { vector: 13, error_code: Some(0) })
     } else {
-        &&& h is Completed
-        &&& new.guest() == written(g, len)
-        &&& efer_must_flush(g.reg(Reg::Efer), new.guest().reg(Reg::Efer))
-            ==> new.asid_flush_requested()
+        h is Completed && new.guest() == written(g, len)
     }
 }
 

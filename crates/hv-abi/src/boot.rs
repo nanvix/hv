@@ -10,12 +10,14 @@
 //!   [`EntryState::stack`] minus 8 and points at a zero return address, as if hv's entry point had
 //!   been called. The other general-purpose registers are undefined.
 //! - `CR3` points at the initial page tables ([`EntryState::page_tables`]), with 4-level paging:
-//!   - `[0, EntryState::identity_end)` is identity-mapped with 2 MiB pages, read-write and
-//!     executable;
+//!   - `[0, EntryState::identity_end)` is identity-mapped, read-write and executable, with 2 MiB
+//!     pages, but for the gigabytes past the first 4 that hold neither memory nor the framebuffer:
+//!     a 1 GiB page may map each of those;
 //!   - hv's image is mapped at its link addresses with 4 KiB pages, writable only where its ELF
 //!     segment is;
-//!   - every mapping is supervisor-only and uses PAT entry 0 (write-back unless the firmware
-//!     changed it), so the MTRRs decide memory types.
+//!   - every mapping is supervisor-only. The 1 GiB pages use PAT entry 3, and exist only where the
+//!     firmware left it UC. All others use entry 0 (write-back unless the firmware changed it), so
+//!     that the MTRRs decide their memory types.
 //! - The rest of `CR0`, `CR4`, and `EFER`, and `GDTR`, `IDTR`, and the segment registers, are as the
 //!   firmware left them. The firmware's GDT and IDT live in boot-services memory, so hv installs its
 //!   own before it reuses that memory or takes an exception.
@@ -31,7 +33,7 @@
 pub const BOOT_INFO_MAGIC: u64 = u64::from_le_bytes(*b"hvbootin");
 
 /// [`BootInfo::version`] of the layout in this module.
-pub const BOOT_INFO_VERSION: u32 = 5;
+pub const BOOT_INFO_VERSION: u32 = 6;
 
 /// The UEFI page size: the unit of memory-map descriptors and of hvloader's allocations.
 pub const PAGE_SIZE: u64 = 4096;
@@ -45,11 +47,11 @@ pub const DEFAULT_PARTITIONS: u32 = 256;
 pub const MAX_PARTITIONS: u32 = 0x4000;
 
 /// The bytes of the boot pool that hv sets aside for each partition that it can host: the slots
-/// of the partition's VPs in the directory that DispatchVp reads without a lock, about 72 KiB, each
+/// of the partition's VPs in the directory that DispatchVp reads without a lock, about 84 KiB, each
 /// with the lock of a stage B VP's APIC side, whether or not the partition is a stage B one; the VP
-/// port's entries for them, 28 KiB (256 entries of 112 bytes); and the partition's state in the EPT
+/// port's entries for them, 32 KiB (256 entries of 128 bytes); and the partition's state in the EPT
 /// invalidation protocol, the partition table, and the VP port.
-pub const PARTITION_BYTES: u64 = 104 << 10;
+pub const PARTITION_BYTES: u64 = 120 << 10;
 
 /// The bytes of the boot pool that hv sets aside for the hv-ctl device: its ECAM range, a
 /// 1-MiB-aligned MiB, and its register window, an 8-KiB-aligned 8 KiB, with what their alignment
@@ -88,6 +90,8 @@ pub struct BootInfo {
     pub root: RootPayloads,
     /// Development-only settings that weaken hv's protections.
     pub unsafe_settings: UnsafeSettings,
+    /// Settings that choose how hv runs.
+    pub settings: Settings,
 }
 
 /// A physical memory range, `[base, base + size)`.
@@ -317,14 +321,45 @@ impl UnsafeSettings {
     /// `unsafe_vtd_without_catch_all` in `hv.toml`: hv starts even if no VT-d unit has
     /// INCLUDE_PCI_ALL set. Then a device that no unit's device scope lists, such as one added
     /// later, does DMA without translation and can reach any memory, hv's included. QEMU's
-    /// intel-iommu lists its devices explicitly.
+    /// intel-iommu lists its devices explicitly. hv also starts where the DMAR leaves out one of
+    /// the processor's own units whose device is there, such as the graphics', where one of these
+    /// is off, or where hv can't tell where they are. Then the DMA of the devices behind such a unit
+    /// may go untranslated.
     pub const VTD_WITHOUT_CATCH_ALL: u32 = 1 << 0;
     /// `unsafe_unlocked_platform` in `hv.toml`: hv starts even if it can't tell that firmware
     /// closed the platform's lock bits, on a host bridge whose locks it doesn't know or with a lock
     /// left open. Then the root may remap memory around hv, or write SMM code, which runs above
-    /// hv. QEMU's q35 has none of these locks. hv also takes an AMD IOMMU whose capability block
-    /// doesn't lock, with Enable clear after hv writes it, as on QEMU's AMD IOMMU.
+    /// hv. QEMU's q35 has none of these locks. hv also starts where the firmware doesn't vouch for
+    /// its SMI handlers, through which the root may then reach hv's memory: OVMF's WSMT, if it has
+    /// one, lacks a flag. It starts where firmware left on a CPU feature that writes memory by
+    /// itself, wherever firmware told it to. Or where the firmware left the chipset's switch for
+    /// SMIs open, as OVMF does if it was built without SMM: the root may then have a handler change
+    /// hv's registers. And it takes an AMD IOMMU whose capability block doesn't lock, with Enable
+    /// clear after hv writes it, as on QEMU's AMD IOMMU.
     pub const UNLOCKED_PLATFORM: u32 = 1 << 1;
+    /// `unsafe_missing_microcode` in `hv.toml`: hv starts even on a CPU that's known to lack a fix
+    /// against a speculation vulnerability that affects it, most of which only microcode brings.
+    /// Then a child may read hv's memory, or another partition's, through the CPU's side channels.
+    /// Outer hypervisors hide some of the fixes from a nested hv, as on CI's hosted runners.
+    pub const MISSING_MICROCODE: u32 = 1 << 2;
+}
+
+/// Settings from `hv.toml` that choose how hv runs. Every flag is clear by default.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// The flags that `hv.toml` set, from the constants below; the other bits are zero.
+    pub flags: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+impl Settings {
+    /// `smt` in `hv.toml`: every hardware thread runs a root vCPU, the SMT siblings included,
+    /// instead of one thread per core while hv parks the others, where CPUID gives the SMT level.
+    /// Isolation between the partitions that a core's threads run then rests on the root's core
+    /// scheduling.
+    pub const SMT: u32 = 1 << 0;
 }
 
 const _: () = {
@@ -338,6 +373,7 @@ const _: () = {
     assert!(size_of::<EntryState>() == 48);
     assert!(size_of::<RootPayloads>() == 48);
     assert!(size_of::<UnsafeSettings>() == 8);
-    assert!(size_of::<BootInfo>() == 304);
+    assert!(size_of::<Settings>() == 8);
+    assert!(size_of::<BootInfo>() == 312);
     assert!(align_of::<BootInfo>() == 8);
 };

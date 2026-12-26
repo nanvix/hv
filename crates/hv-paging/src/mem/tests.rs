@@ -82,11 +82,11 @@ fn direct_ram_loads_words_at_their_address_plus_the_offset() {
     let ram = unsafe { DirectRam::new(base - 0x7000) };
     // SAFETY: words 3 and 511 are in the buffer.
     unsafe { words.add(3).write(0x1122_3344_5566_7788) };
-    assert_eq!(ram.load(0x7018), 0x1122_3344_5566_7788);
-    assert_eq!(ram.load(0x7000), 0);
+    assert_eq!(ram.load_ram(0x7018), 0x1122_3344_5566_7788);
+    assert_eq!(ram.load_ram(0x7000), 0);
     // SAFETY: as above.
     unsafe { words.add(511).write(9) };
-    assert_eq!(ram.load(0x7ff8), 9);
+    assert_eq!(ram.load_ram(0x7ff8), 9);
     // SAFETY: `alloc_zeroed` allocated the buffer with this layout.
     unsafe { dealloc(base as *mut u8, layout) };
 }

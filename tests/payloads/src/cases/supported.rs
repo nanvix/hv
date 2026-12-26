@@ -9,6 +9,8 @@
 //! - a 64-bit guest's features are offered: long mode, NX, PAE, and SSE2, and, where the offer
 //!   includes XSAVE, x87 and SSE state in leaf 0Dh;
 //! - the features that hv doesn't switch stay hidden: XFD, and LA57 where the CPU lacks it;
+//! - RDSEED is offered exactly where the root sees it, since hv hides it from both where it may
+//!   return a number that isn't random (the cpuid case);
 //! - a leaf outside the offer, the brand string's 8000_0002h, is zeros.
 
 use hv_abi::hypercall::{CallCode, Control, Status};
@@ -37,12 +39,13 @@ const BRAND: usize = 5;
 const EXTENDED_8: usize = 6;
 
 /// CPUID.01H:EDX's PAE and SSE2, CPUID.01H:ECX's XSAVE, CPUID.80000001H:EDX's NX and long mode,
-/// CPUID.(07H,0):ECX's LA57, and CPUID.(0DH,1):EAX's XFD.
+/// CPUID.(07H,0):EBX's RDSEED and ECX's LA57, and CPUID.(0DH,1):EAX's XFD.
 const PAE: u32 = 1 << 6;
 const SSE2: u32 = 1 << 26;
 const XSAVE: u32 = 1 << 26;
 const NX: u32 = 1 << 20;
 const LONG_MODE: u32 = 1 << 29;
+const RDSEED: u32 = 1 << 18;
 const LA57: u32 = 1 << 16;
 const XFD: u32 = 1 << 4;
 
@@ -98,6 +101,10 @@ pub fn run(h: &mut Harness) {
     h.check(
         "LA57 is offered only where the CPU has it",
         !la57 || x86::cpuid(7, 0).ecx & LA57 != 0,
+    );
+    h.check(
+        "RDSEED is offered where the root sees it, and only there",
+        (result(LEAF_7)[1] ^ x86::cpuid(7, 0).ebx) & RDSEED == 0,
     );
     let widths = result(EXTENDED_8);
     h.check(

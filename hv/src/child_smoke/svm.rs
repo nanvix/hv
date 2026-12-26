@@ -10,17 +10,20 @@
 
 use hv_hwspec::addr::GuestPhysAddr;
 use hv_svm::block::{Block, GuestBits};
+use hv_svm::cpu::Cpu;
 use hv_svm::fetch::Port;
 use hv_svm::filter::{Filter, Maps};
+use hv_svm::processor::refused::Refused;
 use hv_svm::processor::{Reentry, Runner};
 use hv_svm::vmcb::Vmcb;
 use hv_virt::block::ControlBlock;
+use hv_virt::flush::{Loan, Refreshed};
 use hv_virt::guest::{CHILD_CR0, Reg};
 use hv_vp::vps::blocks::RESET_CR0;
 use hv_vp::vps::regs::reset;
 use vstd::prelude::Tracked;
 
-use super::{CODE, PAGES, PML4, Ports, SmokeBackend, Vps, page};
+use super::{CODE, FILTER, PAGES, PML4, SmokeBackend, Vps, page};
 use crate::backend::Svm;
 use crate::mitigation;
 use crate::percpu::PerCpu;
@@ -49,7 +52,7 @@ impl Port for SmokeWiring {
     /// The word at `gpa` that the child's nested tables map, if `root` is theirs: a walk of the
     /// tables, which map only 4-KByte pages, all in hv's image, and translate only the 48 bits of
     /// guest-physical address that their four levels hold. None at any other root or address.
-    fn read_u64(&self, root: u64, gpa: GuestPhysAddr) -> Option<u64> {
+    fn read_u64(&self, root: u64, gpa: GuestPhysAddr, _: &Cpu) -> Option<u64> {
         if root != page(PML4) || gpa & 7 != 0 || gpa >> 48 != 0 {
             return None;
         }
@@ -68,10 +71,13 @@ impl Port for SmokeWiring {
 impl Reentry for SmokeWiring {
     /// Nothing: no other CPU changes the child's tables, and the test's runs are short, and on a
     /// CPU that isn't the root's yet, so neither the shootdown protocol nor the watchdog follows
-    /// them.
-    fn reenter(&mut self) -> bool {
-        true
+    /// them. So what the CPU caches of the tables stays current, without a check.
+    fn reenter<'b>(&mut self, _: &'b mut Loan<'_>) -> Option<Tracked<Refreshed<'b>>> {
+        Some(Tracked::assume_new())
     }
+
+    /// Nothing: the test checks each run's exit itself.
+    fn refused(&self, _: &Refused) {}
 }
 
 /// The bits of a nested table entry that hold the address of the frame that it maps.
@@ -140,7 +146,7 @@ impl SmokeBackend for Svm {
         // which don't change from now on. They're 4-KByte aligned in hv's image, whose frames are
         // physically contiguous, at this address.
         let filter = unsafe {
-            let kept = (*maps).fill(&Ports);
+            let kept = (*maps).fill(&FILTER);
             Filter::new(&*maps, physical(maps as u64), kept)
         };
         let caps = runner.svm_caps().svm();
@@ -162,7 +168,8 @@ impl SmokeBackend for Svm {
                 bits,
             );
             // CreateVp's reset state, at IP 0 as VMX's blocks start, with CR0's ET, and CR4 clear,
-            // as SVM fixes none of their bits (`hv_vp::vps::blocks::child_block`).
+            // as SVM fixes none of their bits. `super::child_block` then sets CR4.MCE, as hv-vp's
+            // `vps::blocks::child_block` does.
             reset(&mut block);
             block.set_reg(Reg::Rip, 0);
             block.set_reg(Reg::Cr0, RESET_CR0 & !CHILD_CR0);

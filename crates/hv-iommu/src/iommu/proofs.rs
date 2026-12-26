@@ -22,9 +22,11 @@ use hv_hwspec::iotlb::{
     dma_may_access, ss_may_cache, ss_usable_for, ss_walk_from_reaches, ss_walk_reaches,
 };
 use hv_hwspec::vtd::{ContextEntry, context_aw, context_did, context_entry, context_tt};
+use hv_paging::table::proofs::lemma_agrees_submap;
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod;
 
 mod takeover;
+mod within;
 
 verus! {
 
@@ -179,47 +181,6 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         }
     }
 
-    /// Each write of hides and reveals keeps unit `i`'s caches holding only what hv allows, if
-    /// the allowed frames include those that this VT-d or `new`, this VT-d after them, maps.
-    /// Change `k` of `new`'s history took the domain's tables from memory `pm` to memory `pn`:
-    /// caches that held only what hv allows in `pm` do so in `pn`, which holds tables like hv's,
-    /// through which DMA reaches only allowed frames.
-    pub proof fn lemma_write(
-        &self,
-        new: &Self,
-        k: int,
-        i: int,
-        pm: PhysMem,
-        pn: PhysMem,
-        cache: VtdCache,
-        allowed: Set<nat>,
-    )
-        requires
-            self.wf(),
-            self.written(new),
-            self.history().len() <= k < new.history().len(),
-            0 <= i < self.units().len(),
-            agrees(pm, self.tables_contents()),
-            agrees(pm, self.before(new, k)),
-            agrees(pn, self.tables_contents()),
-            agrees(pn, new.history()[k]),
-            self.mapped() + new.mapped() <= allowed,
-            cache_ok(pm, self.units()[i].spec_caps()@, self.spec_root(), cache, allowed),
-        ensures
-            cache_ok(pn, self.units()[i].spec_caps()@, self.spec_root(), cache, allowed),
-            tables_ok(pn, self.units()[i].spec_caps()@, self.spec_root(), allowed),
-    {
-        assert(self.domain.written_at(&new.domain, k));
-        let (d, e) = choose|d: Domain<SecondStage, M, A>, e: Domain<SecondStage, M, A>| #[trigger]
-            self.domain.write_by(&new.domain, k, d, e);
-        lemma_agrees_submap(pm, self.before(new, k), d.contents());
-        lemma_agrees_submap(pn, new.history()[k], e.contents());
-        let before = Iommu { domain: d, stale: Ghost(Set::empty()), ..*self };
-        let after = Iommu { domain: e, ..before };
-        before.lemma_cache_kept(&after, i, pm, pn, cache, allowed);
-        after.lemma_memory(pn, i, allowed);
-    }
-
     /// `memory()` holds, at 4-KByte-aligned addresses, exactly the frames of the tables that the
     /// units walk, which the domain's allocator handed out. The root and context tables' frames
     /// differ from the domain's.
@@ -301,14 +262,17 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         lemma_access(pm, caps, rta, cache, allowed, req, did, pa);
     }
 
-    /// This VT-d keeps itself (`kept_by`).
+    /// This VT-d keeps itself (`kept_by`), and its tables came from themselves with no write
+    /// (`written`).
     pub proof fn lemma_kept_by_refl(&self)
         requires
             self.wf(),
         ensures
             self.kept_by(self),
+            self.written(self),
     {
         self.domain.lemma_kept_self();
+        assert(self.history().subrange(0, self.history().len() as int) =~= self.history());
     }
 
     /// What `new` keeps of `mid`, which keeps this VT-d, it keeps of this VT-d.
@@ -505,26 +469,6 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             self.mapped() + self.stale(),
             new.mapped() + new.stale(),
         );
-    }
-}
-
-/// Physical memory that holds the frames of `big` with their entries holds those of `small`,
-/// which `big` holds.
-pub(crate) proof fn lemma_agrees_submap(
-    pm: PhysMem,
-    big: Map<u64, Seq<u64>>,
-    small: Map<u64, Seq<u64>>,
-)
-    requires
-        agrees(pm, big),
-        small.submap_of(big),
-    ensures
-        agrees(pm, small),
-{
-    assert forall|t: u64, i: u64|
-        #![trigger small[t][i as int]]
-        small.contains_key(t) && i < 512 implies pm(t | (i << 3)) == small[t][i as int] by {
-        assert(big[t][i as int] == small[t][i as int]);
     }
 }
 

@@ -22,17 +22,27 @@
 //! (`guest_paging_modeled`), and leaves out protection keys, which only add guest page faults
 //! (§5.6.7): with CR4.PKE, `guest_access` over-approximates what the guest reaches.
 //!
-//! *Reading:* the APM calls Fn8000_0008_EAX[23:16] the "maximum guest physical address size", which
-//! "applies only to guests using nested paging", PhysAddrSize standing in when it's 0 (Vol. 3
-//! §E.4.7; `svm::caps::SvmCaps::guest_phys_width`). It doesn't say how a guest's walk treats an
-//! entry that sets address bits at or above that size. The model reads that size as the guest's
-//! MAXPHYADDR: such bits are reserved in the guest's entries, so that its walk faults (§5.4.1),
-//! and, where gCR3's table base is below 2^size, every guest-physical address that the walk forms
-//! stays below it too (`proofs::lemma_access_below`, for sizes of 30 to 52). The model covers
-//! accesses whose guest-physical addresses lie within the nested walk's reach, the domain that
-//! `svm::npt` models, which `gpa_in_reach` ensures (`proofs::lemma_access_in_reach`): with paging
-//! off, a linear address below the reach, and otherwise a MAXPHYADDR at most the reach, with gCR3's
-//! table base below 2^MAXPHYADDR. Beyond the reach, `guest_access`'s outcome isn't the processor's.
+//! *Reading:* the address bits that are reserved in a guest's entries start at the processor's
+//! PhysAddrSize (Fn8000_0008_EAX[7:0]), as in the host's (§5.4.1), and memory encryption doesn't
+//! reduce that for a guest (§15.34.6), so the guest's MAXPHYADDR is that size. The APM also has a
+//! "maximum guest physical address size", GuestPhysAddrSize, which "applies only to guests using
+//! nested paging" (Fn8000_0008_EAX[23:16], Vol. 3 §E.4.7), but doesn't say what it does to a
+//! guest's walk. AMD told KVM's developers that the field is for software's use, and that real
+//! hardware always returns 0 (Linux commit b628cb523c65).
+//!
+//! The processor may refuse other addresses too, with a page fault in the guest that reports a
+//! reserved bit. AMD's processors do so in the 12 GBytes that HyperTransport has, at the top of the
+//! physical address space or, before family 17h, just below 1 TByte: the range is reserved "even
+//! for GPAs", as AMD told KVM's developers, though the APM doesn't say so. `guest_may_access`
+//! allows a fault in the guest for every access (permissive), since it reaches no memory.
+//!
+//! Where PhysAddrSize is more than 48, a guest can form guest-physical addresses beyond the reach
+//! of a nested walk with 4 levels. By `svm::npt`'s reading, the access then faults with
+//! #VMEXIT(NPF), or goes where the address's bits within the reach lead: `guest_access` gives the
+//! second outcome, and `guest_may_access` allows both. Where `gpa_in_reach` holds, the access forms
+//! no such address (`proofs::lemma_access_in_reach`): with paging off, for a linear address below
+//! the reach, and otherwise with a MAXPHYADDR at most the reach, and gCR3's table base below
+//! 2^MAXPHYADDR. So on such a processor, it holds for no guest that has paging on.
 
 use vstd::prelude::*;
 
@@ -66,11 +76,11 @@ pub open spec fn guest_paging_modeled(s: Save) -> bool {
 }
 
 /// The paging mode of a guest in long mode with state-save area `s`, whose CR0, CR4, and EFER are
-/// the guest's own copies (§15.25.2), on a processor whose maximum guest-physical address size is
-/// `width` and that supports 1-GByte pages if `page_1g`: 5-level paging with CR4.LA57 (bit 12), NX
-/// with EFER.NXE (bit 11), CR0.WP (bit 16), CR4.SMEP (bit 20), CR4.SMAP (bit 21), MAXPHYADDR
-/// `width`, the model's reading, and AMD's reserved bits, with bit 8 of a PML5E or PML4E (§5.4.1,
-/// Figures 5-19 and 5-20).
+/// the guest's own copies (§15.25.2), on a processor whose PhysAddrSize is `width` and that
+/// supports 1-GByte pages if `page_1g`: 5-level paging with CR4.LA57 (bit 12), NX with EFER.NXE
+/// (bit 11), CR0.WP (bit 16), CR4.SMEP (bit 20), CR4.SMAP (bit 21), MAXPHYADDR `width`, the
+/// model's reading, and AMD's reserved bits, with bit 8 of a PML5E or PML4E (§5.4.1, Figures 5-19
+/// and 5-20).
 pub open spec fn guest_mode(s: Save, width: u64, page_1g: bool) -> PagingMode {
     PagingMode {
         la57: bit(s.cr4, 12),
@@ -156,7 +166,8 @@ pub enum GuestResult {
     GuestFault,
     /// A #VMEXIT(NPF) for the nested walk of this guest-physical address: the final one if the flag
     /// is set, and a guest table entry's otherwise. `svm::npt::npf_exit_info1` gives EXITINFO1, and
-    /// EXITINFO2 holds the address.
+    /// EXITINFO2 holds the address. The model doesn't say what they hold for an address beyond the
+    /// nested walk's reach.
     NestedFault(u64, bool),
 }
 
@@ -165,7 +176,9 @@ pub enum GuestResult {
 /// with features `ncaps` (§15.25.5, §15.25.7). With paging off, the final guest-physical address
 /// is `la`. Otherwise the guest's walk gives it, from gCR3's bits 51:12, after its own faults and
 /// the guest's permission check (`paging::access_allowed`). Then the final guest-physical address
-/// goes through a nested walk, as an access of `a`'s kind.
+/// goes through a nested walk, as an access of `a`'s kind. Each nested walk ignores the bits of its
+/// guest-physical address beyond its reach (`svm::npt::npt_walk`); `guest_may_access` has the
+/// other outcome that the processor may give such an address.
 pub open spec fn guest_access(
     mem: PhysMem,
     ncaps: NptCaps,
@@ -208,6 +221,26 @@ pub open spec fn guest_access(
             GuestResult::Reached(g)
         },
     }
+}
+
+/// Whether `r` may be the outcome of access `a` to linear address `la` by a guest, for
+/// `guest_access`'s arguments (the module's readings): what `guest_access` gives; a fault in the
+/// guest, as for an address that the processor refuses (permissive); or, unless `gpa_in_reach` says
+/// that the access forms no guest-physical address beyond the nested walk's reach, a #VMEXIT(NPF),
+/// whatever it reports (permissive).
+pub open spec fn guest_may_access(
+    mem: PhysMem,
+    ncaps: NptCaps,
+    ncr3: u64,
+    paging: Option<PagingMode>,
+    gcr3: u64,
+    la: LinearAddr,
+    a: Access,
+    r: GuestResult,
+) -> bool {
+    ||| r == guest_access(mem, ncaps, ncr3, paging, gcr3, la, a)
+    ||| r is GuestFault
+    ||| r is NestedFault && !gpa_in_reach(ncaps, paging, gcr3, la)
 }
 
 /// Whether the guest's walk of `la` that continues in the guest table at guest-physical address
@@ -293,11 +326,10 @@ pub open spec fn guest_walk_writes(
 
 /// A condition under which every guest-physical address that access to linear address `la` forms,
 /// by a guest whose paging is `paging` with gCR3 `gcr3`, lies within the reach of the nested walk
-/// on a host with features `ncaps`, the domain that `svm::npt` models
-/// (`proofs::lemma_access_in_reach`): with paging off, `la` is below the reach; otherwise the
-/// guest's MAXPHYADDR, of 30 to 52 bits, is at most the reach, and gCR3's table base is below
-/// 2^MAXPHYADDR. It is sufficient, not necessary: a guest's tables may keep its walks within the
-/// reach without it.
+/// on a host with features `ncaps` (`proofs::lemma_access_in_reach`): with paging off, `la` is
+/// below the reach; otherwise the guest's MAXPHYADDR, of 30 to 52 bits, is at most the reach, and
+/// gCR3's table base is below 2^MAXPHYADDR. It is sufficient, not necessary: a guest's tables may
+/// keep its walks within the reach without it.
 pub open spec fn gpa_in_reach(
     ncaps: NptCaps,
     paging: Option<PagingMode>,

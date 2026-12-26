@@ -57,8 +57,9 @@ pub open spec fn byte(value: u32, i: int) -> u32 {
 }
 
 /// Whether the write of `value`, `size` bytes at `port`, to PM1 control register `pm1` requests a
-/// sleep state other than `allowed`: it writes the register's second byte, with SLP_EN set and
-/// another SLP_TYP (ACPI 6.5 §4.8.3.2.1).
+/// sleep state other than `allowed`: it writes the register's first or second byte, with SLP_EN
+/// set and another SLP_TYP. The second byte holds these two (ACPI 6.5 §4.8.3.2.1). In the first
+/// one, they're a sleep control register's (§4.8.3.7), whose port a FADT may give there.
 pub open spec fn refused(
     pm1: Option<Pm1>,
     allowed: Option<u8>,
@@ -66,13 +67,22 @@ pub open spec fn refused(
     size: int,
     value: u32,
 ) -> bool {
-    pm1 matches Some(b) && {
-        let control = b.port as int + 1;
-        &&& b.len >= 2 && port <= control < port + size
-        &&& byte(value, control - port) & SLP_EN != 0
-        &&& !(allowed matches Some(t) && (byte(value, control - port) >> SLP_TYP_SHIFT) & 0x7
-            == t as u32)
-    }
+    pm1 matches Some(b) && b.len >= 2 && (asks(b.port as int, allowed, port, size, value) || asks(
+        b.port as int + 1,
+        allowed,
+        port,
+        size,
+        value,
+    ))
+}
+
+/// Whether the write of `value`, `size` bytes at `port`, writes the byte at port `control` with
+/// SLP_EN set and a SLP_TYP other than `allowed`.
+pub open spec fn asks(control: int, allowed: Option<u8>, port: int, size: int, value: u32) -> bool {
+    &&& port <= control < port + size
+    &&& byte(value, control - port) & SLP_EN != 0
+    &&& !(allowed matches Some(t) && (byte(value, control - port) >> SLP_TYP_SHIFT) & 0x7
+        == t as u32)
 }
 
 /// Whether the write of `value`, `size` bytes at `port`, writes the S4BIOS request to the SMI
@@ -104,9 +114,10 @@ pub open spec fn ones(size: u32) -> u32
 /// owns or polices. Otherwise, an access that touches the UART of hv's serial console reads all
 /// ones or is dropped; a write to a PM1 control register that requests a sleep state other than S5
 /// is dropped, as is a write of the S4BIOS request to the SMI command port; hv's glue completes an
-/// access to the configuration ports that hv polices (`config`); and hv performs any other access
-/// as the root issued it. String I/O to the console's UART, a PM1 control register, the SMI command
-/// port, or a policed configuration port raises #GP too, since hv doesn't emulate INS and OUTS.
+/// access to the configuration ports that hv polices (`config`), and makes any other to the SMI
+/// command port, unless it touches both, which raises #GP; and hv performs any other access as the
+/// root issued it. String I/O to the console's UART, a PM1 control register, the SMI command port,
+/// or a policed configuration port raises #GP too, since hv doesn't emulate INS and OUTS.
 pub open spec fn handle(
     port: u16,
     size: u32,
@@ -147,8 +158,12 @@ pub open spec fn handle(
         v,
     )) {
         Outcome::Dropped
+    } else if pci && in_smi(c.smi, port as int, size as int) {
+        Outcome::Gp
     } else if pci {
         Outcome::Config
+    } else if in_smi(c.smi, port as int, size as int) {
+        Outcome::Smi
     } else {
         Outcome::Forward
     }

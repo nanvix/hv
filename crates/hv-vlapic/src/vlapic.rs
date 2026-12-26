@@ -12,6 +12,7 @@
 
 use vstd::prelude::*;
 
+use crate::count::Counter;
 use crate::local::{Pin, PinReceipt, Signal};
 use crate::registers::state::{STATE_DWORDS, same_state};
 use crate::registers::{Effect, Registers};
@@ -46,7 +47,8 @@ use hv_hwspec::lapic::mode::{
 use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_reg};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::{
-    deadline_after, deadline_read_allows, deadline_write_allows, due, expire_allows, timer_mode,
+    count_due, count_expire_allows, deadline_after, deadline_read_allows, deadline_write_allows,
+    due, expire_allows, timer_mode,
 };
 #[cfg(verus_only)]
 use hv_hwspec::lapic::{
@@ -341,6 +343,24 @@ impl Vlapic {
         reserved || invalid || leaves_x2apic || skips_xapic
     }
 
+    /// Whether a WRMSR of `value` to IA32_APIC_BASE while it holds `from`, which doesn't fault,
+    /// changes the mode to or from the disabled state, and so leaves the registers that INIT leaves
+    /// (`set_apic_base`).
+    pub fn base_write_resets(from: u64, value: u64) -> (r: bool)
+        ensures
+            r == (apic_mode(from) != apic_mode(value) && !(apic_mode(from) is XApic && apic_mode(
+                value,
+            ) is X2Apic)),
+    {
+        proof {
+            lemma_apic_mode(from);
+            lemma_apic_mode(value);
+        }
+        let (from_en, from_x2) = (from & EN != 0, from & EXTD != 0);
+        let (to_en, to_x2) = (value & EN != 0, value & EXTD != 0);
+        (from_en != to_en || from_x2 != to_x2) && !(from_en && !from_x2 && to_en && to_x2)
+    }
+
     /// WRMSR of `value` to IA32_APIC_BASE, on a VP whose physical addresses have `maxphyaddr` bits:
     /// `false` if it raises #GP, and then nothing changes. The vLAPIC has an x2APIC, which isn't
     /// locked. A change of mode changes the registers as the SDM says, and the registers that it
@@ -506,6 +526,47 @@ impl Vlapic {
         }
     }
 
+    /// The timer's count `count` at clock value `now`, in the one-shot and periodic modes: if an
+    /// interrupt of it is due and its floor has passed, the vLAPIC takes the LVT timer entry's
+    /// vector, the count goes on or stops, and the result is `true` (`Counter::expire`, with the
+    /// floor `floor`). An illegal vector raises the error interrupt.
+    pub fn expire_count(&mut self, count: &mut Counter, now: u64, floor: u64) -> (r: bool)
+        requires
+            old(count).wf(old(self)@.1),
+        ensures
+            final(count).wf(final(self)@.1),
+            final(self)@.0 == old(self)@.0,
+            final(self)@.2 == old(self)@.2,
+            r == (count_due(old(self)@.1, old(count)@, now as nat) && old(count).held() <= now),
+            r ==> final(count).held() == if now + floor <= u64::MAX {
+                now + floor
+            } else {
+                u64::MAX as int
+            },
+            r ==> exists|mid: Apic|
+                #![trigger error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)]
+                count_expire_allows(old(self)@.1, old(count)@, now as nat, mid, final(count)@)
+                    && error_allows(old(self)@.1.ints.errors, mid, final(self)@.1),
+            !r ==> *final(count) == *old(count) && final(self)@ == old(self)@,
+    {
+        let ghost (a, c) = (self.regs@, count@);
+        let r = count.expire(&mut self.regs, now, floor);
+        proof {
+            if r {
+                let mid = choose|mid: Apic|
+                    #![trigger error_allows(a.ints.errors, mid, self.regs@)]
+                    count_expire_allows(a, c, now as nat, mid, count@) && error_allows(
+                        a.ints.errors,
+                        mid,
+                        self.regs@,
+                    );
+                assert(count_expire_allows(a, c, now as nat, mid, count@));
+                assert(error_allows(old(self)@.1.ints.errors, mid, self@.1));
+            }
+        }
+        r
+    }
+
     /// RDMSR of `msr`, one of the APIC's MSRs (800H to BFFH): `None` if it raises #GP, as it does
     /// outside x2APIC mode, and otherwise the value read.
     pub fn rdmsr(&self, msr: u32) -> (r: Option<u64>)
@@ -595,23 +656,19 @@ impl Vlapic {
 
     /// A write of `value` to index `i` of the xAPIC page: `None` outside xAPIC mode, where the
     /// page isn't the APIC's, and then nothing changes; otherwise the write's effect. A write that
-    /// changes the timer mode disarms the timer.
+    /// changes the timer mode disarms the timer, and one that records an error raises the error
+    /// interrupt.
     pub fn xapic_write(&mut self, i: u64, value: u32) -> (r: Option<Effect>)
         ensures
             r is None <==> !page_interface(apic_mode(old(self)@.0)),
             r is None ==> final(self)@ == old(self)@,
             final(self)@.0 == old(self)@.0,
-            r matches Some(e) ==> match xapic_reg(VERSION, i) {
-                Some(reg) => write_allows(
-                    old(self)@.1,
-                    final(self)@.1,
-                    reg,
-                    false,
-                    value as u64,
-                    e@,
-                ),
-                None => reserved_access_allows(old(self)@.1, final(self)@.1) && e is None,
-            },
+            r matches Some(e) ==> exists|mid: Apic|
+                #![trigger error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)]
+                match xapic_reg(VERSION, i) {
+                    Some(reg) => write_allows(old(self)@.1, mid, reg, false, value as u64, e@),
+                    None => reserved_access_allows(old(self)@.1, mid) && e is None,
+                } && error_allows(old(self)@.1.ints.errors, mid, final(self)@.1),
             final(self)@.2 == deadline_after(old(self)@.1, final(self)@.1, old(self)@.2),
     {
         proof {
@@ -619,8 +676,15 @@ impl Vlapic {
         }
         if self.base & EN != 0 && self.base & EXTD == 0 {
             let before = self.regs.timer_mode();
+            let errors = self.regs.errors();
             let r = self.regs.xapic_write(i, value);
+            let ghost mid = self.regs@;
+            self.regs.raise_error(errors);
             self.track_timer_mode(before);
+            assert(match xapic_reg(VERSION, i) {
+                Some(reg) => write_allows(old(self)@.1, mid, reg, false, value as u64, r@),
+                None => reserved_access_allows(old(self)@.1, mid) && r is None,
+            } && error_allows(old(self)@.1.ints.errors, mid, self@.1));
             Some(r)
         } else {
             None
@@ -785,12 +849,16 @@ impl Vlapic {
 
     /// A fixed interrupt with `vector` that the VMM asserts for its device models, level-triggered
     /// if `level` holds. An illegal vector raises the error interrupt. A globally disabled vLAPIC
-    /// takes nothing; a software-disabled one drops legal vectors even if already pending.
+    /// takes nothing; a software-disabled one drops legal vectors even if already pending, and an
+    /// illegal one, whose error it records, requests nothing there: its IRR and TMR stay.
     pub fn assert_fixed(&mut self, vector: u8, level: bool)
         ensures
             final(self)@.0 == old(self)@.0,
             final(self)@.2 == old(self)@.2,
             vector >= 16 && !software_enabled(old(self)@.1.ints) ==> final(self)@ == old(self)@,
+            !software_enabled(old(self)@.1.ints) ==> final(self)@.1.ints.irr == old(
+                self,
+            )@.1.ints.irr && final(self)@.1.ints.tmr == old(self)@.1.ints.tmr,
             !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic)
                 ==> final(self)@ == old(self)@,
             (apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) ==> exists|

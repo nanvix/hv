@@ -2,8 +2,10 @@
 # Licensed under the MIT License.
 
 # hv boots, logs its summary, and then reads an address that no page table maps (its test-pf hook).
-# Its exception handler logs the page fault and its address, and stops hv with the failure status
-# (docs/architecture/boot.md, "hv's first steps").
+# Its exception handler logs the page fault and its address, then RIP's physical address through
+# hv's page tables and the bytes at RIP, and stops hv with the failure status
+# (docs/architecture/boot.md, "hv's first steps"; docs/architecture/crash-diagnostics.md, "The bytes
+# at RIP").
 timeout-secs = 120
 debug-exit = 0x11
 hv-features = ["test-pf"]
@@ -20,4 +22,6 @@ com1 = [
     "hv: error: exception 14 (#PF), error code 0x0, at 0xffffffff8",
     "hv: error: page-fault address 0x",
     "hv: error: rax ",
+    "hv: error: RIP's physical address 0x",
+    "hv: error: bytes at RIP when taken: ",
 ]

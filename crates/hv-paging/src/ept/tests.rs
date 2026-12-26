@@ -125,6 +125,7 @@ fn memtype_of_reads_the_entrys_type() {
         (0, Some(MemType::Uncacheable)),
         (1, Some(MemType::WriteCombining)),
         (2, None),
+        (3, None),
         (4, Some(MemType::WriteThrough)),
         (5, Some(MemType::WriteProtected)),
         (6, Some(MemType::WriteBack)),

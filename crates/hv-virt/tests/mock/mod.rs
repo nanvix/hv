@@ -9,12 +9,14 @@ use std::collections::VecDeque;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{Injection, Interruptibility, Plan};
-use hv_virt::exit::{CrOp, Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp};
 use hv_virt::filter::FilterPolicy;
-use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg};
+use hv_virt::flush::{Flush, Refreshed};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, CHILD_MCE, Fixed, Owned, Reg, Segment};
+use hv_virt::held::Held;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
+use vstd::prelude::Tracked;
 
 /// RFLAGS.IF.
 pub const IF: u64 = 1 << 9;
@@ -189,6 +191,10 @@ impl ControlBlock for Block {
         }
     }
 
+    fn syscall_in_block() -> bool {
+        false
+    }
+
     fn reg(&self, r: Reg) -> u64 {
         assert!(r.wf());
         self.regs
@@ -256,6 +262,10 @@ impl ControlBlock for Block {
         self.nested_root
     }
 
+    fn vp_tag(&self) -> u64 {
+        self.vp_tag
+    }
+
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
         (self.nested_root, self.vp_tag) = (nested_root, vp_tag);
     }
@@ -316,6 +326,8 @@ pub struct Cpu {
     pub current: Option<u64>,
     /// The tags under which the CPU may cache translations.
     pub cached: Vec<u64>,
+    /// The VP tags under which the CPU may cache guest-linear translations.
+    pub linear: Vec<u64>,
     /// The VP tags whose guest-linear translations the CPU dropped (`Flush::Vp`), in order.
     pub vp_flushes: Vec<u64>,
     /// The flushes that the CPU executed, in order.
@@ -323,6 +335,11 @@ pub struct Cpu {
     /// The entry checks fail for a control block whose RIP is this one, as for a state that a VM
     /// entry refuses.
     pub invalid_rip: Option<u64>,
+    /// hv switches IA32_SPEC_CTRL on the CPU.
+    pub spec_ctrl: bool,
+    /// What the script's unsupported exits are, if the CPU gave them up.
+    pub gives_up: Option<GivenUp>,
+    given_up: Option<GivenUp>,
     script: VecDeque<Run>,
 }
 
@@ -333,9 +350,13 @@ impl Cpu {
             caps,
             current: None,
             cached: Vec::new(),
+            linear: Vec::new(),
             vp_flushes: Vec::new(),
             flushes: Vec::new(),
             invalid_rip: None,
+            spec_ctrl: true,
+            gives_up: None,
+            given_up: None,
             script: VecDeque::new(),
         }
     }
@@ -355,8 +376,15 @@ impl Processor for Cpu {
     type Block = Block;
     type EntryCaps = ();
 
+    type Run = ();
+    type On = ();
+
     fn capabilities(&self) -> Caps {
         self.caps
+    }
+
+    fn spec_ctrl_switched(&self) -> bool {
+        self.spec_ctrl
     }
 
     fn check(&self, block: &Block) -> bool {
@@ -380,7 +408,12 @@ impl Processor for Cpu {
         }
     }
 
-    fn enter(&mut self, block: &mut Block) -> ExitInfo {
+    fn enter(
+        &mut self,
+        block: &mut Block,
+        _: Tracked<Refreshed<'_>>,
+        _: &mut Tracked<Held>,
+    ) -> ExitInfo {
         assert_eq!(
             self.current,
             Some(block.id),
@@ -396,8 +429,18 @@ impl Processor for Cpu {
             "enter a child's block without the child's intercepts"
         );
         assert!(
-            !block.child || (block.cr0_owned.owns(CHILD_CR0) && block.cr4_owned.owns(CHILD_CR4)),
+            !block.child
+                || (block.cr0_owned.owns(CHILD_CR0) && block.cr4_owned.owns(CHILD_CR4 | CHILD_MCE)),
             "enter a child's block without hv owning the child's CR0 and CR4 bits"
+        );
+        assert!(
+            !block.child || block.reg(Reg::Cr4) & CHILD_MCE != 0,
+            "enter a child whose machine checks wouldn't exit"
+        );
+        let filter = &block.filter;
+        assert!(
+            !block.child || self.spec_ctrl || (filter.msr(0x48, false) && filter.msr(0x48, true)),
+            "enter a child that reaches IA32_SPEC_CTRL on a CPU that doesn't switch it"
         );
         let run = self.script.pop_front().expect("a scripted run");
         assert!(
@@ -405,8 +448,15 @@ impl Processor for Cpu {
             "an exit that the controls disable"
         );
         assert!(well_formed(&run.exit), "a malformed exit");
+        self.given_up = match run.exit.exit {
+            Exit::Unsupported { .. } => self.gives_up,
+            _ => None,
+        };
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
+        }
+        if !self.linear.contains(&block.vp_tag) {
+            self.linear.push(block.vp_tag);
         }
         // Nothing runs after a gated entry or a machine check that fails the entry: the block keeps
         // its launch state, and the planned injection comes back.
@@ -419,8 +469,8 @@ impl Processor for Cpu {
                 ..run.exit
             };
         }
-        let halted = block.activity == Activity::Halted;
-        block.entered.push(block.activity);
+        let activity = block.activity;
+        block.entered.push(activity);
         let injected = block.injection.take();
         block.injected.extend(injected);
         block.activity = Activity::Active;
@@ -444,8 +494,14 @@ impl Processor for Cpu {
             "a run that sets a child's DEBUGCTL bits"
         );
         assert!(
-            !block.child || halted || block.activity != Activity::Halted,
-            "a run that halts a child"
+            !matches!(run.exit.exit, Exit::CrAccess { cr: 0, .. })
+                || (block.reg(Reg::Attributes(Segment::Ss)) & 0x60 == 0
+                    && block.reg(Reg::Rflags) & 0x2_0000 == 0),
+            "an access to CR0 that exits outside CPL 0"
+        );
+        assert!(
+            !block.child || block.activity == Activity::Active || block.activity == activity,
+            "a run that halts a child, or shuts it down"
         );
         // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
         // blocking when an exit cut the delivery short.
@@ -460,12 +516,22 @@ impl Processor for Cpu {
         run.exit
     }
 
+    fn given_up(&self) -> Option<GivenUp> {
+        self.given_up
+    }
+
     fn flush(&mut self, f: Flush) {
         self.flushes.push(f);
         match f {
             Flush::Partition(tag) => self.cached.retain(|&t| t != tag),
-            Flush::Vp(tag) => self.vp_flushes.push(tag),
-            Flush::All => self.cached.clear(),
+            Flush::Vp(tag) => {
+                self.linear.retain(|&t| t != tag);
+                self.vp_flushes.push(tag);
+            }
+            Flush::All => {
+                self.cached.clear();
+                self.linear.clear();
+            }
         }
     }
 }

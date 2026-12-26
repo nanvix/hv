@@ -22,6 +22,18 @@ impl Records<u64> for Frames {
     }
 }
 
+/// The events asserted for a slot's VP (`Slot::snapshot`), whose seal plain builds erase.
+trait Asserted {
+    fn events(&self) -> Events;
+}
+
+impl<R, M: Records<R>> Asserted for Slot<R, M> {
+    fn events(&self) -> Events {
+        self.snapshot(Tracked::assume_new(), Tracked::assume_new())
+            .0
+    }
+}
+
 /// A zeroed frame, which the test leaks.
 pub fn frame() -> u64 {
     let layout = Layout::from_size_align(4096, 4096).unwrap();
@@ -41,7 +53,7 @@ fn create_marked(slot: &Slot<u64, Frames>, frame: u64) -> Created<u64, Frames> {
 
 #[test]
 fn new_slots_are_empty() {
-    let s = slots::<u64, Frames>(3, Ghost::assume_new());
+    let s = slots::<u64, Frames>(3, Ghost::assume_new(), Ghost::assume_new());
     assert_eq!(s.len(), 3);
     assert!(
         s.iter()
@@ -51,7 +63,7 @@ fn new_slots_are_empty() {
 
 #[test]
 fn a_vp_in_setup_belongs_to_its_creator_until_it_parks_it() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let mut vp = create(&s[0], frame());
     *vp.get_mut() = 42;
     assert_eq!(s[0].hold(0).err(), Some(Observed::Setup));
@@ -65,7 +77,7 @@ fn a_vp_in_setup_belongs_to_its_creator_until_it_parks_it() {
 
 #[test]
 fn a_running_vp_is_refused_until_its_cpu_parks_it() {
-    let s = slots::<u64, Frames>(2, Ghost::assume_new());
+    let s = slots::<u64, Frames>(2, Ghost::assume_new(), Ghost::assume_new());
     s[0].park(create(&s[0], frame()));
     let running = s[0].run(s[0].hold(0).ok().unwrap(), 5);
     assert_eq!(s[0].hold(0).err(), Some(Observed::Running { cpu: 5 }));
@@ -77,11 +89,11 @@ fn a_running_vp_is_refused_until_its_cpu_parks_it() {
 
 #[test]
 fn a_shut_down_vp_comes_back_only_to_its_tokens_holder() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     s[0].park(create(&s[0], frame()));
     let mut vp = s[0].hold(0).ok().unwrap();
     *vp.get_mut() = 7;
-    let token = s[0].park_shut(vp);
+    let token = s[0].park_shut(vp, Tracked::assume_new());
     assert_eq!(
         s[0].hold(0).err(),
         Some(Observed::Shutdown),
@@ -95,7 +107,7 @@ fn a_shut_down_vp_comes_back_only_to_its_tokens_holder() {
 
 #[test]
 fn a_caller_waits_for_a_vp_that_its_own_cpu_seems_to_run() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     s[0].park(create(&s[0], frame()));
     let running = s[0].run(s[0].hold(0).ok().unwrap(), 3);
     std::thread::scope(|scope| {
@@ -112,7 +124,7 @@ fn a_caller_waits_for_a_vp_that_its_own_cpu_seems_to_run() {
 
 #[test]
 fn a_new_vp_counts_its_dispatches_from_zero() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let zero = Stats {
         dispatches: 0,
         vmm_exits: 0,
@@ -129,14 +141,18 @@ fn a_new_vp_counts_its_dispatches_from_zero() {
         hv_exits: 65,
     };
     assert_eq!(s[0].stats(), counted);
-    s[0].discard(s[0].hold(0).ok().unwrap(), Tracked::assume_new());
+    s[0].discard(
+        s[0].hold(0).ok().unwrap(),
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     s[0].park(create(&s[0], frame()));
     assert_eq!(s[0].stats(), zero);
 }
 
 #[test]
 fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let none = Events {
         nmi: false,
         interrupt: None,
@@ -145,37 +161,49 @@ fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
     assert_eq!(s[0].events(), none);
     let running = s[0].run(s[0].hold(0).ok().unwrap(), 1);
     for vector in [0x20, 0xff, 0x41, 0x00] {
-        s[0].assert_interrupt(vector);
+        s[0].assert(vector, Tracked::assume_new());
     }
-    s[0].assert_nmi();
+    s[0].assert(2, Tracked::assume_new());
     let all = Events {
         nmi: true,
         interrupt: Some(0xff),
     };
     assert_eq!(s[0].events(), all, "the highest vector first");
-    s[0].take(Injection::Nmi);
-    s[0].take(Injection::Interrupt { vector: 0xff });
-    s[0].take(Injection::Exception {
-        vector: 0x41,
-        error_code: None,
-    });
+    s[0].take(Injection::Nmi, Tracked::assume_new(), Tracked::assume_new());
+    s[0].take(
+        Injection::Interrupt { vector: 0xff },
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     let left = Events {
         nmi: false,
         interrupt: Some(0x41),
     };
-    assert_eq!(s[0].events(), left, "an exception was never asserted");
-    s[0].take(Injection::Interrupt { vector: 0x41 });
-    s[0].take(Injection::Interrupt { vector: 0x20 });
+    assert_eq!(s[0].events(), left);
+    s[0].take(
+        Injection::Interrupt { vector: 0x41 },
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
+    s[0].take(
+        Injection::Interrupt { vector: 0x20 },
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     assert_eq!(s[0].events().interrupt, Some(0x00));
     s[0].park(running);
-    s[0].discard(s[0].hold(0).ok().unwrap(), Tracked::assume_new());
+    s[0].discard(
+        s[0].hold(0).ok().unwrap(),
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     s[0].park(create(&s[0], frame()));
     assert_eq!(s[0].events(), none, "a new VP has nothing asserted");
 }
 
 #[test]
 fn vector_2_asserts_and_takes_the_nmi() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let none = Events {
         nmi: false,
         interrupt: None,
@@ -185,33 +213,51 @@ fn vector_2_asserts_and_takes_the_nmi() {
         interrupt: None,
     };
     s[0].park(create(&s[0], frame()));
-    s[0].assert_interrupt(2);
+    s[0].assert(2, Tracked::assume_new());
     assert_eq!(s[0].events(), nmi, "hv-spec numbers the NMI as vector 2");
-    s[0].take(Injection::Interrupt { vector: 2 });
+    s[0].take(
+        Injection::Interrupt { vector: 2 },
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     assert_eq!(s[0].events(), none);
-    s[0].assert_nmi();
-    s[0].take(Injection::Interrupt { vector: 2 });
+    s[0].give(Injection::Nmi, Tracked::assume_new(), Tracked::assume_new());
+    assert_eq!(s[0].events(), nmi, "as a dispatch gives it");
+    s[0].take(
+        Injection::Interrupt { vector: 2 },
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     assert_eq!(s[0].events(), none, "taking vector 2 takes the NMI");
 }
 
 #[test]
 fn a_deleted_vp_leaves_its_slot_empty() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let first = frame();
-    let (freed, _) = s[0].discard(create(&s[0], first), Tracked::assume_new());
+    let (freed, _) = s[0].discard(
+        create(&s[0], first),
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     assert_eq!(freed, first);
     assert_eq!(s[0].hold(0).err(), Some(Observed::Empty));
     s[0].park(create(&s[0], frame()));
     let held = s[0].hold(0).ok().unwrap();
-    s[0].discard(held, Tracked::assume_new());
+    s[0].discard(held, Tracked::assume_new(), Tracked::assume_new());
     assert_eq!(s[0].hold(0).err(), Some(Observed::Empty));
 }
 
 #[test]
 fn a_delivery_names_the_cpu_that_runs_the_vp_once_its_hold_ended() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let (lock, history) = s[0].local();
-    store(lock, history, Some(Local::power_up(0)));
+    store(
+        lock,
+        history,
+        Some(Local::power_up(0)),
+        Tracked::assume_new(),
+    );
     s[0].park(create(&s[0], frame()));
     let nmi = || {
         s[0].deliver(
@@ -244,7 +290,8 @@ fn addressed(
     vector: u8,
     _mark: &mut Tracked<LocalHistory::mark>,
 ) -> Option<addressed::AddressedReceipt> {
-    slot.assert_addressed(target(), vector, Tracked(_mark.borrow_mut())).0
+    let tracked none: Option<LocalHistory::sealed> = None;
+    slot.assert_addressed(target(), vector, Tracked(_mark.borrow_mut()), Tracked(&none)).0
 }
 
 } // verus!
@@ -252,12 +299,12 @@ fn addressed(
 fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
     let directory = super::super::tests::directory();
     let slot = directory.slot(1, 0);
-    let (claim, mut mark) = create_marked(slot, frame());
+    let (claim, mut mark, _) = create_marked(slot, frame());
     assert!(addressed(slot, 0x41, &mut mark).is_none());
     let (lock, history) = slot.local();
     let l = Local::power_up(0);
-    let before = l.state();
-    store(lock, history, Some(l));
+    let before = l.state(0);
+    store(lock, history, Some(l), Tracked::assume_new());
     slot.park(claim);
     let running = slot.run(slot.hold(0).ok().unwrap(), 1);
     let dropped = addressed(slot, 0x41, &mut mark).unwrap();
@@ -266,7 +313,7 @@ fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
     assert!(!addressed(slot, 0x41, &mut mark).unwrap().was_dirty);
     let h = lock.acquire_read();
     let l = h.borrow().local.as_ref().unwrap();
-    assert_eq!(l.state(), before);
+    assert_eq!(l.state(0), before);
     assert!(!l.dirty);
     h.release_read();
     slot.park(running);
@@ -276,13 +323,13 @@ fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
 fn addressed_fixed_on_a_runner_takes_a_pending_vector_edge_triggered() {
     let directory = super::super::tests::directory();
     let slot = directory.slot(1, 0);
-    let (claim, mut mark) = create_marked(slot, frame());
+    let (claim, mut mark, _) = create_marked(slot, frame());
     let (lock, history) = slot.local();
     let mut l = Local::power_up(0);
     assert!(l.vlapic.set_apic_base(0xfee0_0d00, 39));
     assert!(l.vlapic.wrmsr(0x80f, 0x1ff).is_some());
     assert!(l.vlapic.wrmsr(0x808, 0x70).is_some());
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     slot.park(claim);
     let running = slot.run(slot.hold(0).ok().unwrap(), 1);
     let sent = slot.deliver(
@@ -311,14 +358,14 @@ fn addressed_fixed_on_a_runner_takes_a_pending_vector_edge_triggered() {
 fn addressed_nmi_pends_off_bus_and_marks_even_a_repeated_receipt() {
     let directory = super::super::tests::directory();
     let slot = directory.slot(1, 0);
-    let (claim, mut mark) = create_marked(slot, frame());
+    let (claim, mut mark, _) = create_marked(slot, frame());
     assert!(addressed(slot, 2, &mut mark).is_none());
     let (lock, history) = slot.local();
     let mut l = Local::power_up(0);
     assert!(l.vlapic.set_apic_base(0xfee0_0000, 39));
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     slot.park(claim);
-    let shut = slot.park_shut(slot.hold(0).ok().unwrap());
+    let shut = slot.park_shut(slot.hold(0).ok().unwrap(), Tracked::assume_new());
 
     let first = addressed(slot, 2, &mut mark).unwrap();
     assert!(first.was_dirty);
@@ -338,7 +385,7 @@ fn addressed_nmi_pends_off_bus_and_marks_even_a_repeated_receipt() {
 
 #[test]
 fn a_bus_fixed_receipt_distinguishes_no_match_from_a_disabled_match() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let slot = &s[0];
     let fixed = Pend::Fixed {
         vector: 0x41,
@@ -351,7 +398,7 @@ fn a_bus_fixed_receipt_distinguishes_no_match_from_a_disabled_match() {
     let mut l = Local::power_up(0);
     assert!(l.vlapic.set_apic_base(0xfee0_0d00, 39));
     l.activity = Activity::Halted;
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     assert!(matches!(deliver(2), Receipt::NotNamed));
     let dropped = deliver(1);
     assert!(!dropped.wakes());
@@ -395,7 +442,7 @@ fn pin_pulses_match_the_full_id_and_can_reach_an_apic_off_the_bus() {
     assert!(matches!(pulse(0x107, Lint1), Receipt::NotNamed));
     let mut l = Local::power_up(0x107);
     l.activity = Activity::Halted;
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     // Neither the xAPIC low byte, either bus broadcast, nor a truncated destination is the pin ID.
     for miss in [7, 0xff, u32::MAX.into(), 0x1_0000_0107] {
         assert!(matches!(pulse(miss, Lint1), Receipt::NotNamed));
@@ -424,13 +471,13 @@ fn pin_pulses_match_the_full_id_and_can_reach_an_apic_off_the_bus() {
 
 #[test]
 fn a_bus_nmi_requires_a_match_but_not_software_enable() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let slot = &s[0];
     let (lock, history) = slot.local();
     let mut l = Local::power_up(0);
     l.activity = Activity::WaitForSipi;
     assert!(l.vlapic.set_apic_base(0xfee0_0100, 39));
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     slot.park(create(slot, frame()));
     let nmi = || slot.deliver_to(Ghost::assume_new(), 0, false, Pend::Nmi).0;
     assert!(matches!(nmi(), Receipt::NotNamed), "off the bus");
@@ -460,7 +507,7 @@ fn a_bus_nmi_requires_a_match_but_not_software_enable() {
 #[test]
 fn holders_take_turns_on_a_vp() {
     const ROUNDS: u64 = 2000;
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     s[0].park(create(&s[0], frame()));
     std::thread::scope(|scope| {
         for cpu in 0..2 {

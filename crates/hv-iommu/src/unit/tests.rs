@@ -6,7 +6,7 @@ use std::cell::Cell;
 use super::*;
 use crate::descriptor::{context_global, iotlb_global, wait};
 use crate::regs::sim::{IP, Pages, QEMU_CAP, QEMU_ECAP, QEMU_HAW_FIELD, QEMU_VER, Sim, Word};
-use crate::regs::{EPM, IM, PRS, SRTP, TE};
+use crate::regs::{EPM, IM, PFO, PRS, SRTP, TE};
 
 /// Takes over the simulated unit `sim`, with a queue whose waits write `word` and hv's root
 /// table at 0x7000.
@@ -36,23 +36,24 @@ fn starts_a_unit_that_firmware_left_off() {
 
 #[test]
 fn takes_over_a_unit_that_firmware_left_on() {
-    // Firmware's last request ended with a wait, which the unit fetched, and a fault event is
-    // pending.
+    // Firmware's last request ended with a wait, which the unit fetched, a fault event is pending,
+    // and a reserved bit of FECTL_REG reads as 1.
     let sim = Sim {
         gsts: Cell::new(TE | SRTP | QIE | IRE),
         rta: Cell::new(0x5000),
         head: Cell::new(9),
         tail: Cell::new(9),
         last_wait: Cell::new(true),
-        fectl: Cell::new(IP),
+        fectl: Cell::new(IP | 1 << 3),
         ..Sim::default()
     };
     let word = Word::alloc();
     start(&sim, &word).unwrap();
     assert_eq!(sim.rta.get(), 0x7000);
     assert_eq!(sim.gsts.get(), TE | SRTP | QIE);
-    // Masking fault events leaves the pending one as it is: software can't clear IP.
-    assert_eq!(sim.fectl.get(), IM | IP);
+    // Masking fault events leaves the pending one as it is, since software can't clear IP, and the
+    // reserved bit.
+    assert_eq!(sim.fectl.get(), IM | IP | 1 << 3);
     // Interrupt remapping and firmware's queue go off, and translation stays on throughout.
     assert_eq!(
         *sim.commands.borrow(),
@@ -122,22 +123,42 @@ fn drops_faults_recorded_before_the_takeover() {
 }
 
 #[test]
-fn turns_protected_memory_off_once_translating() {
-    // A unit with a protected low-memory region (CAP_REG.PLMR) that firmware enabled.
+fn drops_the_faults_in_every_record_before_the_takeover() {
+    // A unit with four fault-recording registers (CAP_REG.NFR = 3), which recorded four faults and
+    // dropped a fifth.
     let sim = Sim {
-        pmen: Cell::new(EPM | PRS),
+        extra_cap: Cell::new(3 << 40),
+        ..Sim::default()
+    };
+    for source_id in [0x10, 0x18, 0x20, 0x28, 0x30] {
+        sim.record_fault(0x1000, 5 << 32 | source_id);
+    }
+    assert_eq!(sim.fsts.get(), PFO | fault::PPF);
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    assert_eq!(sim.fsts.get(), 0);
+    assert!(sim.frcd.iter().all(|record| record.get().1 >> 63 == 0));
+    assert_eq!(unit.take_fault(), None);
+}
+
+#[test]
+fn turns_protected_memory_off_once_translating() {
+    // A unit with a protected low-memory region (CAP_REG.PLMR) that firmware enabled, and a
+    // reserved bit of PMEN_REG that reads as 1, which stays.
+    let sim = Sim {
+        pmen: Cell::new(EPM | PRS | 1 << 4),
         extra_cap: Cell::new(1 << 5),
         ..Sim::default()
     };
     let word = Word::alloc();
     assert!(start(&sim, &word).unwrap().caps().plmr);
-    assert_eq!(sim.pmen.get(), 0);
+    assert_eq!(sim.pmen.get(), 1 << 4);
     assert_eq!(sim.gsts.get() & TE, TE);
 }
 
 #[test]
 fn waits_until_protected_memory_is_off() {
-    // The unit keeps enforcing the regions for 5 reads of PMEN_REG after EPM clears.
+    // The regions stay enabled for 5 reads of PMEN_REG after EPM clears.
     let sim = Sim {
         pmen: Cell::new(EPM | PRS),
         extra_cap: Cell::new(1 << 5),
@@ -151,6 +172,36 @@ fn waits_until_protected_memory_is_off() {
 }
 
 #[test]
+fn waits_for_a_change_of_protected_memory_that_firmware_left_pending() {
+    // Firmware turned the regions on, and handed the unit over before PRS showed it.
+    let sim = Sim {
+        pmen: Cell::new(EPM),
+        extra_cap: Cell::new(1 << 5),
+        prs_reads: Cell::new(3),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    start(&sim, &word).unwrap();
+    assert_eq!(sim.prs_reads.get(), 0);
+    assert_eq!(sim.pmen.get(), 0);
+}
+
+#[test]
+fn stops_before_its_first_command_when_a_pending_change_never_completes() {
+    let sim = Sim {
+        pmen: Cell::new(EPM),
+        extra_cap: Cell::new(1 << 5),
+        prs_reads: Cell::new(u32::MAX),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    // The unit is as firmware left it.
+    assert!(sim.commands.borrow().is_empty());
+    assert_eq!((sim.pmen.get(), sim.fectl.get()), (EPM, 0));
+}
+
+#[test]
 fn stops_when_protected_memory_stays_on() {
     let sim = Sim {
         pmen: Cell::new(EPM | PRS),
@@ -160,7 +211,7 @@ fn stops_when_protected_memory_stays_on() {
     };
     let word = Word::alloc();
     assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
-    // EPM is clear, the unit still enforces the regions, and translation stays on.
+    // EPM is clear, the regions are still enabled, and translation stays on.
     assert_eq!(sim.pmen.get(), PRS);
     assert_eq!(sim.gsts.get() & TE, TE);
 }

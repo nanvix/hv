@@ -8,9 +8,10 @@
 //! writes DR7 only to test its #DB handler.
 //!
 //! The wrappers are in [`crate::hardware`], with every other privileged instruction's and the
-//! model of what each one does.
+//! model of what each one does. Only the files that docs/TRUSTED.md lists may use `write_dr`,
+//! `write_dr6`, and `general_detect_write_dr0` ("Restricted names"), so this module doesn't
+//! re-export them.
 
 pub use crate::hardware::{
-    DR7_GD, DR7_RESET, general_detect_read_dr0, general_detect_write_dr0, read_dr, read_dr6,
-    write_dr, write_dr6, write_dr7,
+    DR7_GD, DR7_RESET, general_detect_read_dr0, read_dr, read_dr6, write_dr7,
 };

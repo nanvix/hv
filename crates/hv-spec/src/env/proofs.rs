@@ -8,6 +8,9 @@ use crate::invariant::*;
 use crate::state::proofs::*;
 use crate::system::*;
 
+pub mod returned;
+pub mod reverse;
+
 verus! {
 
 pub proof fn lemma_run(pre: State, post: State, cpu: CpuId, regs: Regs)
@@ -315,6 +318,12 @@ pub proof fn lemma_invalidate(pre: State, post: State, p: PartitionId)
     assert(post.frames == pre.frames && post.domains == pre.domains && post.devices == pre.devices);
     lemma_shared_kept(pre, post);
     crate::hypercall::memory::proofs::lemma_children_kept(pre, post);
+    // The policies are unchanged.
+    assert forall|q: PartitionId|
+        #![trigger post.partitions[q].policy.msrs]
+        post.is_child(q) implies handleable(post.partitions[q].policy.msrs) by {
+        assert(handleable(pre.partitions[q].policy.msrs));
+    }
     assert(inv_pic(post)) by {
         crate::invariant::pic::lemma_pic_vps(pre, post);
     }
@@ -642,7 +651,8 @@ pub proof fn lemma_ipi_shut_run(
         }
     }
     if let Receipt::Fixed { apic } = receipt {
-        // The receipt writes the APIC's names but the IRR's, IA32_APIC_BASE and IA32_TSC_DEADLINE.
+        // The receipt writes the APIC's names but the IRR's, IA32_APIC_BASE, IA32_TSC_DEADLINE, and
+        // the timer's count.
         let w = crate::abi::apic::regs_of(apic, false).remove_keys(
             Set::<nat>::range(crate::abi::apic::APIC_IRR0, crate::abi::apic::APIC_IRR0 + 8),
         );

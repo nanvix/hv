@@ -11,8 +11,10 @@
 //! deposit_mib = 1024          # the most the root may deposit, in MiB (1/64 of its RAM by default)
 //! partitions = 256            # the most partitions, the root's included (256 by default)
 //! panic_seconds = 30          # how long hv shows its panic screen before it resets (30 by default)
+//! smt = false                 # a root vCPU on every hardware thread: see below
 //! unsafe_vtd_without_catch_all = false  # development only, unsafe: see below
 //! unsafe_unlocked_platform = false      # development only, unsafe: see below
+//! unsafe_missing_microcode = false      # development only, unsafe: see below
 //!
 //! [root]
 //! kernel = '\EFI\hv\vmlinuz'  # required: the root partition's kernel, a bzImage
@@ -28,25 +30,49 @@
 //! Paths are absolute on the boot volume: they start with `\`. `initrd` is optional, and `cmdline`
 //! is empty by default. `deposit_mib` is at most 256 times `reserve_mib`, since hv keeps the
 //! deposit pool's free list in the memory it reserves. `partitions` is from 1 to 16384, and hvloader
-//! reserves 104 KiB for each on top of `reserve_mib`, and 2 MiB and 16 KiB for the hv-ctl device
+//! reserves 120 KiB for each on top of `reserve_mib`, and 2 MiB and 16 KiB for the hv-ctl device
 //! ([`Hv::reserve`]). `panic_seconds` is from 0,
 //! which resets at once, to 65535. The file is UTF-8, possibly with a
 //! byte-order mark, in the TOML subset of [`crate::toml`]. Unknown and repeated tables and keys
 //! are errors.
 //!
+//! `smt = true` runs a root vCPU on every hardware thread, and so the root and its children, where
+//! by default hv runs one on a single thread of each core and parks the others after starting them
+//! once. Two partitions' VPs may then run at once on the threads of one core, which share its
+//! caches, buffers, and branch predictors, so isolation between them rests on the root's core
+//! scheduling: hvctl starts each partition's VMM under a core-scheduling cookie of its own
+//! (docs/threat-model.md). An hvctl from before the key gives none, so set it only with a root image
+//! whose hv-tools is built from the same tree as hv. hv logs a warning on every boot with it,
+//! whatever `log` says. It takes effect only where CPUID gives the SMT level, without which hv
+//! warns that SMT stays off.
+//!
 //! `unsafe_vtd_without_catch_all = true` is for development platforms only, such as QEMU, whose
 //! DMAR lists every device in a VT-d unit's device scope. It weakens hv's protections: hv then
 //! starts even if no VT-d unit has INCLUDE_PCI_ALL set, so a device that no unit lists does DMA
-//! without translation and can reach any memory, hv's included. hv logs a warning on every boot
-//! with it, whatever `log` says. Never set it on a machine whose devices aren't trusted.
+//! without translation and can reach any memory, hv's included. hv also starts where the DMAR leaves
+//! out one of the processor's own units whose device is there, such as the graphics', where one of
+//! these is off, or where hv can't tell where they are, and the DMA of the devices behind such a
+//! unit may then go untranslated. hv logs a warning on every boot with it, whatever `log` says.
+//! Never set it on a machine whose devices aren't trusted.
 //!
 //! `unsafe_unlocked_platform = true` is for development platforms only too, such as QEMU, whose
 //! host bridge has none of the lock bits that firmware sets on real platforms. It weakens hv's
 //! protections: hv then starts even if it can't tell that firmware locked the registers that
 //! place memory and closed SMRAM, so the root may remap memory around hv, or write SMM code, which
-//! runs above hv. hv also takes an AMD IOMMU whose capability block doesn't lock, as QEMU's
-//! doesn't. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
+//! runs above hv. hv also starts where the firmware doesn't vouch for its SMI handlers, through
+//! which the root may then reach hv's memory, where it left the chipset's switch for SMIs open,
+//! with which the root may have a handler change hv's registers, and where it left on a CPU feature
+//! that writes memory by itself, and takes an AMD IOMMU whose capability block doesn't lock, as
+//! QEMU's doesn't. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
 //! machine whose root isn't trusted.
+//!
+//! `unsafe_missing_microcode = true` is for test setups only, such as CI's hosted runners, whose
+//! outer hypervisor hides the CPU's fixes against speculation vulnerabilities, most of which only
+//! microcode brings. It weakens hv's protections: hv then starts even on a CPU that's known to lack
+//! a fix that it needs, so a child may read hv's memory, or another partition's, through the CPU's
+//! side channels. hv logs a warning on every boot with it, whatever `log` says, and one for each CPU
+//! that names what it lacks. On a real machine, update the firmware instead: hv loads no microcode,
+//! and drops the root's loads, so only the firmware brings a fix.
 //!
 //! `[ladder]` is for the bare-metal ladder's unattended stick (docs/bare-metal.md, "Unattended
 //! runs"), and hvloader reads it from `\EFI\hv\hv.toml` alone, whatever the one-shot chooses. With
@@ -87,11 +113,17 @@ pub struct Hv {
     pub partitions: u32,
     /// How long hv shows its panic screen before it resets the platform, in seconds.
     pub panic_seconds: u16,
-    /// Whether hv starts when no VT-d unit has INCLUDE_PCI_ALL set: development only, and unsafe.
+    /// Whether every hardware thread runs a root vCPU, SMT siblings included.
+    pub smt: bool,
+    /// Whether hv starts when no VT-d unit has INCLUDE_PCI_ALL set, or when the DMAR leaves out one
+    /// of the processor's own units: development only, and unsafe.
     pub unsafe_vtd_without_catch_all: bool,
     /// Whether hv starts when it can't tell that firmware closed the platform's lock bits:
     /// development only, and unsafe.
     pub unsafe_unlocked_platform: bool,
+    /// Whether hv starts on a CPU that's known to lack a fix against a speculation vulnerability:
+    /// development only, and unsafe.
+    pub unsafe_missing_microcode: bool,
 }
 
 impl Hv {
@@ -198,8 +230,10 @@ struct Draft {
     deposit_mib: Option<u32>,
     partitions: Option<u32>,
     panic_seconds: Option<u16>,
+    smt: Option<bool>,
     unsafe_vtd_without_catch_all: Option<bool>,
     unsafe_unlocked_platform: Option<bool>,
+    unsafe_missing_microcode: Option<bool>,
     kernel: Option<String>,
     initrd: Option<String>,
     cmdline: Option<String>,
@@ -234,6 +268,11 @@ impl Draft {
             "hv.deposit_mib" => put(&mut self.deposit_mib, &name, mebibytes(value)),
             "hv.partitions" => put(&mut self.partitions, &name, partitions(value)),
             "hv.panic_seconds" => put(&mut self.panic_seconds, &name, seconds(value)),
+            "hv.smt" => put(
+                &mut self.smt,
+                &name,
+                boolean(value).ok_or("`true` or `false`"),
+            ),
             "hv.unsafe_vtd_without_catch_all" => put(
                 &mut self.unsafe_vtd_without_catch_all,
                 &name,
@@ -241,6 +280,11 @@ impl Draft {
             ),
             "hv.unsafe_unlocked_platform" => put(
                 &mut self.unsafe_unlocked_platform,
+                &name,
+                boolean(value).ok_or("`true` or `false`"),
+            ),
+            "hv.unsafe_missing_microcode" => put(
+                &mut self.unsafe_missing_microcode,
                 &name,
                 boolean(value).ok_or("`true` or `false`"),
             ),
@@ -284,8 +328,10 @@ impl Draft {
                 deposit_mib: self.deposit_mib,
                 partitions: self.partitions.unwrap_or(DEFAULT_PARTITIONS),
                 panic_seconds: self.panic_seconds.unwrap_or(DEFAULT_PANIC_SECONDS),
+                smt: self.smt.unwrap_or(false),
                 unsafe_vtd_without_catch_all: self.unsafe_vtd_without_catch_all.unwrap_or(false),
                 unsafe_unlocked_platform: self.unsafe_unlocked_platform.unwrap_or(false),
+                unsafe_missing_microcode: self.unsafe_missing_microcode.unwrap_or(false),
             },
             root: Root {
                 kernel: self.kernel.ok_or_else(|| missing("root.kernel"))?,

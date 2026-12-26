@@ -72,13 +72,18 @@ flowchart LR
   it, and the IOTLBs drain before the call returns. Deleting a partition drops its translations on every CPU, so a
   tag is reused only after every CPU has dropped its entries.
 - **Interrupts.** Pending events carry their source, and routes deliver a device's interrupts only to its own
-  partition's VPs. hv injects an event only once the VP can take it.
+  partition's VPs. hv injects an event only once the VP can take it, and a stage A child's fixed interrupt only above
+  the VP's CR8. An event that hv took for an entry, and that an exit's handling displaces before the VP ran any of its
+  handler, pends again at that VP, from a source that the VP may have, in a step of its own before the exit's.
 - **Hypercalls.** Only the root's kernel calls hv: VMCALL from the root's user mode gets #UD, and a child's VMCALL
-  goes to its VMM. A simple call is one transition. A rep call is a sequence of single-rep transitions, each of which
-  preserves the invariant, so hv may stop after any rep to bound its time: it returns with RIP still at the VMCALL and
-  the rep start index advanced, and the root re-executes the call. The start index is the only continuation state.
-  A call or rep fails as invalid exactly when its preconditions fail, and otherwise only for lack of hv memory. Every
-  call does bounded work: a partition is deleted only once the root has unmapped its memory and deleted its VPs.
+  goes to its VMM. While hv keeps the child's hypercall page, though, hv raises #UD itself for a call that the TLFS
+  refuses, and handles itself one that the child's hypercall policy names, a policy that stays empty while hv has no
+  fast path with hypercalls; every other call still goes to the VMM. A simple call is one transition. A rep call is a
+  sequence of single-rep transitions, each of which preserves the invariant, so hv may stop after any rep to bound its
+  time: it returns with RIP still at the VMCALL and the rep start index advanced, and the root re-executes the call.
+  The start index is the only continuation state. A call or rep fails as invalid exactly when its preconditions fail,
+  and otherwise only for lack of hv memory. Every call does bounded work: a partition is deleted only once the root
+  has unmapped its memory and deleted its VPs.
 
 The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
 the boot preconditions: firmware closed the host bridge's registers, which hv checks at boot, and SMT is off unless
@@ -122,7 +127,7 @@ its shootdown has finished. [Composition](../composition.md) says how hv's execu
 | T1 | Child memory isolation: no frame is reachable by two children. Child-to-child sharing is excluded, now and later | Frame ownership, the EPT manager, the GPA map and unmap calls |
 | T2 | hv integrity: no EPT or IOMMU mapping ever reaches an hv-owned frame | Frame ownership, the EPT manager, the VT-d driver, deposits, root construction |
 | T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames, and its intercepts keep it from reaching past its EPT and domains through the processor and the platform | Identity EPT and VT-d domain construction, the frame table's `Reserved` frames, the intercept policy, which the model's platform requires to confine the root |
-| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, the TLB shootdown protocol for unmaps and deposits (kicks only bound its waits), IOTLB invalidation, EPT and VPID tag reuse |
+| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and no CPU uses a cached translation under a reused EPT root or VPID before it has invalidated it | EPT generations, the TLB shootdown protocol for unmaps and deposits (kicks only bound its waits), IOTLB invalidation, EPT and VPID tag reuse |
 | T5 | Interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or its assigned devices | Event injection, the vLAPIC, the interrupt calls |
 | T6 | CPU-state isolation: no partition observes another's register state across world switches | The abstract model's steps, the world-switch state model, the switch obligations, the CPUID/MSR policy |
 | T7 | Hypercall functional correctness against the ABI specification | The abstract model's ABI semantics, the hypercall dispatcher, and every call handler |
@@ -139,12 +144,17 @@ root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this,
 **The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
 models describe. It refuses to start unless firmware closed the host bridge's registers, because the root could
 otherwise remap memory or move the IOMMU's registers underneath the models. It checks them on the Intel Core lines
-that its table of host bridges lists: MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register
+that its table of host bridges lists: MSR_BIOS_DONE's IA_UNTRUSTED, which keeps the ones that place memory or an IOMMU
 read-only outside SMM, SMRR over TSEG on every CPU, and the lock bits that those lines still have. It refuses every
-other host bridge. hv also refuses to start unless VT-d supports draining and needs no write-buffer flushing
-(RWBF = 0), as the VT-d models assume, and it refuses units in caching mode (CM = 1), which may cache non-present
-entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such locks, so an explicit, documented dev-only
-override lets hv start there, without that guarantee.
+other host bridge. The models leave SMM out, so hv also refuses to start unless the firmware promises, in its ACPI
+table WSMT, that its SMI handlers reach no memory of hv's for the root (#3121). With another flag of that table, it has
+to promise that no software moves the registers that ACPI's fixed tables name, among them those at which hv polices the
+root's sleep requests (#3085). The models also take it that a processor writes no memory by itself, so hv refuses to
+start where firmware left on a CPU feature that does, such as Processor Trace (#3158). And hv refuses to start unless
+VT-d supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and refuses units in
+caching mode (CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such
+locks, and its firmware makes no such promise, so an explicit, documented dev-only override lets hv start there,
+without that guarantee.
 
 **Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so hv doesn't assume that it passes
 the entry checks again: the backend checks the saved state against an executable refinement of the entry checks, and
@@ -196,7 +206,7 @@ flowchart LR
 Code crosses from verified to trusted only through a specification. Each trusted item has a TRUSTED.md entry
 that says why it's trusted and how it's validated. Verified crates see the ABI crate, which is plain Rust, through
 `hv-abi-verus`: Verus specifications of its types, listed as library specifications, and verified copies of its
-constants, which a compile-time check keeps equal to the originals.
+constants and of the hypercall page's code, which a compile-time check keeps equal to the originals.
 
 ## Concurrency proofs
 
@@ -267,9 +277,30 @@ live pair, one that's current or whose partition the CPU runs or may enter witho
 the protocol, and of hv's calls keeps what the CPU really caches within the cache invariant from the memory at which
 the pair's generation began. A CPU whose pair went stale flushes the partition before it runs it again, so the
 tables that an unmap's wait releases meanwhile don't matter to it.
-For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
-EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
-([world switch](partitions-and-world-switch.md#vmcs-migration)).
+For VPIDs, each child's VP has one of its own under VMX, which no other VP of its partition has, and the EPT root
+(EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart, those whose VPs share
+VPIDs included ([world switch](partitions-and-world-switch.md#vmcs-migration)). Each CPU drops a VPID's old
+translations under a nested root before another VP uses them there (T4): a VP created again in its slot flushes its
+VPID on each CPU at its first dispatch there, and another partition's VPs use theirs only under their own EPT root,
+which hv reuses only after the retire protocol has purged it from every CPU, as for any EPT root. hv-virt's
+`Processor::linear` tracks the VP tags under which each CPU may cache guest-linear translations, as `cached` tracks
+nested roots, and hv-hwspec's `vpids_within` lemmas tie it to VMX's combined mappings. hv-vp's dispatch is proven to
+enter a VP with its tag dropped from `linear` wherever the flush rule finds the VP stale, and the VP directory to
+keep each VP's VPID for its life, the formula's, which no other VP of its partition has, once the directory is told
+that VPs take VPIDs of their own (under VMX, the backend's constant tells it so, by construction): CreateVp gives a
+new VP its slot's VPID and a record that's current on no CPU, and the slots' run-owner protocol parks and hands out
+a VP's state only under that VPID, which a dispatch's run keeps from each of its entries to the next and asserts of
+each entry. The setters of a VP's registers, its XSAVE state and its activity are proven to leave its record current
+on no CPU, so that its next dispatch on any CPU flushes its VPID, but for a write of hv's own PIC-origin register,
+which changes no paging state; the VP's other writes from outside reach no paging state either: its TSC sets its
+partition's offset, its partition's page MSRs are the partition's, and a stage B VP's APIC registers are its virtual
+local APIC's. That the rule catches every VP whose translations on the CPU under its tag aren't its own and current
+is argued, not proven, and stays so: no model names which VP's entries cached what; a per-CPU ghost record that did,
+kept through the slots' run-owner protocol against every VP's record, would cost far more than it proves, and would
+still leave the glue's part between dispatches as a premise; and the hardware model leaves a guest's linear mappings
+to the guest, so no proof could show translations current. A mistake there could only confuse one partition's VPs
+about their own memory
+([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
 
 VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table
 write, not only once a whole hide or reveal is done: in every intermediate state, whatever a unit may walk or cache
@@ -382,8 +413,9 @@ absent translation (CAP.CM clear, which hv requires). An AMD IOMMU may cache the
 (§2.1.3). A faulting walk only denies access, so the revealed frame is safe, but a device's DMA to it may keep
 faulting until the next invalidation. So the port says, per vendor, whether reveals drain (`REVEAL_DRAINS`):
 AMD-Vi's do, and VT-d's don't. Where they do, a call that reveals frames, a withdrawal or a deposit that undoes its
-hide, leaves a drain for the end of its reps, as a deposit's hides do, and a drain that fails stops hv. No proof
-depends on it, since it's about liveness, not isolation.
+hide, leaves a drain for the end of its reps, as a deposit's hides do, and a drain that fails stops hv. No theorem
+depends on it, since it's about liveness, not isolation, but the contracts of `Root::reveal_to_devices` and of `end_reps`
+ensure it (#3035).
 
 iommu-port built the port in five steps, with paging-ept and hypercall-core reviewing, and virt-arch on the design:
 the design (#2012), AMD-Vi's ghost registers (#2013), VT-d's side of the port in `hv-iommu` (#2014), the port generic
@@ -398,8 +430,11 @@ unchanged.
 
 ## What the proofs don't cover
 
-- Microarchitectural side channels. The speculation mitigations are applied and tested, but not proven: T6 is about
-  architectural state.
+- Microarchitectural side channels: T6 is about architectural state. Of the speculation mitigations, it's proved that hv
+  chooses the ones that each CPU's enumeration calls for, that each run of a guest asks for the ones that hv's glue gave
+  its CPU, and, by hv-hwspec's models, what they do on AMD's processors where hv names no gap ([theorem
+  coverage](../theorem-coverage.md#t6-cpu-state-isolation)). That the glue gives each CPU the chosen ones, that hv's
+  trusted code applies them, and what they do on Intel's processors rest on review and tests.
 - Resource channels that the root's calls drive: hv's deposit pool, its partition identifiers, the frame table, and
   the frames of VPs' run pages. Through them, the root's calls on one partition's behalf can change the outcomes of
   its calls on another's. They carry only the root's decisions, never register state, and T6 leaves them out, as it

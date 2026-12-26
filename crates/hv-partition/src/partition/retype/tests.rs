@@ -9,7 +9,7 @@ use crate::partition::tests::{Table, table};
 /// generation 1.
 fn with_child() -> Table {
     let mut t = table(4, 1);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     t
 }
 

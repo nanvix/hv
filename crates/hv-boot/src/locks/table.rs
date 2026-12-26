@@ -18,6 +18,15 @@
 //! that the host bridge places, on every CPU, which keeps software outside SMM out of SMRAM and
 //! which only SMM can change (SDM Vol. 4, Table 2-2); and, as defense in depth, every lock bit that
 //! the datasheets give the host bridge's registers.
+//!
+//! The chipsets beside these host bridges are the 500 to 700 series: 631120 and 710279 describe those
+//! on the processor's package, and 680836 and 743845 the desktops'. Each has PM1a's control register 4
+//! ports above the base of its power management's ports (section 4.2.2), and SMI_EN 30h ports above
+//! it (section 4.2.5, and in 680836 and 743845 section 4.2.4). SMI_EN's bit 0, GBL_SMI_EN, turns the
+//! chipset's SMIs on and off, and software may write it until the firmware locks it: "When the
+//! SMI_LOCK bit is set, this bit cannot be changed". SMI_LOCK then stays set: "once set, this bit can
+//! only be cleared by RSMRST#" (section 4.3.2). hv requires that lock, too ([`smi`](super::smi)). Bit
+//! 7 of SMI_EN, BIOS_RLS, "always reads a '0'", so a port that reads 1 there isn't SMI_EN's.
 
 use vstd::prelude::*;
 
@@ -31,7 +40,9 @@ pub const INTEL: u16 = 0x8086;
 /// The host bridges whose locks hv knows: bus 0, device 0, function 0 of vendor [`INTEL`], by
 /// device ID, from the "Host Device ID (DID0)" tables of their datasheets' volume 1, for the lines
 /// whose volume 2 gives the host bridge's registers (Intel document numbers in parentheses). A
-/// device ID that more than one line lists names the same host bridge in each.
+/// device ID that more than one line lists names the same host bridge in each. Before a line comes
+/// in whose processors have architectural PEBS (CPUID.23H:EAX[5]), [`writers`](super::writers) needs
+/// a row for it.
 pub const HOST_BRIDGES: [u16; 21] = [
 // 11th generation Intel Core, UP3, UP4, and H35 lines (631121, Table 15-3; 631122).
 
@@ -61,6 +72,11 @@ pub const HOST_BRIDGES: [u16; 21] = [
     0xa705,
     0xa740,
 ];
+
+/// QEMU's q35 host bridge. hv knows none of its locks, but the chipset beside it, QEMU's model of the
+/// ICH9, has the switch for SMIs, and its lock, as [`HOST_BRIDGES`]' chipsets do (hw/isa/lpc_ich9.c).
+/// So hv's tests show how it tries the switch.
+pub const Q35: u16 = 0x29c0;
 
 /// MSR_BIOS_DONE.
 pub const MSR_BIOS_DONE: u32 = 0x151;
@@ -121,6 +137,15 @@ pub fn known(vendor: u16, device: u16) -> (r: bool)
         r == (vendor == INTEL && HOST_BRIDGES@.contains(device)),
 {
     vendor == INTEL && holds(HOST_BRIDGES.as_slice(), device)
+}
+
+/// Whether the chipset beside the host bridge whose PCI vendor and device IDs are `vendor` and
+/// `device` has the switch for SMIs where [`smi`](super::smi) looks for it.
+pub fn has_smi_switch(vendor: u16, device: u16) -> (r: bool)
+    ensures
+        r == (vendor == INTEL && (HOST_BRIDGES@.contains(device) || device == Q35)),
+{
+    known(vendor, device) || vendor == INTEL && device == Q35
 }
 
 /// Whether `devices` holds `device`.

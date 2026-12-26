@@ -1,0 +1,23 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# boot-smoke on a chipset whose switch for SMIs is locked, as firmware must leave it: hv's
+# test-smi-lock hook sets QEMU's lock, since QEMU's firmware doesn't, and hv, which tries to move the
+# switch, finds that it stays (#3123). In boot-smoke itself, it moves, and hv warns.
+timeout-secs = 120
+debug-exit = 0x10
+hv-features = ["test-smi-lock"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hvloader: starting hv",
+    "hv: platform locks: host bridge 8086:29c0 unknown, so not checked",
+    "hv: platform locks: the chipset's switch for SMIs locked",
+    "hv: VT-d: identity domain on every unit",
+    "hv: BootInfo v6",
+]

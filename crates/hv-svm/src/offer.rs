@@ -31,7 +31,8 @@ verus! {
 /// Exception vector 18, #MC: every control block intercepts machine checks.
 pub const MACHINE_CHECK: u32 = 0x4_0000;
 
-/// The exceptions that a control block may intercept: every vector but 10, #TS.
+/// The exceptions that a control block may intercept: every vector but 10, #TS. Vectors 2 and 9
+/// have no intercept (`intercepts::RESERVED_VECTORS`), so asking for them changes nothing.
 pub const EXCEPTIONS: u32 = 0xffff_fbff;
 
 impl Caps {

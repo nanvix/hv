@@ -143,6 +143,13 @@ pub const CHILD_CR0: u64 = (1 << 29) | (1 << 30);
 /// hiding a feature from CPUID doesn't stop a MOV to CR4 from enabling it.
 pub const CHILD_CR4: u64 = (1 << 19) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 32);
 
+/// CR4.MCE (bit 6), which hv owns in every child's block too, and keeps set, whatever the child
+/// writes, so that a machine check that hits the child raises #MC, which every child intercepts.
+/// With the bit clear, Intel's processors shut down instead (SDM Vol. 3A §7.15), and some of AMD's
+/// report a shutdown, as for a triple fault (APM Vol. 2 §15.12.18). The child reads its own value
+/// of the bit from the shadow.
+pub const CHILD_MCE: u64 = 1 << 6;
+
 impl Owned {
     /// hv owns all of `bits`.
     pub open spec fn spec_owns(self, bits: u64) -> bool {

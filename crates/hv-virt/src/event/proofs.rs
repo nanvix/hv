@@ -1,13 +1,15 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use vstd::arithmetic::power2::lemma2_to64;
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::proofs::lemma_highest;
 use hv_spec::abi::apic::{irr, lapic_of, nmi_pending, vlapic_events};
+use hv_spec::abi::field;
 use hv_spec::exit as model;
 use hv_spec::invariant::inv;
-use hv_spec::prim::{CpuId, VpRef};
+use hv_spec::prim::{CpuId, ROOT, VpRef};
 use hv_spec::state::{Event, IrqSource, State, pic_lone, pic_one};
 
 use super::spec::*;
@@ -21,10 +23,10 @@ verus! {
 /// delivers one of them, and injecting it is hv-spec's `exit::inject` step. With `first_pending`,
 /// which relates hv's view to every event that waits, no event that the VP can take outranks the
 /// injected one in hv-abi's order (an NMI first, then the highest vector). The VP's partition is
-/// stage A's, whose VMM keeps the APIC, so hv-spec's `delivers` lets every event through. A debug
-/// exception that the entry delivers first (`debug`), the processor's trap of the VP's last
-/// instruction, goes ahead of them all: hv then injects nothing fresh, and every event stays
-/// pending.
+/// stage A's, whose VMM keeps the APIC, so hv-spec's `delivers` lets every event through, and hv
+/// plans a child's interrupt only above its CR8 (`exit::above_cr8`). A debug exception that the
+/// entry delivers first (`debug`), the processor's trap of the VP's last instruction, goes ahead of
+/// them all: hv then injects nothing fresh, and every event stays pending.
 pub proof fn lemma_plan_injects_pending(
     s: State,
     cpu: CpuId,
@@ -52,6 +54,10 @@ pub proof fn lemma_plan_injects_pending(
             s.vp(s.running(cpu)).activity,
             interrupt_event,
         )),
+        interrupt is Some && s.running(cpu).partition != ROOT ==> model::above_cr8(
+            s.vp(s.running(cpu)).regs,
+            interrupt_event,
+        ),
         first_pending(s.vp(s.running(cpu)), nmi, interrupt, state),
     ensures
         chosen(None, nmi, interrupt, state, debug) matches Some(i) ==> {
@@ -64,21 +70,25 @@ pub proof fn lemma_plan_injects_pending(
         },
         debug ==> chosen(None, nmi, interrupt, state, debug) is None,
 {
+    reveal(model::above_cr8);
 }
 
 /// The child loop's premises for `lemma_plan_injects_pending` (T5), from what it knows of the VP
 /// that `cpu` runs. `nmi` and `vectors` are a snapshot of the events asserted for it, which stands
-/// for hv-spec's pending events, none of them the VMM's PIC's (stage A, whose events are the
-/// VMM's, in a partition whose VMM keeps the APIC), and `interrupt` is the highest of `vectors`. `state` is hv's view of what the VP can
-/// take, which agrees with hv-spec's. Then what `plan` injects fresh is hv-spec's injection of a
-/// pending event `e`, which comes first in hv-abi's order, unless the entry delivers a debug
-/// exception first (`debug`), which goes ahead of every event, so that hv injects nothing fresh.
+/// for hv-spec's pending events, none of them the VMM's PIC's (stage A, whose events are the VMM's,
+/// in a partition whose VMM keeps the APIC), and `interrupt` is the highest of `vectors`. `state` is
+/// hv's view of what the VP can take, which agrees with hv-spec's, and `cr8` is the VP's CR8, which
+/// holds `interrupt` back unless its class is higher (`spec::above_cr8`). Then what `plan` injects
+/// fresh is hv-spec's injection of a pending event `e`, which comes first in hv-abi's order, unless
+/// the entry delivers a debug exception first (`debug`), which goes ahead of every event, so that hv
+/// injects nothing fresh.
 pub proof fn lemma_plan_injects_first(
     s: State,
     cpu: CpuId,
     nmi: bool,
     vectors: Set<nat>,
     interrupt: Option<u8>,
+    cr8: u8,
     state: Interruptibility,
     debug: bool,
 ) -> (e: Event)
@@ -88,16 +98,18 @@ pub proof fn lemma_plan_injects_first(
         stands_for(s.vp(s.running(cpu)).events, nmi, vectors),
         without_pic(s.vp(s.running(cpu)).events),
         highest(vectors, interrupt),
+        model::cr8(s.vp(s.running(cpu)).regs) == cr8,
         agrees(state, s.vp(s.running(cpu)).regs, s.vp(s.running(cpu)).activity),
     ensures
-        chosen(None, nmi, interrupt, state, debug) matches Some(i) ==> {
+        chosen(None, nmi, spec::above_cr8(interrupt, cr8), state, debug) matches Some(i) ==> {
             &&& s.vp(s.running(cpu)).events.contains(e)
             &&& delivers(i, e)
             &&& model::inject(s, after_inject(s, cpu, e), cpu, e)
         },
-        debug ==> chosen(None, nmi, interrupt, state, debug) is None,
+        debug ==> chosen(None, nmi, spec::above_cr8(interrupt, cr8), state, debug) is None,
 {
     let vp = s.vp(s.running(cpu));
+    let interrupt = spec::above_cr8(interrupt, cr8);
     // Without a pending NMI, an event with an NMI's vector still tells what `state` says of NMIs.
     let nmi_event = if nmi {
         choose|f: Event| #[trigger] vp.events.contains(f) && f.vector == 2
@@ -131,6 +143,9 @@ pub proof fn lemma_plan_injects_first(
     }
     if let Some(v) = interrupt {
         assert(interrupt_event.vector == v as nat && interrupt_event.vector < 256);
+        assert(model::above_cr8(vp.regs, interrupt_event)) by {
+            reveal(model::above_cr8);
+        }
     }
     lemma_plan_injects_pending(s, cpu, nmi, interrupt, state, debug, nmi_event, interrupt_event);
     match chosen(None, nmi, interrupt, state, debug) {
@@ -232,6 +247,181 @@ pub proof fn lemma_pic_alone(s: State, v: VpRef)
 {
     hv_spec::invariant::pic::lemma_pic_one(s, v);
     lemma_pic_vector(s.vp(v).events);
+}
+
+/// A TLFS pending interruption without an error code, of a type below 8 and a length below 16, is
+/// the sum of its fields, as hv-spec's `exit::cut_short` builds it.
+proof fn lemma_event_value(kind: u64, vector: u8, insn_len: u8)
+    requires
+        kind < 8,
+        insn_len < 16,
+    ensures
+        event_bits(kind, vector, insn_len) as int == 1 + 2 * kind + 0x20 * insn_len + 0x1_0000
+            * vector,
+{
+    let (x, l) = (vector as u64, insn_len as u64);
+    assert((insn_len & 0xf) as u64 == l) by (bit_vector)
+        requires
+            insn_len < 16,
+            l == insn_len as u64,
+    ;
+    let w = 1u64 | (kind << 1u64) | (l << 5u64) | (x << 16u64);
+    assert(w == add(add(add(1, mul(2, kind)), mul(0x20, l)), mul(0x1_0000, x))) by (bit_vector)
+        requires
+            kind < 8,
+            l < 16,
+            x < 0x100,
+            w == 1u64 | (kind << 1u64) | (l << 5u64) | (x << 16u64),
+    ;
+}
+
+/// A TLFS pending interruption with error code `code` is the one without, plus the error code's
+/// valid bit and the code in bits 63:32.
+proof fn lemma_code_value(kind: u64, vector: u8, code: u32)
+    requires
+        kind < 8,
+    ensures
+        pending_bits(kind, vector, Some(code), 0) as int == event_bits(kind, vector, 0) as int
+            + 0x10 + 0x1_0000_0000 * code,
+{
+    let (e, c, x) = (event_bits(kind, vector, 0), code as u64, vector as u64);
+    assert((0u8 & 0xf) as u64 == 0) by (bit_vector);
+    let p = e | 0x10u64 | (c << 32u64);
+    assert(e < 0x100_0000 && p == add(add(e, 0x10), mul(0x1_0000_0000, c))) by (bit_vector)
+        requires
+            e == 1u64 | (kind << 1u64) | (0u64 << 5u64) | (x << 16u64),
+            kind < 8,
+            x < 0x100,
+            c < 0x1_0000_0000,
+            p == e | 0x10u64 | (c << 32u64),
+    ;
+}
+
+/// The fields of IDT-vectoring information `info` that hv-spec's `exit::cut_short` reads, as bits.
+proof fn lemma_vectoring_fields(info: u32)
+    ensures
+        field(info as nat, 0, 0x100) == (info & 0xff) as nat,
+        field(info as nat, 8, 8) == ((info >> 8u32) & 7) as nat,
+        (field(info as nat, 11, 2) == 1) == (info & 0x800 != 0),
+        (field(info as nat, 31, 2) == 0) == (info & 0x8000_0000 == 0),
+{
+    lemma2_to64();
+    assert(info % 0x100 == info & 0xff && (info / 0x100) % 8 == (info >> 8u32) & 7) by (bit_vector);
+    assert(((info / 0x800) % 2 == 1) == (info & 0x800 != 0) && ((info / 0x8000_0000) % 2 == 0) == (
+    info & 0x8000_0000 == 0)) by (bit_vector);
+}
+
+/// The event whose delivery an exit cut short, as hv-spec reads it from the exit's report `m`
+/// (`exit::cut_short`), is the one that the report's IDT-vectoring information and error code
+/// give (`spec::vectored`), as hv delivers it again (`spec::interruption`), with the report's
+/// instruction length, for a length that fits the interruption's 4 bits.
+pub proof fn lemma_vectored(m: model::ExitInfo, info: u32, error_code: u32, insn_len: u8)
+    requires
+        m.idt_vectoring_info == info as nat,
+        m.idt_vectoring_error_code == error_code as nat,
+        m.instruction_length == insn_len as nat,
+        insn_len <= 15,
+    ensures
+        model::cut_short(m) == interruption(vectored(info, error_code, insn_len)) as int,
+{
+    lemma_vectoring_fields(info);
+    lemma2_to64();
+    assert(field(error_code as nat, 0, 0x1_0000_0000) == error_code as nat);
+    let vector = (info & 0xff) as u8;
+    assert(vector as nat == (info & 0xff) as nat) by (bit_vector)
+        requires
+            vector == (info & 0xff) as u8,
+    ;
+    match vectored(info, error_code, insn_len) {
+        None => {},
+        Some(Injection::Interrupt { vector }) => lemma_event_value(0, vector, 0),
+        Some(Injection::Nmi) => lemma_event_value(2, 2, 0),
+        Some(Injection::Exception { vector, error_code: code }) => {
+            lemma_event_value(3, vector, 0);
+            if let Some(c) = code {
+                lemma_code_value(3, vector, c);
+            }
+        },
+        Some(Injection::Software { vector, insn_len, exception }) => {
+            let kind: u64 = if !exception {
+                4
+            } else if vector == 1 {
+                5
+            } else {
+                6
+            };
+            lemma_event_value(kind, vector, insn_len);
+        },
+    }
+}
+
+/// The fields that `vectored` reads of IDT-vectoring information `b | x`, valid, with type and
+/// error-code bits from `b`, and vector `x`.
+proof fn lemma_encoded_fields(b: u32, x: u8)
+    requires
+        b & 0x8000_0000 != 0,
+        b & 0xff == 0,
+    ensures
+        (b | x as u32) & 0x8000_0000 != 0,
+        ((b | x as u32) & 0xff) as u8 == x,
+        ((b | x as u32) >> 8u32) & 7 == (b >> 8u32) & 7,
+        ((b | x as u32) & 0x800 != 0) == (b & 0x800 != 0),
+{
+    let v = x as u32;
+    assert({
+        &&& (b | v) & 0x8000_0000 != 0
+        &&& (b | v) & 0xff == v
+        &&& ((b | v) >> 8u32) & 7 == (b >> 8u32) & 7
+        &&& ((b | v) & 0x800 != 0) == (b & 0x800 != 0)
+    }) by (bit_vector)
+        requires
+            b & 0x8000_0000 != 0,
+            b & 0xff == 0,
+            v < 0x100,
+    ;
+}
+
+/// `vectored` decodes the IDT-vectoring information and error code that report the delivery of
+/// `i` cut short (`spec::encoded`) as `i`, with instruction length `len` for a software event.
+pub proof fn lemma_encoded(i: Option<Injection>, len: u8)
+    ensures
+        vectored(encoded(i).0, encoded(i).1, len) == match i {
+            Some(Injection::Software { vector, exception, .. }) => Some(
+                Injection::Software { vector, insn_len: len, exception },
+            ),
+            _ => i,
+        },
+{
+    match i {
+        None => assert(0u32 & 0x8000_0000 == 0) by (bit_vector),
+        Some(Injection::Interrupt { vector }) => {
+            assert(0x8000_0000u32 & 0x8000_0000 != 0 && 0x8000_0000u32 & 0xff == 0) by (bit_vector);
+            assert((0x8000_0000u32 >> 8u32) & 7 == 0) by (bit_vector);
+            lemma_encoded_fields(0x8000_0000, vector);
+        },
+        Some(Injection::Nmi) => {
+            assert(0x8000_0202u32 & 0x8000_0000 != 0) by (bit_vector);
+            assert((0x8000_0202u32 >> 8u32) & 7 == 2) by (bit_vector);
+        },
+        Some(Injection::Exception { vector, .. }) => {
+            assert(0x8000_0b00u32 & 0x8000_0000 != 0 && 0x8000_0b00u32 & 0xff == 0) by (bit_vector);
+            assert((0x8000_0b00u32 >> 8u32) & 7 == 3 && 0x8000_0b00u32 & 0x800 != 0)
+                by (bit_vector);
+            assert(0x8000_0300u32 & 0x8000_0000 != 0 && 0x8000_0300u32 & 0xff == 0) by (bit_vector);
+            assert((0x8000_0300u32 >> 8u32) & 7 == 3 && 0x8000_0300u32 & 0x800 == 0)
+                by (bit_vector);
+            lemma_encoded_fields(0x8000_0b00, vector);
+            lemma_encoded_fields(0x8000_0300, vector);
+        },
+        Some(Injection::Software { vector, .. }) => {
+            assert(0x8000_0600u32 & 0x8000_0000 != 0 && 0x8000_0600u32 & 0xff == 0) by (bit_vector);
+            assert((0x8000_0600u32 >> 8u32) & 7 == 6) by (bit_vector);
+            assert(0x8000_0400u32 & 0x8000_0000 != 0 && 0x8000_0400u32 & 0xff == 0) by (bit_vector);
+            assert((0x8000_0400u32 >> 8u32) & 7 == 4) by (bit_vector);
+            lemma_encoded_fields(0x8000_0600, vector);
+            lemma_encoded_fields(0x8000_0400, vector);
+        },
+    }
 }
 
 } // verus!

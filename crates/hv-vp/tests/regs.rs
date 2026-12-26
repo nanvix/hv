@@ -12,7 +12,8 @@ use std::mem::MaybeUninit;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::Page;
-use hv_partition::ports::HostRam;
+use hv_partition::ports::{HostRam, Stores};
+use hv_spec::prim::{Gfn, Mapping};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
@@ -20,14 +21,16 @@ use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 use hv_vp::directory::Records;
 use hv_vp::record::{CpuidTable, Record};
 use hv_vp::signal::child;
+use hv_vp::switch::ChildFilter;
+use hv_vp::tags::own_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::regs::{build, read, write};
-use vstd::prelude::{Ghost, Tracked};
+use vstd::prelude::{Ghost, Map, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 use mock::Block;
 
-/// Test records: their areas at their addresses on the heap.
+/// Test records: their areas at their addresses on the heap. A stop panics.
 struct Heap;
 
 impl Records<Record<Block>> for Heap {
@@ -44,7 +47,7 @@ impl Records<Record<Block>> for Heap {
 struct NoRam;
 
 impl HostRam for NoRam {
-    fn load(&self, _: u64) -> u64 {
+    fn load_ram(&self, _: u64, _: Ghost<Map<Gfn, Mapping>>, _: Ghost<u64>) -> u64 {
         unreachable!()
     }
 }
@@ -52,8 +55,13 @@ impl HostRam for NoRam {
 /// Test CPUs, which force no exit on, and whose fresh blocks hold leftovers in registers that the
 /// reset state sets.
 impl Blocks<Block> for Heap {
+    fn child_filter() -> ChildFilter {
+        ChildFilter { spec_ctrl: true }
+    }
+
     unsafe fn fresh(region: u64) -> Block {
         let mut b = Block::for_child(region, Self::forced());
+        b.set_filter(&mock::Filter::build(&Self::child_filter()));
         for r in [
             Reg::Rip,
             Reg::Gpr(2),
@@ -91,11 +99,11 @@ impl Blocks<Block> for Heap {
         unreachable!()
     }
 
-    unsafe fn write_hypercall_page(_: u64) {
+    unsafe fn write_root_word(_: &mut Stores, _: usize, _: u64) {
         unreachable!()
     }
 
-    unsafe fn write_tsc_page(_: u64, _: u32, _: u64) {
+    fn hypercall_instruction() -> [u8; 3] {
         unreachable!()
     }
 
@@ -107,7 +115,7 @@ impl Blocks<Block> for Heap {
         0
     }
 
-    fn tsc_frequency() -> u64 {
+    fn kick_runner(_: usize) {
         unreachable!()
     }
 
@@ -119,6 +127,10 @@ impl Blocks<Block> for Heap {
 
     fn ram() -> NoRam {
         NoRam
+    }
+
+    fn stop() {
+        panic!("hv stops");
     }
 }
 
@@ -148,6 +160,7 @@ fn record(bv: u8) -> Record<Block> {
     let xsave = area.as_mut_ptr() as u64;
     Record::new(
         block,
+        Tracked::assume_new(),
         [0; 2],
         xsave,
         Tracked::assume_new(),
@@ -268,7 +281,10 @@ fn a_new_vp_reads_its_reset_state() {
     let rec = unsafe {
         build::<Block, Heap>(
             0x2000,
-            0x3000,
+            (0x3000, Tracked::assume_new()),
+            true,
+            1,
+            5,
             [7, 8],
             xsave,
             Tracked::assume_new(),
@@ -304,6 +320,11 @@ fn a_new_vp_reads_its_reset_state() {
     }
     assert_eq!(rec.run_page, [7, 8]);
     assert_eq!(rec.redo, None);
+    assert_eq!(rec.block.vp_tag(), own_vp_tag(1, 5));
+    assert_eq!(
+        rec.last_cpu, None,
+        "no CPU's translations under the tag are current for a new VP"
+    );
 }
 
 /// What a record reads, by name, for each register that INIT writes, and for two that it keeps.

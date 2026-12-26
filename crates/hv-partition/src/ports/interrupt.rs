@@ -5,7 +5,6 @@
 
 use hv_abi_verus::vp::WakeSet;
 pub use hv_hypercall::call::event::{Kind, Request};
-use hv_shootdown::partition::Kick;
 #[cfg(verus_only)]
 use hv_spec::hypercall::interrupt::input_valid;
 use hv_spec::prim::VpIndex;
@@ -16,6 +15,7 @@ use super::Vps;
 #[cfg(verus_only)]
 use super::spec::stage_b;
 
+pub mod finalized;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
@@ -60,26 +60,35 @@ pub trait SetupInterrupts: Vps {
 }
 
 pub trait FinalizedInterrupts: Vps {
-    type Trace;
-
-    /// The outcome and ordered receiver observations of this port, not a table snapshot.
-    spec fn observed(&self, p: u16, q: Request, t: Self::Trace, out: Outcome) -> bool;
-
     /// The caller has validated the request and keeps membership stable through this call.
-    /// The port owns delivery, runner kicks and empty-destination accounting.
-    fn scan_interrupt<K: Kick>(&self, p: u16, cpu: u64, q: Request, kicks: &K) -> (r: (
+    /// The port owns delivery, runner kicks and empty-destination accounting. Its scan, not a table
+    /// snapshot, is a run of hv-spec's call over the child's VPs (`finalized::scanned`), whose
+    /// holds each found the VP that its view settles to, with the run's wake set and empty
+    /// destination as the outcome. Each hold refreshes the view of the VP that it held from what it
+    /// left there (`finalized::refreshed`), and the port changes nothing else (`spec::framed`). The
+    /// lock holder holds no VP, so none of the holds is of its VP.
+    fn scan_interrupt(&mut self, p: u16, cpu: u64, q: Request) -> (r: (
         Outcome,
-        Ghost<Self::Trace>,
+        Ghost<finalized::Scanned>,
     ))
         requires
-            self.wf(),
-            self.phase(p as nat) == Some(hv_spec::state::Phase::Finalized),
-            cpu < self.cpus(),
+            old(self).wf(),
+            old(self).held() is None,
+            old(self).phase(p as nat) == Some(hv_spec::state::Phase::Finalized),
+            cpu < old(self).cpus(),
             input_valid(q@.kind, q.logical, q.vector as nat),
             forall|i: nat| #[trigger]
-                self.vps(p as nat).contains_key(i) ==> stage_b(self.vps(p as nat)[i]),
+                old(self).vps(p as nat).contains_key(i) ==> stage_b(old(self).vps(p as nat)[i]),
         ensures
-            self.observed(p, q, r.1@, r.0),
+            final(self).wf(),
+            finalized::scanned(old(self).vps(p as nat), p as nat, q, r.1@, r.0),
+            finalized::refreshed(
+                old(self).vps(p as nat),
+                final(self).vps(p as nat),
+                p as nat,
+                r.1@,
+            ),
+            spec::framed(old(self), final(self), p as nat),
     ;
 }
 

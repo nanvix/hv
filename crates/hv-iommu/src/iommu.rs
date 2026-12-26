@@ -35,7 +35,7 @@ use hv_paging::table::spec::agrees;
 
 pub mod port;
 #[cfg(verus_keep_ghost)]
-pub(crate) mod proofs;
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -77,12 +77,14 @@ pub enum DmaFault {
     Lost { unit: usize },
 }
 
-/// hv's units, its tables below `limit`, the identity domain that they reference, the hidden
-/// frames whose translations the units may still cache, and how many drains have succeeded.
+/// hv's units, its tables below `limit`, the identity domain that they reference, the bound that
+/// the domain was built with, the hidden frames whose translations the units may still cache, and
+/// how many drains have succeeded.
 pub struct Iommu<B: Bus, M: TableMem, A: FrameAlloc> {
     tables: Tables<M>,
     domain: Domain<SecondStage, M, A>,
     units: Vec<Unit<B, M>>,
+    bound: u64,
     // Only ghost code reads these, and plain builds erase them.
     #[allow(dead_code)]
     limit: Ghost<u64>,
@@ -145,6 +147,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.limit@
     }
 
+    /// The first frame past those that the domain mapped when `boot::start` built it.
+    pub closed spec fn spec_bound(&self) -> u64 {
+        self.bound
+    }
+
     /// The domain's largest pages.
     pub closed spec fn max_leaf(&self) -> u64 {
         self.domain.spec_max_leaf()
@@ -165,6 +172,18 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.tables.contents().union_prefer_right(self.domain.contents())
     }
 
+    /// How many writes to the domain's tables took this VT-d's to `new`'s.
+    pub closed spec fn writes(&self, new: &Self) -> nat {
+        self.domain.writes(&new.domain)
+    }
+
+    /// The memory of every table that the units walk after the first `j` writes that took this
+    /// VT-d's tables to `new`'s: the domain's tables as those writes left them, and the root and
+    /// context tables, which hides and reveals keep (`lemma_written_ends`).
+    pub closed spec fn memory_after(&self, new: &Self, j: nat) -> Map<u64, Seq<u64>> {
+        self.domain.after(&new.domain, j).union_prefer_right(self.tables.contents())
+    }
+
     /// The frames that the domain's allocator handed out and that haven't come back: those of
     /// every table that the units walk, among others.
     pub closed spec fn used(&self) -> Set<u64> {
@@ -172,19 +191,49 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     }
 
     /// `new` is this VT-d after hides, reveals, drains, and fault reads: as many units, each with
-    /// the same capabilities and root table pointer (`like_units`), the same tables and bound,
-    /// and a domain that keeps every entry of this domain's tables that references a table.
+    /// the same capabilities and root table pointer (`like_units`), the same tables, limit, and
+    /// bound, and a domain that keeps every entry of this domain's tables that references a table.
     pub closed spec fn kept_by(&self, new: &Self) -> bool {
         &&& like_units(self.units@, new.units@)
         &&& new.tables == self.tables
         &&& new.limit@ == self.limit@
+        &&& new.bound == self.bound
         &&& self.domain.kept_by(&new.domain)
     }
 
-    /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet. The
-    /// tables' frames came from the domain's allocator (`Domain::context_tables`).
-    pub fn new(tables: Tables<M>, domain: Domain<SecondStage, M, A>, limit: Ghost<u64>) -> (iommu:
-        Self)
+    /// `new` is this VT-d after `next_fault` returned `r`: if unit `unit` recorded `fault`, hv
+    /// took it from one of that unit's records and cleared that record and no other
+    /// (`fault::spec::took`); the other units' faults, and every unit's if hv took no fault, are
+    /// as they were.
+    pub open spec fn took(&self, new: &Self, r: Option<DmaFault>) -> bool {
+        &&& new.units().len() == self.units().len()
+        &&& match r {
+            Some(DmaFault::Recorded { unit, fault }) => {
+                &&& unit < self.units().len()
+                &&& crate::fault::spec::took(
+                    self.units()[unit as int].faults(),
+                    new.units()[unit as int].faults(),
+                    Some(fault),
+                )
+                &&& forall|j: int|
+                    0 <= j < self.units().len() && j != unit ==> #[trigger] new.units()[j].faults()
+                        == self.units()[j].faults()
+            },
+            _ => forall|j: int|
+                0 <= j < self.units().len() ==> #[trigger] new.units()[j].faults()
+                    == self.units()[j].faults(),
+        }
+    }
+
+    /// hv's VT-d with `tables`, below `limit`, which reference `domain`, built over the frames
+    /// below `bound`, and no unit yet. The tables' frames came from the domain's allocator
+    /// (`Domain::context_tables`).
+    pub fn new(
+        tables: Tables<M>,
+        domain: Domain<SecondStage, M, A>,
+        limit: Ghost<u64>,
+        bound: u64,
+    ) -> (iommu: Self)
         requires
             tables.wf(limit@),
             domain.wf(),
@@ -200,6 +249,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             iommu.drains() == 0,
             iommu.spec_root() == tables.spec_root(),
             iommu.limit() == limit@,
+            iommu.spec_bound() == bound,
             iommu.max_leaf() == domain.spec_max_leaf(),
             iommu.tables_contents() == tables.contents(),
             iommu.domain_contents() == domain.contents(),
@@ -208,6 +258,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             tables,
             domain,
             units: Vec::new(),
+            bound,
             limit,
             stale: Ghost(Set::empty()),
             drains: Ghost(0),
@@ -226,6 +277,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             self.tables.lemma_root(self.limit@);
         }
         self.tables.root()
+    }
+
+    /// The first frame past those that the domain mapped when `boot::start` built it, which the
+    /// root's identity domain takes as its bound.
+    pub fn bound(&self) -> (bound: u64)
+        ensures
+            bound == self.spec_bound(),
+    {
+        self.bound
     }
 
     /// Adds `unit`, which `Unit::start` pointed at the root table, while no frame is hidden. The
@@ -248,6 +308,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).drains() == old(self).drains(),
             final(self).spec_root() == old(self).spec_root(),
             final(self).limit() == old(self).limit(),
+            final(self).spec_bound() == old(self).spec_bound(),
             final(self).max_leaf() == old(self).max_leaf(),
             final(self).tables_contents() == old(self).tables_contents(),
             final(self).domain_contents() == old(self).domain_contents(),
@@ -435,6 +496,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).tables_contents() == old(self).tables_contents(),
             final(self).domain_contents() == old(self).domain_contents(),
             final(self).memory() == old(self).memory(),
+            crate::fault::spec::took(
+                old(self).units()[i as int].faults(),
+                final(self).units()[i as int].faults(),
+                fault,
+            ),
+            forall|j: int|
+                0 <= j < old(self).units().len() && j != i
+                    ==> #[trigger] final(self).units()[j].faults() == old(self).units()[j].faults(),
     {
         let ghost prev = self.units@;
         let mut unit = self.units.remove(i);
@@ -476,6 +545,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).memory() == old(self).memory(),
             old(self).kept_by(final(self)),
             like_units(old(self).units(), final(self).units()),
+            old(self).took(final(self), r),
     {
         proof {
             self.domain.lemma_kept_self();
@@ -504,6 +574,10 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                     0 <= j < self.units@.len() ==> #[trigger] self.units@[j].spec_caps() == old(
                         self,
                     ).units@[j].spec_caps(),
+                forall|j: int|
+                    0 <= j < self.units@.len() ==> #[trigger] self.units@[j].faults() == old(
+                        self,
+                    ).units@[j].faults(),
                 forall|j: int|
                     0 <= j < self.units@.len() ==> {
                         &&& #[trigger] self.units@[j].wf()

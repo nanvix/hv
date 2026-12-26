@@ -23,6 +23,10 @@ use hv_partition::ports::{AddressSpace, HostRam};
 use hv_virt::block::ControlBlock;
 
 #[cfg(verus_only)]
+use hv_guest::memo::proofs::lemma_read_by;
+#[cfg(verus_only)]
+use hv_guest::memo::read_by;
+#[cfg(verus_only)]
 use hv_hwspec::pae::PaeMode;
 #[cfg(verus_only)]
 use hv_partition::partition::vp::spec::regs_of;
@@ -41,7 +45,7 @@ pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 verus! {
 
@@ -66,10 +70,12 @@ pub trait ChildMemory: RawReader {
     /// The child's address space.
     spec fn aspace(&self) -> Map<Gfn, GuestMapping>;
 
-    /// The walk can read a word exactly where the child's address space lets the child read it.
+    /// The walk can read a word exactly where the child's address space lets the child read it,
+    /// which holds still while the walk reads.
     proof fn lemma_readable(&self, gpa: u64)
         ensures
             self.readable(gpa) == translate::readable(self.aspace(), gpa as nat),
+            self.stable(),
     ;
 
     /// Whether the child's address space maps the guest frame that holds `gpa`.
@@ -215,8 +221,9 @@ fn field<B: ControlBlock, M: Records<Record<B>>>(
 /// TranslateGva's result for guest-virtual page `gva_page` of a VP with registers `vp`, on CPUs
 /// with `features`, through the child's memory `mem`, as an access with the checks `flags` would:
 /// its result code and, if it succeeds, the guest-physical page. That's hv-spec's
-/// `translate::walk` through the words that the walk read: with PRIVILEGE_EXEMPT, the checks
-/// ignore the access mode, and a page above the 52 bits of a linear address isn't present.
+/// `translate::walk` through the words that the walk read, each a value that a read through `mem`
+/// returned at it (`read_by`): with PRIVILEGE_EXEMPT, the checks ignore the access mode, and a
+/// page above the 52 bits of a linear address isn't present.
 pub fn translate_gva<G: ChildMemory>(
     features: &Features,
     mem: &G,
@@ -237,11 +244,18 @@ pub fn translate_gva<G: ChildMemory>(
                 gva_page as nat,
                 flags as nat,
                 memory,
-            ) == (r.0 as nat, r.1 as nat),
+            ) == (r.0 as nat, r.1 as nat) && read_by(mem, memory) && translate::read_all(
+                features@,
+                mem.aspace(),
+                vp.linear(),
+                gva_page as nat,
+                memory,
+            ),
 {
     if gva_page >= 0x10_0000_0000_0000 {
         proof {
             proofs::lemma_beyond(features@, mem, *vp, gva_page, flags);
+            assert(read_by(mem, Map::<nat, nat>::empty()));
         }
         return (translate_result::PAGE_NOT_PRESENT.0, 0);
     }
@@ -250,6 +264,7 @@ pub fn translate_gva<G: ChildMemory>(
     let mut memo = Memo::new();
     proof {
         proofs::lemma_pae(*vp);
+        mem.lemma_readable(0);
     }
     let pdptes = if pae {
         match load_pdptes(mem, &mut memo, vp.cr3) {
@@ -257,6 +272,7 @@ pub fn translate_gva<G: ChildMemory>(
             Err(gpa) => {
                 proof {
                     proofs::lemma_pdpt_unreadable(features@, mem, *vp, gva_page, flags, gpa, memo);
+                    lemma_read_by(memo, mem);
                 }
                 return (unreadable(mem, gpa), 0);
             },
@@ -280,6 +296,7 @@ pub fn translate_gva<G: ChildMemory>(
     if pae && refused(&c, &pdptes) {
         proof {
             proofs::lemma_refused(features@, mem, *vp, gva_page, flags, memo, pdptes);
+            lemma_read_by(memo, mem);
         }
         return (translate_result::INVALID_PAGE_TABLE_FLAGS.0, 0);
     }
@@ -298,6 +315,7 @@ pub fn translate_gva<G: ChildMemory>(
             regs@,
             walked,
         );
+        lemma_read_by(memo, mem);
     }
     let t = match walked {
         Ok(Mapping::Unpaged(gpa)) => {
@@ -431,6 +449,7 @@ fn unreadable<G: ChildMemory>(mem: &G, gpa: u64) -> (code: u32)
 /// the walk reads them again.
 fn load_pdptes<R: RawReader>(raw: &R, memo: &mut Memo, cr3: u64) -> (r: Result<[u64; 4], u64>)
     requires
+        raw.stable(),
         old(memo).wf(),
         old(memo).agrees(raw),
         old(memo).spec_len() == 0,
@@ -456,6 +475,7 @@ fn load_pdptes<R: RawReader>(raw: &R, memo: &mut Memo, cr3: u64) -> (r: Result<[
     while k < 4
         invariant
             k <= 4,
+            raw.stable(),
             base == cr3 & 0xffff_ffe0,
             memo.wf(),
             memo.agrees(raw),

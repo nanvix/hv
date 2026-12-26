@@ -206,11 +206,17 @@ impl Vp {
     pub(crate) unsafe fn read_page(&mut self) {
         // SAFETY: As for `read`.
         let page = unsafe { &mut (*self.run_page.0.as_ptr()).registers };
+        let pending = self.register(RegisterName::PENDING_INTERRUPTION.0);
         for (name, field) in fields() {
             self.set_register(name, field.get(page));
         }
         for (name, field) in read_only(page) {
             self.set_register(name.0, (*field).into());
+        }
+        // The fake's runs cut no delivery of the PIC's short: a pending interruption that a run
+        // leaves in place of hv's is the vLAPIC's.
+        if self.register(RegisterName::PENDING_INTERRUPTION.0) != pending {
+            self.set_register(RegisterName::PENDING_INTERRUPTION_ORIGIN.0, 0);
         }
     }
 }

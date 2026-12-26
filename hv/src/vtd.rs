@@ -2,15 +2,18 @@
 // Licensed under the MIT License.
 
 //! VT-d at boot (docs/architecture/boot.md, "VT-d first"): hv reads the remapping units and the
-//! memory that devices keep using for DMA from the DMAR, then brings every unit up, translating
-//! with the root identity domain, which maps every frame below its bound except hv's own.
+//! memory that devices keep using for DMA from the DMAR, checks that it leaves out none of the
+//! processor's own units whose devices are there, then brings every unit up, translating with the
+//! root identity domain, which maps every frame below its bound except hv's own.
 
 use alloc::vec::Vec;
 
 use hv_abi::boot::{PAGE_SIZE, UnsafeSettings};
-use hv_boot::map::{FirmwareKind, Kind};
+use hv_boot::locks::Refused;
+use hv_boot::locks::units::{self, IMAGING, Registers};
+use hv_boot::map::holds_memory;
 use hv_boot::regions::Region;
-use hv_iommu::boot::{self, Frames, Resources};
+use hv_iommu::boot::{self, Resources};
 use hv_iommu::dmar;
 use hv_iommu::domain::Domain;
 use hv_iommu::iommu::{DmaFault, Iommu};
@@ -18,13 +21,14 @@ use hv_iommu::mem::VtdMem;
 use hv_iommu::refusal::{self, Queue, Refusal};
 use hv_iommu::regs::{Mmio, Status};
 use hv_iommu::unit;
+use hv_mm::table::FrameTable;
 use hv_mm::table::iommu::{Unit, register_bytes};
-use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::{Access, Cache, Segment};
 use hv_paging::mem::FrameAlloc;
+use hv_smp::startup::InitSent;
 
 use crate::log::{error, info, warning};
-use crate::{memory, stop};
+use crate::{locks, memory, stop};
 
 pub use hv_iommu::dmar::Dmar;
 
@@ -38,8 +42,8 @@ pub type Vtd = Iommu<Mmio, VtdMem, PoolFrames>;
 /// Takes the units and the RMRRs from `table`, the firmware's DMAR, as hv-iommu's verified
 /// `dmar::take` decides: the units' registers must lie below `identity_end`, on the entry identity
 /// map, where hv brings them up. Without a valid DMAR, hv refuses to start: VT-d is what keeps
-/// devices out of its memory. So it does without a unit that catches every device, unless
-/// `unsafe_settings` lets it.
+/// devices out of its memory. So it does without a unit that catches every device, or where
+/// `check_units` finds one missing, unless `unsafe_settings` lets it.
 pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSettings) -> Dmar {
     let without_catch_all = unsafe_settings.flags & UnsafeSettings::VTD_WITHOUT_CATCH_ALL != 0;
     if without_catch_all {
@@ -64,7 +68,53 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSet
     for rmrr in &dmar.rmrrs {
         info!("DMAR reserves {:#x}..={:#x}", rmrr.base, rmrr.last);
     }
+    let named = table.and_then(|table| dmar::unit_of(table, IMAGING));
+    check_units(&dmar, named, identity_end, without_catch_all);
     dmar
+}
+
+/// Compares `dmar` with the registers that place the processor's own units, as hv-boot's verified
+/// `units::check` decides, on a host bridge that hv knows. `named` is the base of the unit that
+/// names the imaging unit in the DMAR, if one does. hv refuses to start where the DMAR leaves out
+/// the unit of a device that's there, where one of these is off, or where hv can't tell where they
+/// are, unless `without_catch_all` lets it, with a warning.
+fn check_units(dmar: &Dmar, named: Option<u64>, identity_end: u64, without_catch_all: bool) {
+    if !locks::known() {
+        info!("VT-d: host bridge unknown, so its units aren't compared with the DMAR's");
+        return;
+    }
+    let bases: Vec<u64> = dmar.units.iter().map(|unit| unit.base).collect();
+    match units::check(&Platform { identity_end }, &bases, named) {
+        Ok(None) => info!("VT-d: the DMAR lists the units of the processor's own devices"),
+        Ok(Some(bar)) => warning!(
+            "VT-d: IPUVTDBAR reads {bar:#x}, so hv takes the DMAR's word on the imaging unit's \
+             VT-d unit"
+        ),
+        Err(refusal) if without_catch_all => warning!("VT-d: {refusal}"),
+        Err(refusal) => stop::fatal(|| error!("{}", Refused(refusal))),
+    }
+}
+
+/// The registers that place these units, on the entry identity map, which ends at `identity_end`.
+struct Platform {
+    identity_end: u64,
+}
+
+impl Registers for Platform {
+    fn end(&self) -> u64 {
+        self.identity_end
+    }
+
+    fn config(&self, function: u8, offset: u8) -> u32 {
+        locks::config(function, offset)
+    }
+
+    fn memory(&self, address: u64) -> u64 {
+        // SAFETY: `units::check` reads only registers of MCHBAR's window, which it found below
+        // `identity_end`, where the entry tables map them, uncached under the MTRRs. Reading one
+        // changes nothing.
+        unsafe { core::ptr::read_volatile(address as *const u64) }
+    }
 }
 
 /// The mappings of the IOMMUs' registers in hv's page tables, VT-d's units' or AMD-Vi's IOMMUs':
@@ -98,7 +148,10 @@ pub fn bound(dmar: &Dmar, table: &FrameTable) -> u64 {
 /// the frames below the domain's bound (`bound`) that `table`, hv's frame table, doesn't give hv.
 /// The units' tables and queues come from the boot pool, the frames `pool`, which the units must
 /// reach. `regions`, the memory map's, tell hv where it may read firmware's queue if it refuses.
+/// hv has `_sent` its INIT first, since the units keep devices out of hv's memory, but not out of
+/// the firmware's loop (`ap::init_others`).
 pub fn start(
+    _sent: InitSent,
     dmar: &Dmar,
     table: &FrameTable,
     regions: &[Region],
@@ -139,14 +192,6 @@ pub fn start(
         });
     }
     let bound = bound(dmar, table);
-    let keep: Vec<Frames> = table
-        .runs(Owner::Hv, bound)
-        .iter()
-        .map(|run| Frames {
-            start: run.start,
-            end: run.start + run.pages,
-        })
-        .collect();
     let max_leaf = boot::largest_pages(&boot::read_caps(&units, dmar.haw));
     // SAFETY: as for the queues.
     let mem = unsafe { VtdMem::new(0, true) };
@@ -159,14 +204,13 @@ pub fn start(
     // each frame out once and never takes one back, so they keep them even if VT-d doesn't come
     // up or the `Iommu` is dropped.
     let started =
-        unsafe { boot::start(units, dmar.haw, domain, VtdMem::new(0, true), &keep, bound) };
+        unsafe { boot::start(units, dmar.haw, domain, VtdMem::new(0, true), table, bound) };
     match started {
         Ok(iommu) => {
             info!(
                 "VT-d: identity domain on every unit ({}), over the frames below {bound:#x} but \
-                 hv's {} runs",
-                iommu.count(),
-                keep.len()
+                 hv's",
+                iommu.count()
             );
             iommu
         }
@@ -211,17 +255,7 @@ fn plain_memory(regions: &[Region], start: u64, len: u64) -> bool {
         let end = (region.start + region.pages) * PAGE_SIZE;
         base <= start
             && start.checked_add(len).is_some_and(|last| last <= end)
-            && matches!(
-                region.kind,
-                Kind::Ram
-                    | Kind::Hv
-                    | Kind::Firmware(
-                        FirmwareKind::AcpiReclaim
-                            | FirmwareKind::AcpiNvs
-                            | FirmwareKind::Persistent
-                            | FirmwareKind::SoftReserved
-                    )
-            )
+            && holds_memory(region.kind)
     })
 }
 

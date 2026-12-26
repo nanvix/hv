@@ -7,17 +7,18 @@ use crate::amdvi::regs::{CONTROL, DEV_TAB, EFR, EFR2, PERF_OPT, PERF_OPT_EN};
 use crate::amdvi::sim::{Sim, Word};
 use crate::regs::sim::Pages;
 
-/// EFR's IASup (bit 6), PCSup (bit 9), PerfOptSup (bit 45), HATS 11b (bits 11:10), and EFR2's
-/// HTRangeIgnore (bit 11).
+/// EFR's IASup (bit 6), PCSup (bit 9), PerfOptSup (bit 45), vIommuSup (bit 55), HATS 11b (bits
+/// 11:10), and EFR2's HTRangeIgnore (bit 11).
 const IA_SUP: u64 = 1 << 6;
 const PC_SUP: u64 = 1 << 9;
 const PERF_OPT_SUP: u64 = 1 << 45;
+const VIOMMU_SUP: u64 = 1 << 55;
 const HATS_RESERVED: u64 = 3 << 10;
 const HT_RANGE_IGNORE: u64 = 1 << 11;
 
-/// Brings up `sim`'s IOMMU, with a 16-KByte window in its IVHD, with HATDis if `hat_dis`, with its
-/// device table at 0x40_0000, its command buffer in a page of its own, whose COMPLETION_WAITs
-/// store to `word`, and its event log in another.
+/// Brings up `sim`'s IOMMU, with a 16-KByte window in its IVHD, with HATDis if `hat_dis`, with no
+/// vIOMMU block in its function, with its device table at 0x40_0000, its command buffer in a page
+/// of its own, whose COMPLETION_WAITs store to `word`, and its event log in another.
 fn start<'a>(sim: &'a Sim, word: &Word, hat_dis: bool) -> Result<Unit<&'a Sim, Pages>, Refusal> {
     let (pages, frame) = Pages::one();
     let (log_page, log_frame) = Pages::one();
@@ -26,6 +27,7 @@ fn start<'a>(sim: &'a Sim, word: &Word, hat_dis: bool) -> Result<Unit<&'a Sim, P
         regs: Regs::new(sim, true),
         window: 0x4000,
         hat_dis,
+        viommu: false,
         mem: pages,
         frame,
         // SAFETY: the page is host memory that the test leaks, so it stays mapped, and only the
@@ -71,6 +73,7 @@ fn refuses_an_iommu_before_writing_its_registers() {
         ),
         (sim(0, 0), false, Refusal::NoInvalidateAll),
         (sim(IA_SUP, HT_RANGE_IGNORE), false, Refusal::HtRangeIgnore),
+        (sim(IA_SUP | VIOMMU_SUP, 0), false, Refusal::Viommu),
         (
             sim(IA_SUP | PC_SUP, 0),
             false,
@@ -99,9 +102,23 @@ fn refuses_an_iommu_without_extended_features() {
     // EFRSup clear: whatever the registers at 0030h read, `Regs` takes no feature.
     let sim = sim(IA_SUP, 0);
     let regs = Regs::new(&sim, false);
-    assert_eq!(check(&regs, 0x4000, false), Err(Refusal::NoInvalidateAll));
-    assert_eq!(check(&Regs::new(&sim, true), 0x4000, false), Ok(()));
+    assert_eq!(
+        check(&regs, 0x4000, false, false),
+        Err(Refusal::NoInvalidateAll)
+    );
+    assert_eq!(check(&Regs::new(&sim, true), 0x4000, false, false), Ok(()));
     assert_eq!((sim.reg(DEV_TAB), sim.reg(CONTROL)), (0, 0));
+}
+
+#[test]
+fn takes_an_iommu_with_the_viommu_only_with_its_block() {
+    let iommu = sim(IA_SUP | VIOMMU_SUP, 0);
+    let regs = Regs::new(&iommu, true);
+    assert_eq!(check(&regs, 0x4000, false, false), Err(Refusal::Viommu));
+    assert_eq!(check(&regs, 0x4000, false, true), Ok(()));
+    // Without vIommuSup, a block changes nothing: hv keeps the regions that it enabled anyway.
+    let plain = sim(IA_SUP, 0);
+    assert_eq!(check(&Regs::new(&plain, true), 0x4000, false, true), Ok(()));
 }
 
 #[test]

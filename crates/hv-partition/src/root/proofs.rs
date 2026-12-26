@@ -58,8 +58,8 @@ pub open spec fn backend(vendor: Vendor) -> Backend {
 /// intercepts every access to IA32_EFER, whatever the MSR policy says (`hv_svm::filter::spec::
 /// guarded`), and the backend completes the accesses that the policy lets run natively against the
 /// VMCB's EFER. It keeps SVME set there while the root reads and writes its own bit
-/// (docs/architecture/svm-control-blocks.md, "EFER.SVME"). The proof of that completion is to come
-/// with hv-svm's completion of exits (V8).
+/// (docs/architecture/svm-control-blocks.md, "EFER.SVME"), as hv-svm proves
+/// (`hv_svm::exits::msr::complete`).
 pub spec const EFER_SVME: u64 = 0x1000;
 
 /// The ranges of MSR table `t`, with hv-spec's handlings under `config`.
@@ -107,6 +107,14 @@ pub open spec fn s5(c: io::Config) -> (Option<u8>, Option<u8>) {
     }
 }
 
+/// Port policy `c` polices every one of the platform's PM1 control registers `pm1s`: each is one of
+/// the policy's, with the sleep type of S5 as the only one that hv lets through it.
+pub open spec fn polices(c: io::Config, pm1s: Seq<intercepts::Pm1>) -> bool {
+    forall|k: int|
+        #![trigger pm1s[k]]
+        0 <= k < pm1s.len() ==> (pm1(c.pm1a, s5(c).0) + pm1(c.pm1b, s5(c).1)).contains(pm1s[k])
+}
+
 /// The SMI command port that port policy `c` polices, if any, with the S4BIOS request that hv
 /// drops there.
 pub open spec fn smi(c: io::Config) -> Option<intercepts::Smi> {
@@ -126,20 +134,22 @@ pub open spec fn hidden(c: io::Config) -> Seq<nat> {
 /// where v0 hides CET: `cr::spec::cr4_mask(true)`), CR0.NW, which hv never sets for the root
 /// (`cr::proofs::lemma_cr0_write_exits` and `lemma_cr0_nw`), so the processor's stays as clear as
 /// boot left it, the exit decisions (`lemma_answers`), and port policy `c`, with what boot found
-/// about the platform's sleep registers: whether the PM1 control registers are its only ones
+/// about the platform's sleep registers: the PM1 control registers that the FADT names (`pm1s`),
+/// each with the sleep type that the DSDT gives S5 there, whether they're its only ones
 /// (`pm1_only`), and the FADT's SMI command port and S4BIOS_REQ, with the IOMMUs that the IVRS
 /// lists as PCI functions (`iommus`, by DeviceID on segment 0), and the MSR policy's `config`. The
-/// SMI command port is zero where the FADT names none, as on a hardware-reduced platform, whose
-/// OSPM ignores SMI_CMD (ACPI 6.5 §5.2.9).
+/// SMI command port is zero where the FADT names none.
 ///
 /// Both extensions' instructions raise #UD, other than their hypercall instructions, VMCALL and
 /// VMMCALL, which hv-vp hands to the hypercall dispatcher (`Exit::Hypercall`). hv decides the exits
 /// of the others, and of GETSEC, alike (`Exit::Vmx`, which hv-vp's dispatcher gives for hv-virt's
-/// `VirtInstruction`). hv-svm intercepts every SVM instruction and INVLPGB, as it intercepts INVD,
+/// `VirtInstruction`), and of ENCLS, which hv-vmx reports as `VirtInstruction` too where the root's
+/// VMCSs intercept it. hv-svm intercepts every SVM instruction and INVLPGB, as it intercepts INVD,
 /// and each vendor's processors raise #UD for the other's. hv owns EFER.SVME under SVM
 /// (`EFER_SVME`), and no EFER bit under VMX.
 pub open spec fn intercepts(
     c: io::Config,
+    pm1s: Seq<intercepts::Pm1>,
     pm1_only: bool,
     smi_cmd: nat,
     s4bios_req: nat,
@@ -162,7 +172,7 @@ pub open spec fn intercepts(
         getsec: Answer::Ud,
         svm: Answer::Ud,
         invd: Answer::Wbinvd,
-        pm1: pm1(c.pm1a, s5(c).0) + pm1(c.pm1b, s5(c).1),
+        pm1: pm1s,
         pm1_only,
         smi_cmd,
         s4bios_req,
@@ -214,7 +224,7 @@ proof fn lemma_sealed(msr: nat, config: Config)
     lemma_ranges(table_of(config.vendor), config, m, true);
     match config.vendor {
         Vendor::Intel => {
-            if msr == 0x1b || msr == 0x3a || msr == 0x79 || msr == 0x982 {
+            if msr == 0x1b || msr == 0x3a || msr == 0x79 || 0x982 <= msr <= 0x984 {
                 msr::proofs::lemma_virtualized(m, true);
             } else if msr >= 0xc000_0000 {
                 msr::proofs::lemma_amd(m, true);
@@ -276,12 +286,13 @@ proof fn lemma_pinned(msr: nat, config: Config)
 }
 
 /// The root's intercepts confine it (T3) under the backend of `config.vendor`'s processors, on a
-/// platform whose PM1 control registers are its only sleep registers, each with the byte that holds
-/// SLP_EN, whose SMI command port, if its FADT names one, the port policy polices against the
-/// FADT's S4BIOS request, and whose IOMMUs that are PCI functions, `iommus`, the port policy hides,
-/// whatever the rest of the MSR policy's `config`.
+/// platform whose PM1 control registers, `pm1s`, are its only sleep registers, and are all the port
+/// policy's, each with the byte that holds SLP_EN, whose SMI command port, if its FADT names one,
+/// the port policy polices against the FADT's S4BIOS request, and whose IOMMUs that are PCI
+/// functions, `iommus`, the port policy hides, whatever the rest of the MSR policy's `config`.
 pub proof fn lemma_confines(
     c: io::Config,
+    pm1s: Seq<intercepts::Pm1>,
     smi_cmd: nat,
     s4bios_req: nat,
     iommus: Seq<nat>,
@@ -290,6 +301,7 @@ pub proof fn lemma_confines(
     requires
         c.pm1a matches Some(b) ==> b.len >= 2,
         c.pm1b matches Some(b) ==> b.len >= 2,
+        polices(c, pm1s),
         smi_cmd != 0 ==> (c.smi matches Some(s) && s.port as nat == smi_cmd && s.s4bios as nat
             == s4bios_req),
         forall|k: int|
@@ -297,13 +309,16 @@ pub proof fn lemma_confines(
             0 <= k < iommus.len() ==> hidden(c).contains(iommus[k]),
     ensures
         intercepts::confines(
-            intercepts(c, true, smi_cmd, s4bios_req, iommus, config),
+            intercepts(c, pm1s, true, smi_cmd, s4bios_req, iommus, config),
             backend(config.vendor),
         ),
 {
     reveal(intercepts::confines);
-    let i = intercepts(c, true, smi_cmd, s4bios_req, iommus, config);
+    let i = intercepts(c, pm1s, true, smi_cmd, s4bios_req, iommus, config);
     let t = table_of(config.vendor);
+    assert forall|k: int| #![trigger i.pm1[k]] 0 <= k < i.pm1.len() implies i.pm1[k].len >= 2 by {
+        lemma_policed_by(c, pm1s, k);
+    }
     assert forall|msr: nat| #[trigger] intercepts::sealed(msr) implies i.msr(
         msr,
         true,
@@ -341,10 +356,31 @@ pub proof fn lemma_confines(
     assert(EFER_SVME & intercepts::EFER_CONFINED == intercepts::EFER_CONFINED) by (compute);
 }
 
+/// The platform's PM1 control register `k` is the port policy's PM1a or its PM1b.
+proof fn lemma_policed_by(c: io::Config, pm1s: Seq<intercepts::Pm1>, k: int)
+    requires
+        polices(c, pm1s),
+        0 <= k < pm1s.len(),
+    ensures
+        (c.pm1a is Some && pm1s[k] == pm1(c.pm1a, s5(c).0)[0]) || (c.pm1b is Some && pm1s[k] == pm1(
+            c.pm1b,
+            s5(c).1,
+        )[0]),
+{
+    let (a, b) = (pm1(c.pm1a, s5(c).0), pm1(c.pm1b, s5(c).1));
+    let j = choose|j: int| 0 <= j < (a + b).len() && (a + b)[j] == pm1s[k];
+    if j < a.len() {
+        assert((a + b)[j] == a[j]);
+    } else {
+        assert((a + b)[j] == b[j - a.len()]);
+    }
+}
+
 /// The ports that hv-spec's `policed` names exit: the PM1 control registers' ports, the SMI
 /// command port, and, while the port policy hides PCI functions, the configuration ports.
 pub proof fn lemma_policed(
     c: io::Config,
+    pm1s: Seq<intercepts::Pm1>,
     pm1_only: bool,
     smi_cmd: nat,
     s4bios_req: nat,
@@ -353,26 +389,22 @@ pub proof fn lemma_policed(
     port: u16,
 )
     requires
+        polices(c, pm1s),
         intercepts::policed(
-            intercepts(c, pm1_only, smi_cmd, s4bios_req, iommus, config),
+            intercepts(c, pm1s, pm1_only, smi_cmd, s4bios_req, iommus, config),
             port as nat,
         ),
     ensures
         io::spec::exits(port, c),
 {
-    let i = intercepts(c, pm1_only, smi_cmd, s4bios_req, iommus, config);
-    let a = pm1(c.pm1a, s5(c).0);
+    let i = intercepts(c, pm1s, pm1_only, smi_cmd, s4bios_req, iommus, config);
     if exists|k: int|
         #![trigger i.pm1[k]]
         0 <= k < i.pm1.len() && i.pm1[k].port <= port < i.pm1[k].port + i.pm1[k].len {
         let k = choose|k: int|
             #![trigger i.pm1[k]]
             0 <= k < i.pm1.len() && i.pm1[k].port <= port < i.pm1[k].port + i.pm1[k].len;
-        if k < a.len() {
-            assert(i.pm1[k] == a[k]);
-        } else {
-            assert(i.pm1[k] == pm1(c.pm1b, s5(c).1)[k - a.len()]);
-        }
+        lemma_policed_by(c, pm1s, k);
     }
 }
 
@@ -381,6 +413,7 @@ pub proof fn lemma_policed(
 /// access wraps past port FFFFh.
 pub proof fn lemma_refused(
     c: io::Config,
+    pm1s: Seq<intercepts::Pm1>,
     pm1_only: bool,
     smi_cmd: nat,
     s4bios_req: nat,
@@ -392,8 +425,9 @@ pub proof fn lemma_refused(
 )
     requires
         size == 1 || size == 2 || size == 4,
+        polices(c, pm1s),
         intercepts::refused(
-            intercepts(c, pm1_only, smi_cmd, s4bios_req, iommus, config),
+            intercepts(c, pm1s, pm1_only, smi_cmd, s4bios_req, iommus, config),
             port as nat,
             size as nat,
             value,
@@ -405,8 +439,7 @@ pub proof fn lemma_refused(
             &&& port as int + size as int <= io::PORTS as int ==> o == io::Outcome::Dropped
         }),
 {
-    let i = intercepts(c, pm1_only, smi_cmd, s4bios_req, iommus, config);
-    let a = pm1(c.pm1a, s5(c).0);
+    let i = intercepts(c, pm1s, pm1_only, smi_cmd, s4bios_req, iommus, config);
     assert(io::SLP_EN == 0x20 && io::SLP_TYP_SHIFT == 2) by (compute);
     if exists|k: int|
         #![trigger i.pm1[k]]
@@ -414,22 +447,50 @@ pub proof fn lemma_refused(
         let k = choose|k: int|
             #![trigger i.pm1[k]]
             0 <= k < i.pm1.len() && intercepts::sleeps(i.pm1[k], port as nat, size as nat, value);
-        if k < a.len() {
-            assert(i.pm1[k] == a[k]);
-            assert(io::spec::refused(c.pm1a, s5(c).0, port as int, size as int, value));
-        } else {
-            assert(i.pm1[k] == pm1(c.pm1b, s5(c).1)[k - a.len()]);
-            assert(io::spec::refused(c.pm1b, s5(c).1, port as int, size as int, value));
-        }
+        lemma_policed_by(c, pm1s, k);
+        assert(io::spec::refused(c.pm1a, s5(c).0, port as int, size as int, value)
+            || io::spec::refused(c.pm1b, s5(c).1, port as int, size as int, value));
     } else {
         assert(io::spec::s4bios(c.smi, port as int, size as int, value));
     }
+}
+
+/// No access of the root's to the SMI command port that hv-spec's `intercepts` names goes out but
+/// as `io::Outcome::Smi`, which hv's glue makes while every CPU that runs hv has its registers in
+/// memory (T2, #3123): hv never forwards it as the root issued it, and never leaves it to the
+/// configuration lock, which would.
+pub proof fn lemma_smi_command(
+    c: io::Config,
+    pm1s: Seq<intercepts::Pm1>,
+    pm1_only: bool,
+    smi_cmd: nat,
+    s4bios_req: nat,
+    iommus: Seq<nat>,
+    config: Config,
+    port: u16,
+    size: u32,
+    write: Option<u32>,
+    string: bool,
+)
+    requires
+        size == 1 || size == 2 || size == 4,
+        intercepts(c, pm1s, pm1_only, smi_cmd, s4bios_req, iommus, config).smi matches Some(smi)
+            && port <= smi.port < port + size,
+    ensures
+        ({
+            let o = io::spec::handle(port, size, write, string, c);
+            &&& o != io::Outcome::Forward && o != io::Outcome::Config
+            &&& write is Some ==> o == io::Outcome::Smi || o == io::Outcome::Dropped || o
+                == io::Outcome::Gp
+        }),
+{
 }
 
 /// String I/O that touches a port that hv-spec's `policed` names, `at`, raises #GP: hv never
 /// forwards it.
 pub proof fn lemma_string(
     c: io::Config,
+    pm1s: Seq<intercepts::Pm1>,
     pm1_only: bool,
     smi_cmd: nat,
     s4bios_req: nat,
@@ -442,24 +503,20 @@ pub proof fn lemma_string(
 )
     requires
         size == 1 || size == 2 || size == 4,
+        polices(c, pm1s),
         port <= at < port + size,
-        intercepts::policed(intercepts(c, pm1_only, smi_cmd, s4bios_req, iommus, config), at),
+        intercepts::policed(intercepts(c, pm1s, pm1_only, smi_cmd, s4bios_req, iommus, config), at),
     ensures
         io::spec::handle(port, size, write, true, c) == io::Outcome::Gp,
 {
-    let i = intercepts(c, pm1_only, smi_cmd, s4bios_req, iommus, config);
-    let a = pm1(c.pm1a, s5(c).0);
+    let i = intercepts(c, pm1s, pm1_only, smi_cmd, s4bios_req, iommus, config);
     if exists|k: int|
         #![trigger i.pm1[k]]
         0 <= k < i.pm1.len() && i.pm1[k].port <= at < i.pm1[k].port + i.pm1[k].len {
         let k = choose|k: int|
             #![trigger i.pm1[k]]
             0 <= k < i.pm1.len() && i.pm1[k].port <= at < i.pm1[k].port + i.pm1[k].len;
-        if k < a.len() {
-            assert(i.pm1[k] == a[k]);
-        } else {
-            assert(i.pm1[k] == pm1(c.pm1b, s5(c).1)[k - a.len()]);
-        }
+        lemma_policed_by(c, pm1s, k);
     }
 }
 
@@ -468,6 +525,7 @@ pub proof fn lemma_string(
 /// ones or drops the write of any access that touches CONFIG_DATA.
 pub proof fn lemma_config_hidden(
     c: io::Config,
+    pm1s: Seq<intercepts::Pm1>,
     pm1_only: bool,
     smi_cmd: nat,
     s4bios_req: nat,
@@ -482,7 +540,7 @@ pub proof fn lemma_config_hidden(
         size == 1 || size == 2 || size == 4,
         io::spec::overlaps(port as int, size as int, io::CONFIG_DATA as int, 4),
         intercepts::config_hidden(
-            intercepts(c, pm1_only, smi_cmd, s4bios_req, iommus, config),
+            intercepts(c, pm1s, pm1_only, smi_cmd, s4bios_req, iommus, config),
             latch,
         ),
     ensures
@@ -532,6 +590,9 @@ pub proof fn lemma_handled(msr: u32, value: Option<u64>, env: Env, config: Confi
         }
         let m = env.misc_enable;
         assert((m ^ v) & msr::MISC_ENABLE_FIXED == 0 ==> (v ^ m) & msr::MISC_ENABLE_FIXED == 0)
+            by (bit_vector);
+        let taken = config.debugctl;
+        assert(v & !(msr::DEBUGCTL_ALLOWED & taken) == 0 ==> v & !msr::DEBUGCTL_ALLOWED == 0)
             by (bit_vector);
     }
 }

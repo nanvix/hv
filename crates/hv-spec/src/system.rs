@@ -5,7 +5,10 @@
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::timer::Count;
 
+#[cfg(verus_keep_ghost)]
+use crate::abi::apic::vlapic_names;
 use crate::exit::{Exit, ExitInfo};
 use crate::hypercall::{Hypercall, InterruptRequest, Outcome};
 use crate::prim::*;
@@ -13,6 +16,8 @@ use crate::state::*;
 #[cfg(verus_only)]
 use crate::{env, exit, hypercall, invariant::inv_platform};
 
+#[cfg(verus_keep_ghost)]
+pub mod lock;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 
@@ -50,11 +55,12 @@ pub enum Step {
     Exit { cpu: CpuId, exit: Exit, info: ExitInfo },
     /// hv injects a pending event into the VP that `cpu` runs.
     Inject { cpu: CpuId, event: Event },
-    /// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic` and its
-    /// deadline as `deadline`.
-    Expire { vp: VpRef, apic: Apic, deadline: u64 },
+    /// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic`, its deadline
+    /// as `deadline`, and its timer's count as `count`.
+    Expire { vp: VpRef, apic: Apic, deadline: u64, count: Count },
     /// hv puts an event that it took back among the pending events of the VP that `cpu` runs, as
-    /// the handling of that VP's exit displaces it, right before the exit's step.
+    /// the handling of that VP's exit displaces it, before the exit's step. At a stage B HLT, a due
+    /// timer's `Expire` comes in between (hv-vp's `halt_exit`).
     Untake { cpu: CpuId, event: Event },
     /// The VP that `cpu` runs executes.
     Run { cpu: CpuId, regs: Regs },
@@ -90,7 +96,14 @@ pub open spec fn next(pre: State, post: State, step: Step) -> bool {
         },
         Step::Exit { cpu, exit, info } => exit::exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::inject(pre, post, cpu, event),
-        Step::Expire { vp, apic, deadline } => exit::expire(pre, post, vp, apic, deadline),
+        Step::Expire { vp, apic, deadline, count } => exit::expire(
+            pre,
+            post,
+            vp,
+            apic,
+            deadline,
+            count,
+        ),
         Step::Untake { cpu, event } => exit::untake(pre, post, cpu, event),
         Step::Run { cpu, regs } => env::run(pre, post, cpu, regs),
         Step::TlbFill { cpu, gfn } => env::tlb_fill(pre, post, cpu, gfn),
@@ -118,8 +131,60 @@ pub open spec fn runs(s: State, steps: Seq<Step>, t: State) -> bool
     }
 }
 
+/// Step `step` isn't one of the steps that the VP on CPU `cpu` takes: an exit, an injection, an
+/// event put back, a run, or an IPI that it sends. The other CPUs' steps, the root's calls, and
+/// the devices' and the platform's steps are, as the caches' and the pool's are on any CPU.
+pub open spec fn elsewhere(step: Step, cpu: CpuId) -> bool {
+    match step {
+        Step::Exit { cpu: c, .. } => c != cpu,
+        Step::Inject { cpu: c, .. } => c != cpu,
+        Step::Untake { cpu: c, .. } => c != cpu,
+        Step::Run { cpu: c, .. } => c != cpu,
+        Step::Ipi { cpu: c, .. } => c != cpu,
+        _ => true,
+    }
+}
+
+/// Step `step` may come between two steps of the VP on CPU `cpu`: it's `elsewhere`, or an IPI, which
+/// the VP may have sent itself. A stage B VP's ICR write sends one, and each receiver's delivery is a
+/// step after the write's (`exit::apic_served`). `Step::Ipi` asks for no write, so this takes an IPI
+/// that the VP never asked for, too: that hv sends what an ICR asks for, and nothing else, is hv-vp's
+/// to prove (its `Directory::sent`).
+pub open spec fn beside(step: Step, cpu: CpuId) -> bool {
+    elsewhere(step, cpu) || step is Ipi
+}
+
+/// From `s` to `t`, CPU `cpu` keeps its mode, so it runs the same VP, and that VP changes only in
+/// its registers and its pending events, as the steps `beside` it leave a child VP that waits in hv
+/// (`proofs::elsewhere::lemma_runs_stay`): an IPI or an interrupt may reach it meanwhile.
+pub open spec fn stays(s: State, t: State, cpu: CpuId) -> bool {
+    let v = s.running(cpu);
+    &&& t.cpus.contains_key(cpu) == s.cpus.contains_key(cpu)
+    &&& t.cpus[cpu].mode == s.cpus[cpu].mode
+    &&& t.vp(v) == Vp { regs: t.vp(v).regs, events: t.vp(v).events, ..s.vp(v) }
+}
+
+/// From `s` to `t`, the remote flush that the VP on CPU `cpu` waits for in `s`, if any, stays,
+/// with its reps, the VP's partition keeps its stage, a stage A VP keeps its registers, and a stage B
+/// VP all but its vLAPIC's (`abi::apic::vlapic_names`), as the steps `beside` it leave the VP
+/// (`proofs::elsewhere::lemma_runs_stay`): only the VP's own `FlushDone` ends its flush, the other
+/// VPs' entries only drop its targets (`exit::flush::fresh`), and only a stage B VP's receipts and
+/// timer change its registers from elsewhere (`env::received`, `exit::expired`), which write its
+/// vLAPIC's.
+pub open spec fn keeps_wait(s: State, t: State, cpu: CpuId) -> bool {
+    let v = s.running(cpu);
+    let (a, b) = (s.partitions[v.partition].flushes, t.partitions[v.partition].flushes);
+    &&& a.contains_key(v.index) ==> b.contains_key(v.index) && b[v.index].reps == a[v.index].reps
+    &&& t.partitions[v.partition].apic == s.partitions[v.partition].apic
+    &&& !s.partitions[v.partition].apic ==> t.vp(v).regs == s.vp(v).regs
+    &&& s.partitions[v.partition].apic ==> t.vp(v).regs.remove_keys(vlapic_names()) == s.vp(
+        v,
+    ).regs.remove_keys(vlapic_names())
+}
+
 /// The states hv starts the root in (§4.2), on a platform that meets the boot preconditions:
-/// closed lock bits, and SMT off unless enabled explicitly. The frame table holds only hv, root,
+/// closed lock bits, and SMT off unless enabled explicitly, with at most one thread per core among
+/// the CPUs that run guests. The frame table holds only hv, root,
 /// and reserved frames, with the frame of all ones, if any, reserved, and the ECAM pages of the
 /// PCI functions that hv hides hv's. The only partition is the root, and the only domain is its
 /// identity domain. The root is finalized and stage A, with the default properties, its address

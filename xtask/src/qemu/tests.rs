@@ -177,8 +177,15 @@ fn msr_record<'a>(
     writer.finish()
 }
 
-/// Writes VT-d's sections: a unit's registers at each of `units`, and a queue at each of `queues`.
+/// Writes VT-d's sections: a unit's registers at each of `units`, a queue at each of `queues`, and
+/// no reading of the processor's own units, whose host bridge hv doesn't know.
 fn vtd(writer: &mut Writer<'_>, units: &[u64], queues: &[u64]) {
+    dmars_units(writer, units, queues);
+    writer.section(Tag::VTD_BASES, |_| Ok(())).unwrap();
+}
+
+/// Writes [`vtd`]'s sections of the DMAR's units alone.
+fn dmars_units(writer: &mut Writer<'_>, units: &[u64], queues: &[u64]) {
     let units = units.iter().map(|&base| VtdUnit {
         base,
         ..VtdUnit::default()
@@ -336,8 +343,29 @@ fn bootinfo_records_hold_the_dmars_units_in_its_order() {
         writer.section(Tag::DMAR, |p| p.put(&table)).unwrap();
         leaves(&mut writer, &[]);
         readings(&mut writer, &[], 64, true);
+        writer.section(Tag::VTD_BASES, |_| Ok(())).unwrap();
         check_record(writer.finish()).unwrap();
     }
+}
+
+#[test]
+fn bootinfo_records_read_no_own_vtd_unit_of_an_unknown_host_bridge() {
+    let mut buffer = [0; 2048];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    leaves(&mut writer, &[]);
+    readings(&mut writer, &[], 64, true);
+    dmars_units(&mut writer, &[], &[]);
+    let register = Reading {
+        space: Reading::MCHBAR,
+        index: 0x5410,
+        value: 0,
+    };
+    let section = writer.section(Tag::VTD_BASES, |p| p.entry(&register));
+    section.unwrap();
+    let error = check_record(writer.finish()).unwrap_err().to_string();
+    let why = "section 13 reads register 0x5410 of space 6, which hvloader doesn't read there";
+    assert!(error.contains(why), "{error}");
 }
 
 #[test]
@@ -634,20 +662,20 @@ fn the_roots_hv_toml_skips_linuxs_timer_check() {
     let disk = "root=PARTUUID=0f1e console=ttyS1,115200";
     // A scenario's arguments end with a quoted `systemd.run`, as child-linux's do; it stays last.
     let args = r#"printk.devkmsg=on systemd.run="/usr/bin/sh -c 'exec bash /run/hv-esp/hv-test/driver.sh'""#;
-    let files = root_boot_files(boot(disk), false, Some(args)).unwrap();
+    let files = root_boot_files(boot(disk), false, Some(args), None, false).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check {args}"));
-    let files = root_boot_files(boot(disk), false, None).unwrap();
+    let files = root_boot_files(boot(disk), false, None, None, false).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check"));
     // A root on a USB stick keeps the machine's internal disks down, as the USB image's does.
-    let files = root_boot_files(boot(disk), true, Some(args)).unwrap();
+    let files = root_boot_files(boot(disk), true, Some(args), None, false).unwrap();
     assert_eq!(
         cmdline(files),
         format!("{disk} {STICK_ARGS} no_timer_check {args}")
     );
     // The parts are one space apart, whatever whitespace surrounds them, and empty ones add none.
-    let files = root_boot_files(boot(disk), false, Some("  quiet ")).unwrap();
+    let files = root_boot_files(boot(disk), false, Some("  quiet "), None, false).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check quiet"));
-    let files = root_boot_files(boot(""), false, Some(" ")).unwrap();
+    let files = root_boot_files(boot(""), false, Some(" "), None, false).unwrap();
     assert_eq!(cmdline(files), "no_timer_check");
 }
 
@@ -655,7 +683,7 @@ fn the_roots_hv_toml_skips_linuxs_timer_check() {
 fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
     // Both quotes would make a TOML serializer pick a multi-line string, which hvloader rejects.
     let cmdline = r#"root=PARTUUID=0f1e console=ttyS1,115200 hv.test="it's \b""#;
-    let config = hvloader_core::config::parse(&hv_toml(cmdline).unwrap()).unwrap();
+    let config = hvloader_core::config::parse(&hv_toml(cmdline, None, false).unwrap()).unwrap();
     assert_eq!(config.hv.image, r"\EFI\hv\hv.elf");
     assert_eq!(config.root.kernel, r"\EFI\hv\vmlinuz");
     assert_eq!(
@@ -665,7 +693,17 @@ fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
     assert_eq!(config.root.cmdline, cmdline);
     assert!(config.hv.unsafe_vtd_without_catch_all);
     assert!(config.hv.unsafe_unlocked_platform);
-    assert!(hv_toml("console=ttyS1\nquiet").is_err());
+    assert_eq!(config.hv.partitions, hv_abi::boot::DEFAULT_PARTITIONS);
+    assert!(!config.hv.smt);
+    // A scenario's partition cap, such as children-4x's four children and the root.
+    let config = hvloader_core::config::parse(&hv_toml(cmdline, Some(5), false).unwrap()).unwrap();
+    assert_eq!(config.hv.partitions, 5);
+    assert_eq!(config.root.cmdline, cmdline);
+    // A scenario with SMT on, such as children-smt-on.
+    let config = hvloader_core::config::parse(&hv_toml(cmdline, None, true).unwrap()).unwrap();
+    assert!(config.hv.smt);
+    assert_eq!(config.root.cmdline, cmdline);
+    assert!(hv_toml("console=ttyS1\nquiet", None, false).is_err());
 }
 
 #[test]
@@ -716,6 +754,7 @@ fn markers_tell_a_power_off_from_a_reset() {
     let serial = Serial {
         com1: Vec::new(),
         com2: vec!["reboot: Power down".to_owned()],
+        kvm_skip: Vec::new(),
     };
     let logs = |root: &str| [String::new(), root.to_owned()];
     assert!(check_markers(&logs("reboot: Power down\r\n"), &serial).is_ok());

@@ -67,6 +67,8 @@ pub enum Sequence {
     Linux,
     /// INIT, then 10 ms.
     Init,
+    /// INIT.
+    Reset,
     /// A SIPI.
     Sipi,
 }
@@ -123,7 +125,7 @@ static OUTCOMES: [[AtomicU32; 3]; APS] = [const { [const { AtomicU32::new(0) }; 
 static RETURNED: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
 /// What the BSP has each AP that listens run (`call`): a function's address, until the AP takes
 /// it, then [`RUNNING`] until the AP has run it, and 0 once it has, or once the BSP has withdrawn
-/// it.
+/// or forgotten it.
 static CALLS: [AtomicUsize; APS] = [const { AtomicUsize::new(0) }; APS];
 /// A [`CALLS`] entry while its AP runs the function, which no function's address is.
 const RUNNING: usize = usize::MAX;
@@ -260,13 +262,32 @@ impl Trampoline {
     /// Sends `sequence` to the AP that the trampoline is prepared for. Returns whether the APIC
     /// took the IPIs, and the PM timer timed the waits: a failure stops the sequence.
     pub fn signal(&self, sequence: Sequence) -> bool {
-        let Some((_, id)) = self.ap.get() else {
-            return false;
-        };
+        // SAFETY: a SIPI starts the AP in the trampoline, which leads it to its own stack: no other
+        // AP gets its mailbox.
+        let send = |(_, id)| unsafe { self.send(sequence, id, 0) };
+        self.ap.get().is_some_and(send)
+    }
+
+    /// As [`signal`](Self::signal), but to every CPU but this one, at once.
+    ///
+    /// # Safety
+    ///
+    /// Each SIPI in `sequence` starts all of them in the trampoline's page, which must have code that
+    /// they can run at once.
+    pub unsafe fn signal_others(&self, sequence: Sequence) -> bool {
+        // SAFETY: the caller's contract.
+        unsafe { self.send(sequence, 0, apic::OTHERS) }
+    }
+
+    /// Sends `sequence` to the CPU with the x2APIC ID `id`, or to those that `shorthand` names.
+    ///
+    /// # Safety
+    ///
+    /// Each SIPI in `sequence` starts them in the trampoline's page, which must have code for them.
+    unsafe fn send(&self, sequence: Sequence, id: u32, shorthand: u32) -> bool {
         let sipi = SIPI | self.vector();
-        // SAFETY: INIT stops the AP, and a SIPI starts it in the trampoline, which leads it to its
-        // own stack: no other AP gets its mailbox.
-        let send = |command| unsafe { apic::send(id, command) }.is_ok();
+        // SAFETY: INIT stops a CPU, and the caller has code for a SIPI to start it in.
+        let send = |command| unsafe { apic::send(id, command | shorthand) }.is_ok();
         let wait = |us| time::delay(us).is_ok();
         match sequence {
             Sequence::Sdm => {
@@ -281,6 +302,7 @@ impl Trampoline {
                     && send(sipi)
             }
             Sequence::Init => send(INIT) && wait(INIT_US),
+            Sequence::Reset => send(INIT),
             Sequence::Sipi => send(sipi),
         }
     }
@@ -350,37 +372,75 @@ pub fn listen(index: usize, id: u32, us: u64) -> bool {
 
 /// The mailbox and the x2APIC ID of the first AP that halts with interrupts on, if one does.
 pub fn listener() -> Option<(usize, u32)> {
+    listeners().next()
+}
+
+/// The mailboxes and the x2APIC IDs of the APs that halt with interrupts on.
+pub fn listeners() -> impl Iterator<Item = (usize, u32)> {
     (0..APS)
-        .find(|&index| STATES[index].load(Ordering::Acquire) == LISTENING)
+        .filter(|&index| STATES[index].load(Ordering::Acquire) == LISTENING)
         .map(|index| (index, id(index)))
 }
 
 /// Has the AP with mailbox `index` and the x2APIC ID `id`, which halts with interrupts on, run
 /// `f` with interrupts off, and returns whether it has. A fixed IPI on irq's vector wakes it for
-/// that. If the AP hasn't run `f` within `us` microseconds, the BSP withdraws the call, unless the
-/// AP has taken it, and then waits until `f` returns: the AP never runs `f` once `call` returns.
+/// that, but the AP may wake without it, and take the call first: under nested VMX, hv completes
+/// the root's HLT at once (docs/architecture/root-partition.md). The IPI then waits, pending,
+/// until `f` returns or turns interrupts on. If the AP hasn't run `f` within `us` microseconds,
+/// the BSP withdraws the call, unless the AP has taken it, and then waits until `f` returns: the
+/// AP never runs `f` once `call` returns.
 pub fn call(index: usize, id: u32, f: fn(), us: u64) -> bool {
-    if STATES[index].load(Ordering::Acquire) != LISTENING {
-        return false;
+    match post(index, id, f) {
+        Some(sent) => join(index, f, if sent { us } else { 0 }),
+        None => false,
     }
-    let f = f as usize;
-    CALLS[index].store(f, Ordering::Release);
+}
+
+/// The first half of [`call`], which lets the BSP go on while the AP runs `f`: it gives the AP
+/// the call, and returns whether the IPI went out, or nothing if the AP doesn't listen.
+pub fn post(index: usize, id: u32, f: fn()) -> Option<bool> {
+    if STATES[index].load(Ordering::Acquire) != LISTENING {
+        return None;
+    }
+    CALLS[index].store(f as usize, Ordering::Release);
     // SAFETY: the IPI only runs the AP's interrupt handler, which counts it.
-    let sent = unsafe { apic::send(id, irq::VECTOR as u32) }.is_ok();
-    let done = || CALLS[index].load(Ordering::Acquire) == 0;
-    if sent && time::wait_for(us, done) {
+    Some(unsafe { apic::send(id, irq::VECTOR as u32) }.is_ok())
+}
+
+/// Whether the AP with mailbox `index` has run the call that [`post`] gave it, within `us`
+/// microseconds.
+pub fn done(index: usize, us: u64) -> bool {
+    time::wait_for(us, || ran(index))
+}
+
+/// The second half of [`call`], for the call `f` that [`post`] gave the AP with mailbox `index`:
+/// it waits for the AP to run it for `us` microseconds, then withdraws it, unless the AP has taken
+/// it, and then waits until `f` returns.
+pub fn join(index: usize, f: fn(), us: u64) -> bool {
+    if done(index, us) {
         return true;
     }
     if CALLS[index]
-        .compare_exchange(f, 0, Ordering::AcqRel, Ordering::Acquire)
+        .compare_exchange(f as usize, 0, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
         return false;
     }
-    while !done() {
+    while !ran(index) {
         hint::spin_loop();
     }
     true
+}
+
+/// Forgets the call that the AP with mailbox `index` was running when an INIT reset it, since the
+/// AP never returns from it. The BSP does so before it has the AP, once restarted, `listen` again.
+pub fn forget(index: usize) {
+    CALLS[index].store(0, Ordering::Release);
+}
+
+/// Whether the AP with mailbox `index` has no call: it ran the last one, or the BSP withdrew it.
+fn ran(index: usize) -> bool {
+    CALLS[index].load(Ordering::Acquire) == 0
 }
 
 /// The outcomes of the AP with mailbox `index`, once it's done.
@@ -423,7 +483,8 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
     STATES[index].store(LISTENING, Ordering::Release);
     loop {
         // Interrupts stay off until the HLT, which the IPI that comes with a call wakes, even if it
-        // arrives before it. The AP takes the call before it runs it, unless the BSP withdrew it.
+        // arrives before it, and which may return without it. The AP takes the call before it runs
+        // it, unless the BSP withdrew it.
         let call = CALLS[index].load(Ordering::Acquire);
         if call != 0
             && CALLS[index]

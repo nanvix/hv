@@ -32,10 +32,13 @@ pub struct Scenario {
     #[serde(default)]
     pub persistent_variables: bool,
     /// QEMU CPU flags that a KVM run adds to `-cpu host`, such as `-spec-ctrl`, so that hv runs
-    /// on a CPU without what they hide. Only KVM runs take them, so the other accelerators refuse
-    /// the scenario rather than run hv on a CPU that has what they hide.
+    /// on a CPU without what they hide, or with what they set. Only KVM runs take them, so the
+    /// other accelerators refuse the scenario rather than run hv on another CPU.
     #[serde(default)]
     pub kvm_cpu_flags: Vec<String>,
+    /// Whether only KVM runs take the scenario, for what the other accelerators don't do.
+    #[serde(default)]
+    pub kvm_only: bool,
     pub timeout_secs: u64,
     /// The timeout of a KVM run, if it's longer than `timeout_secs`: under KVM's nesting, each of a
     /// child's exits that goes to the root costs a few milliseconds (docs/ci.md, "The KVM lane").
@@ -71,6 +74,8 @@ pub struct Scenario {
     pub serial: Serial,
     /// A check of the display, once COM1 holds a marker.
     pub screen: Option<Screen>,
+    /// A command for QEMU's monitor, once a serial log holds a marker.
+    pub monitor: Option<MonitorCommand>,
     /// What the ladder's run (`[usb] ladder`) must have recorded by the stick's power-off.
     pub ladder: Option<Ladder>,
 }
@@ -107,6 +112,15 @@ pub struct Screen {
     pub at_least: f64,
 }
 
+/// Something that happens to the machine during the run: a second after `hv.log` or `root.log` holds
+/// `after`, xtask gives QEMU's monitor `command`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorCommand {
+    pub after: String,
+    pub command: String,
+}
+
 /// The text that each serial log must contain, in order, for the scenario to pass.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,6 +129,28 @@ pub struct Serial {
     pub com1: Vec<String>,
     #[serde(default)]
     pub com2: Vec<String>,
+    /// Markers of `com1`'s or `com2`'s that runs under KVM don't check, for what KVM's nesting
+    /// can't show, each spelled as there.
+    #[serde(default, rename = "kvm-skip")]
+    pub kvm_skip: Vec<String>,
+}
+
+impl Serial {
+    /// The markers that a run checks, under KVM if `kvm`: those of `com1` and `com2` that aren't
+    /// in `kvm-skip` there, else all of them.
+    pub fn for_run(&self, kvm: bool) -> Serial {
+        let kept = |markers: &[String]| {
+            (markers.iter())
+                .filter(|marker| !kvm || !self.kvm_skip.contains(marker))
+                .cloned()
+                .collect()
+        };
+        Serial {
+            com1: kept(&self.com1),
+            com2: kept(&self.com2),
+            kvm_skip: Vec::new(),
+        }
+    }
 }
 
 /// The ESP's contents besides hv.
@@ -202,6 +238,11 @@ pub struct Root {
     pub boot: String,
     /// Arguments that follow the disk's command line.
     pub cmdline: Option<String>,
+    /// The partition cap that hv.toml sets, the root's included: hv's default without it.
+    pub partitions: Option<u32>,
+    /// Whether hv.toml turns SMT on (`smt`), so that every hardware thread runs a root vCPU.
+    #[serde(default)]
+    pub smt: bool,
 }
 
 /// A disk image that a tool makes outside the repository, in the local images' directory
@@ -309,6 +350,7 @@ impl Scenario {
         self.serial = Serial {
             com1: Vec::new(),
             com2: vec!["reboot: Power down".to_owned()],
+            kvm_skip: Vec::new(),
         };
         Ok(())
     }
@@ -333,17 +375,16 @@ impl Scenario {
                 "debug-exit must be in 0x01..=0x7f"
             ),
             // A guest that dies early ends QEMU with status 0 too: only its markers show that the
-            // run got where it should. An empty marker is in every log, so it shows nothing.
-            (None, true) => ensure!(
-                scenario
-                    .serial
-                    .com1
-                    .iter()
-                    .chain(&scenario.serial.com2)
-                    .any(|marker| !marker.is_empty()),
-                "a shutdown scenario needs serial markers, one of them not empty: they tell its \
-                 power-off or reset from a guest that died"
-            ),
+            // run got where it should, under KVM too. An empty marker is in every log, so it shows
+            // nothing.
+            (None, true) => {
+                let kvm = scenario.serial.for_run(true);
+                ensure!(
+                    (kvm.com1.iter().chain(&kvm.com2)).any(|marker| !marker.is_empty()),
+                    "a shutdown scenario needs serial markers, one of them not empty and not in \
+                     kvm-skip: they tell its power-off or reset from a guest that died"
+                )
+            }
             (Some(_), true) => bail!("a scenario passes through debug-exit or shutdown, not both"),
             (None, false) => bail!("a scenario needs debug-exit, or shutdown = true"),
         }
@@ -363,6 +404,12 @@ impl Scenario {
                 kvm > scenario.timeout_secs,
                 "kvm-timeout-secs must be longer than timeout-secs"
             );
+        }
+        let serial = &scenario.serial;
+        if let Some(marker) = (serial.kvm_skip.iter())
+            .find(|marker| !serial.com1.contains(marker) && !serial.com2.contains(marker))
+        {
+            bail!("[serial] kvm-skip: {marker:?} isn't a marker of com1's or com2's");
         }
         if let Some(kernel) = &scenario.kernel {
             let boots = [&kernel.package, &kernel.image, &kernel.manifest];
@@ -412,6 +459,13 @@ impl Scenario {
             scenario.usb.is_none() || scenario.root.is_some(),
             "a [usb] scenario needs a [root] disk, which the USB disk is made from"
         );
+        if let Some(partitions) = scenario.root.as_ref().and_then(|root| root.partitions) {
+            ensure!(
+                (1..=hv_abi::boot::MAX_PARTITIONS).contains(&partitions),
+                "[root] partitions: {partitions} isn't from 1 to {}",
+                hv_abi::boot::MAX_PARTITIONS
+            );
+        }
         if let Some(disk) = &scenario.local_disk {
             ensure!(
                 scenario.root.is_some() && scenario.usb.is_none(),
@@ -451,9 +505,15 @@ impl Scenario {
                 usb.bus == Bus::Usb,
                 "a ladder's stick boots from USB, since its command line keeps NVMe disks down"
             );
+            // hv-bm-probe predicts the CPUs' roles with SMT off. Before a stick may take `smt`, the
+            // probe has to predict them from the stick's setting, through hv-smp's `smt_on` and
+            // `runs_root_smt`.
             ensure!(
-                (scenario.root.as_ref()).is_none_or(|root| root.cmdline.is_none()),
-                "a ladder's stick boots with its own command line: its [root] takes no cmdline"
+                (scenario.root.as_ref()).is_none_or(|root| {
+                    root.cmdline.is_none() && root.partitions.is_none() && !root.smt
+                }),
+                "a ladder's stick boots with its own command line and hv.toml: its [root] takes \
+                 no cmdline, partitions, or smt"
             );
             ensure!(
                 scenario.hv_features.is_empty()
@@ -467,8 +527,8 @@ impl Scenario {
                 "a ladder's stick has its own ESP, from its plan: it takes no [esp] or hv-features"
             );
             ensure!(
-                scenario.screen.is_none(),
-                "a ladder's run boots several times, so it takes no [screen]"
+                scenario.screen.is_none() && scenario.monitor.is_none(),
+                "a ladder's run boots several times, so it takes no [screen] or [monitor]"
             );
         } else {
             ensure!(
@@ -511,6 +571,18 @@ impl Scenario {
             ensure!(
                 screen.at_least > 0.0 && screen.at_least <= 1.0,
                 "[screen] at-least is a share of the pixels, above 0 and at most 1"
+            );
+        }
+        if let Some(monitor) = &scenario.monitor {
+            ensure!(!monitor.after.is_empty(), "[monitor] after can't be empty");
+            // The monitor ends a command at either character.
+            ensure!(
+                !monitor.command.is_empty() && !monitor.command.contains(['\n', '\r']),
+                "[monitor] command is one line"
+            );
+            ensure!(
+                scenario.screen.is_none(),
+                "QEMU's monitor takes one command in a run, for [screen] or [monitor]"
             );
         }
         scenario.hv_features.sort();

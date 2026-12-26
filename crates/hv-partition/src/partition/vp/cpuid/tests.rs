@@ -24,7 +24,7 @@ fn set_vp_cpuid(t: &mut Table, p: u64, index: u32, entries: &[CpuidEntry]) -> Re
 /// A table with child 1 in setup and its VP 0, whose pool has `pool` frames left.
 fn vp(pool: u64) -> Table {
     let mut t = table(4, pool + 4);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     let created = t.create_vp(1, 0, [0x30, 0x31], Ghost::assume_new());
     assert_eq!(created.0, Ok(()));
     t

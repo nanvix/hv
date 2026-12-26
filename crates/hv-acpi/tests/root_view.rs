@@ -7,9 +7,10 @@
 use hv_acpi::Error;
 use hv_acpi::fadt::Fadt;
 use hv_acpi::madt::{Madt, MadtEntry};
+use hv_acpi::mcfg::{Mcfg, McfgAllocation};
 use hv_acpi::root_view::madt::copy_madt;
 use hv_acpi::root_view::reserved::{PAGE, Reserved, ReservedKind, reserved};
-use hv_acpi::root_view::{AcpiMemory, build, find, max_len};
+use hv_acpi::root_view::{AcpiMemory, Device, build, find, max_len};
 use hv_acpi::rsdp::Rsdp;
 use hv_acpi::rsdt::Rsdt;
 use hv_acpi::sdt::{self, HEADER_LEN, SdtHeader};
@@ -164,15 +165,15 @@ fn the_root_view_hides_the_dmar_and_the_ivrs_and_every_address_resolves() {
     ];
     for (config, root_vcpus) in cases {
         let (mut firmware, firmware_rsdp) = Firmware::load(config);
-        let max = usize::try_from(max_len(&firmware, firmware_rsdp).unwrap()).unwrap();
+        let max = usize::try_from(max_len(&firmware, firmware_rsdp, false).unwrap()).unwrap();
         let mut out = vec![0; max];
         assert_eq!(
-            build(&firmware, firmware_rsdp, root_vcpus, &mut out, BASE),
+            build(&firmware, firmware_rsdp, root_vcpus, None, &mut out, BASE),
             Err(Error::Address),
             "{config}"
         );
         firmware.add_fadt_targets(config);
-        let view = build(&firmware, firmware_rsdp, root_vcpus, &mut out, BASE).unwrap();
+        let view = build(&firmware, firmware_rsdp, root_vcpus, None, &mut out, BASE).unwrap();
         assert!(view.len <= max, "{config}");
         let root = |address| root(&out, &firmware, address);
         let rsdp = Rsdp::parse(root(view.rsdp)).unwrap();
@@ -231,5 +232,55 @@ fn the_root_view_hides_the_dmar_and_the_ivrs_and_every_address_resolves() {
         };
         assert_eq!(reserved(dmar, ivrs, &view, &mut ranges), Ok(1), "{config}");
         assert_eq!(ranges[0], tables, "{config}");
+    }
+}
+
+/// With hv-ctl's device, the view of each fixture with an MCFG fits in `max_len`, and its root
+/// tables list the root's MCFG and hv-ctl's SSDT last, in place of QEMU's MCFG: the root's MCFG
+/// lists QEMU's allocation for segment 0 and hv-ctl's for segment FFFFh, and the SSDT is valid.
+#[test]
+fn the_root_view_presents_hv_ctl_beside_qemus_mcfg() {
+    let device = Device {
+        ecam: 0x7fe0_0000,
+        window: 0x7fdf_e000,
+    };
+    for config in ["q35", "q35-amd-iommu", "q35-iommu"] {
+        let (mut firmware, firmware_rsdp) = Firmware::load(config);
+        firmware.add_fadt_targets(config);
+        let max = usize::try_from(max_len(&firmware, firmware_rsdp, true).unwrap()).unwrap();
+        let mut out = vec![0; max];
+        let view = build(&firmware, firmware_rsdp, &[0], Some(device), &mut out, BASE).unwrap();
+        assert!(view.len <= max, "{config}");
+        let hvctl = view.hvctl.unwrap();
+        assert_eq!(hvctl.segment, 0xffff, "{config}");
+        let root = |address| root(&out, &firmware, address);
+        let original = Rsdp::parse(&firmware.table(firmware_rsdp)).unwrap();
+        let qemus = Mcfg::parse(find(&firmware, &original, b"MCFG").unwrap()).unwrap();
+        let mut expected: Vec<_> = qemus.allocations().collect();
+        expected.push(McfgAllocation {
+            base_address: 0x7fe0_0000,
+            segment: 0xffff,
+            start_bus: 0,
+            end_bus: 0,
+        });
+        let mcfg = Mcfg::parse(root(hvctl.tables.mcfg)).unwrap();
+        assert_eq!(mcfg.allocations().collect::<Vec<_>>(), expected, "{config}");
+        sdt::validate(root(hvctl.tables.ssdt), *b"SSDT", HEADER_LEN).unwrap();
+        let rsdp = Rsdp::parse(root(view.rsdp)).unwrap();
+        let firmware_xsdt = firmware.table(original.xsdt_address.unwrap());
+        let mut listed: Vec<_> = Xsdt::parse(&firmware_xsdt)
+            .unwrap()
+            .entries()
+            .filter_map(|address| match &firmware.table(address)[..4] {
+                b"DMAR" | b"IVRS" | b"MCFG" => None,
+                b"APIC" => Some(view.madt),
+                _ => Some(address),
+            })
+            .collect();
+        listed.extend([hvctl.tables.mcfg, hvctl.tables.ssdt]);
+        let xsdt = Xsdt::parse(root(rsdp.xsdt_address.unwrap())).unwrap();
+        let rsdt = Rsdt::parse(root(u64::from(rsdp.rsdt_address))).unwrap();
+        assert_eq!(xsdt.entries().collect::<Vec<_>>(), listed, "{config}");
+        assert!(xsdt.entries().eq(rsdt.entries()), "{config}");
     }
 }

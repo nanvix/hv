@@ -12,8 +12,8 @@ use hv_svm::block::{Block, GuestBits};
 use hv_svm::filter::{Filter, Maps};
 use hv_svm::vmcb::Vmcb;
 use hv_virt::caps::Intercepts;
-use hv_vp::dispatch::CHILD_VP_TAG;
 use hv_vp::switch::ChildFilter;
+use hv_vp::tags::LAST_VP_TAG;
 use vstd::prelude::Tracked;
 
 use crate::log::error;
@@ -51,8 +51,9 @@ pub(crate) const SPEC_CTRL_VIRT: u32 = 1 << 20;
 /// SVM's `Backend::children`: what the children's control blocks share, with the children's filter
 /// `children`, from the bootstrap processor, which runs this before it runs the root, if the
 /// bootstrap processor and the other CPUs run guests and allow the exits that a child needs beside
-/// the ones that they force (`hv_vp::vps::Blocks::forced`), and they have the children's VP tag
-/// (`CHILD_VP_TAG`), which each CPU's processor maps to an ASID of its own.
+/// the ones that they force (`hv_vp::vps::Blocks::forced`), and they have every VP tag that a
+/// child's VP may take (`LAST_VP_TAG`): under SVM, every child's VP takes the children's shared
+/// one, which each CPU's processor maps to an ASID of its own (`Svm::OWN_VP_TAGS`).
 pub(crate) fn children(children: &ChildFilter) -> Option<Children> {
     let offer = svm::shared()?;
     let forced = offer.forced;
@@ -65,8 +66,8 @@ pub(crate) fn children(children: &ChildFilter) -> Option<Children> {
         error!("world: children can't run: the CPUs don't allow the exits that a child needs");
         return None;
     }
-    if CHILD_VP_TAG > offer.max_vp_tag {
-        error!("world: children can't run: the CPUs don't have the children's VP tag");
+    if LAST_VP_TAG > offer.max_vp_tag {
+        error!("world: children can't run: the CPUs don't have the children's VP tags");
         return None;
     }
     let cpu = percpu::current();

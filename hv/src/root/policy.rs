@@ -9,13 +9,14 @@
 //! own values as it starts its root vCPU.
 
 use hv_abi::discovery::{
-    GUEST_WIDTH, LEAF_FAST_PATHS, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION,
+    Features, GUEST_WIDTH, LEAF_FAST_PATHS, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION,
 };
 use hv_acpi::fadt::Fadt;
 use hv_acpi::root_view::AcpiMemory;
 use hv_acpi::sleep::controls;
+use hv_ept::root::GPA_END;
 use hv_intrinsics::{cpu, msr};
-use hv_partition::partition::FAST_PATHS;
+use hv_partition::partition::fast_paths;
 use hv_partition::root::cpuid::{self, Regs};
 use hv_partition::root::io::{self, Pm1};
 use hv_partition::root::msr::{Config as MsrConfig, Env, Vendor};
@@ -23,9 +24,10 @@ use hv_virt::caps::Caps;
 use hv_vp::root::Policy;
 
 use crate::backend::RootBackend;
+use crate::hypercall::STAGE_B;
 use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
-use crate::stop;
+use crate::{mitigation, stop};
 
 /// The MSRs that the root's MSR policy reports or keeps.
 const IA32_APIC_BASE: u32 = 0x1b;
@@ -39,6 +41,23 @@ const IA32_MISC_ENABLE: u32 = 0x1a0;
 const ARCH_CAPABILITIES: u32 = 1 << 29;
 const CORE_CAPABILITIES: u32 = 1 << 30;
 const XSAVES: u32 = 1 << 3;
+
+/// The features that discovery's features leaf reports: the held events' registers, and stage B
+/// with its timers' frequency and its latches' register where the platform runs it, from the
+/// constant that hv's hypercall glue passes the partition table (`hypercall::STAGE_B`).
+const FEATURES: Features = if STAGE_B {
+    Features(
+        Features::HELD_EVENTS.0
+            | Features::APIC.0
+            | Features::APIC_FREQUENCY.0
+            | Features::LATCHED_INIT_SIPI.0,
+    )
+} else {
+    Features::HELD_EVENTS
+};
+
+// Where the root's CPUID caps the physical-address width, it's what the root's identity tables map.
+const _: () = assert!(1 << cpuid::ADDRESS_BITS == GPA_END);
 
 /// Whether the root's CPUID view hides CET (`cpuid::Config::hide_cet`) under a backend whose MSRs are
 /// `vendor`'s, whose CR4 bit hv then owns (`hv_partition::root::cr::cr4_mask`): VMX's root keeps its
@@ -63,18 +82,17 @@ pub struct Facts {
 /// 0, as hv's log drives it, the sleep controls that hv-acpi's verified `controls::find` finds in
 /// the FADT `fadt`, whose DSDT `memory` holds, and the PCI functions that hv hides, `hidden`: the
 /// IOMMUs' on AMD-Vi (`amdvi::Iommus::hiding`), none on VT-d. Stops hv where `find` refuses a
-/// register that requests a sleep state, which the policy couldn't police, and logs the refusal's
-/// line.
+/// register that requests a sleep state, which the policy couldn't police, or two for one PM1
+/// control block, and logs the refusal's line.
 pub fn io(
     serial_port: u16,
-    fadt: Option<&Fadt>,
+    fadt: &Fadt,
     memory: &impl AcpiMemory,
     hidden: &'static [u16],
 ) -> io::Config {
-    let found = match fadt.map(|fadt| controls::find(memory, fadt)) {
-        Some(Ok(found)) => Some(found),
-        Some(Err(refusal)) => stop::fatal(|| error!("{refusal}")),
-        None => None,
+    let found = match controls::find(memory, fadt) {
+        Ok(found) => found,
+        Err(refusal) => stop::fatal(|| error!("{refusal}")),
     };
     let pm1 = |pm1: Option<controls::Pm1>| {
         pm1.map(|pm1| Pm1 {
@@ -84,10 +102,10 @@ pub fn io(
     };
     io::Config {
         console: (serial_port != 0).then_some(serial_port),
-        pm1a: found.and_then(|found| pm1(found.pm1a)),
-        pm1b: found.and_then(|found| pm1(found.pm1b)),
-        s5: found.and_then(|found| found.s5),
-        smi: found.and_then(|found| found.smi).map(|smi| io::Smi {
+        pm1a: pm1(found.pm1a),
+        pm1b: pm1(found.pm1b),
+        s5: found.s5,
+        smi: found.smi.map(|smi| io::Smi {
             port: smi.port,
             s4bios: smi.s4bios,
         }),
@@ -113,6 +131,11 @@ pub fn new<K: RootBackend>(
         xsaves: caps.native.xsaves,
         user_wait: caps.native.user_wait,
         hide_cet: hide_cet(vendor),
+        // AMD's MSR table, unlike Intel's, denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST.
+        hide_tsc_msrs: matches!(vendor, Vendor::Amd),
+        hide_rdseed: mitigation::rdseed_broken(),
+        // SVM's nested walk may ignore the bits past its reach, where VMX's faults.
+        cap_addresses: matches!(vendor, Vendor::Amd),
         topology: topology(cpu, K::runs_guests),
         ext_topology: ext_topology(cpu, K::runs_guests),
     };
@@ -183,25 +206,28 @@ pub fn new<K: RootBackend>(
 
 /// hv's discovery leaves, 4000_0000H to 4000_0006H, for a TSC of `tsc_hz` Hz and a cap of
 /// `partition_cap` partitions (hv-abi's `discovery`, and hv-spec's `abi::discovery` with the
-/// enlightenments' fast paths that hv has, `FAST_PATHS`): v0 offers no features, the root may make
-/// every call, and the highest leaf is the fast-path leaf where hv has a fast path.
+/// enlightenments' fast paths that hv has at that frequency, hv-partition's verified `fast_paths`,
+/// and the platform's stage, `hypercall::STAGE_B`, both of which the table's refinement gives the
+/// platform): the features leaf reports the held events' registers, and stage B where the platform
+/// runs it (`FEATURES`), the root may make every call, and the highest leaf is the fast-path leaf
+/// where hv has a fast path.
 fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 7] {
     let regs = |eax, ebx, ecx, edx| Regs { eax, ebx, ecx, edx };
-    let highest = if FAST_PATHS != 0 {
+    let paths = fast_paths(tsc_hz);
+    let highest = if paths != 0 {
         LEAF_FAST_PATHS
     } else {
         LEAF_MAX
     };
-    // The fast-path leaf's EAX holds every fast path's bit.
-    const _: () = assert!(FAST_PATHS >> 32 == 0);
     [
         regs(highest, SIGNATURE[0], SIGNATURE[1], SIGNATURE[2]),
         regs(VERSION, 0, 0, 0),
-        regs(0, 0, 0, 0),
+        regs(FEATURES.0, 0, 0, 0),
         regs(Privileges::ROOT.0, 0, 0, 0),
         regs(MAX_VPS, GUEST_WIDTH, partition_cap, 0),
         regs(tsc_hz as u32, (tsc_hz >> 32) as u32, 0, 0),
-        regs(FAST_PATHS as u32, 0, 0, 0),
+        // The fast-path leaf's EAX holds every fast path's bit: `fast_paths` keeps to hv-abi's list.
+        regs(paths as u32, 0, 0, 0),
     ]
 }
 

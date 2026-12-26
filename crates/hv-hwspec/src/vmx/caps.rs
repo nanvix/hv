@@ -72,7 +72,7 @@ pub open spec fn allowed_settings(msr: u64, value: u32) -> bool {
     msr & 0xffff_ffff & !v == 0 && v & !(msr >> 32) == 0
 }
 
-/// MAXPHYADDR outside SEAM: the CPUID value less the TME key-ID bits (§29.2.1).
+/// MAXPHYADDR outside SEAM: the CPUID value less the key-ID bits that TDX reserves (§29.2.1).
 pub open spec fn phys_width(caps: VmxCaps) -> u64 {
     (caps.maxphyaddr - caps.tme_keyid_bits) as u64
 }

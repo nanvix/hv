@@ -10,7 +10,7 @@
 //! address" is a host address. It finishes the commands up to the tail pointer as soon as hv
 //! writes it, unless it's stuck, and halts at a command that hv never sends. A test logs events,
 //! which the IOMMU writes at the event log's tail, at once or just before hv next reads the status
-//! register.
+//! register. Its PCI function's configuration space holds what a test wrote there, and 0 elsewhere.
 
 use std::boxed::Box;
 use std::cell::{Cell, RefCell};
@@ -25,10 +25,13 @@ use super::regs::{
     STATUS,
 };
 use super::unit::{SLOTS, Store};
+use super::viommu::Config;
 
 #[derive(Default)]
 pub struct Sim {
     regs: RefCell<BTreeMap<usize, u64>>,
+    /// The function's configuration space, by the offsets of its doublewords.
+    pub config: RefCell<BTreeMap<u16, u32>>,
     /// The entry that the IOMMU fetches next.
     pub head: Cell<u64>,
     pub stuck: Cell<bool>,
@@ -42,6 +45,9 @@ pub struct Sim {
     pub evt_stopped: Cell<bool>,
     /// EventLogRun stays set whatever hv writes.
     pub evt_run_stuck: Cell<bool>,
+    /// Another device answers hv's reads of the control register, with zeros, as one could whose
+    /// BAR the root moved over the IOMMU's registers. hv's writes still reach the IOMMU.
+    pub control_covered: Cell<bool>,
     /// Events that the IOMMU logs just before hv next reads the status register, as `log_event`
     /// logs them.
     pub before_status: RefCell<Vec<(u64, u64)>>,
@@ -141,6 +147,7 @@ impl Bus for &Sim {
                 };
                 self.reg(STATUS) | cmd | evt
             }
+            CONTROL if self.control_covered.get() => 0,
             _ => self.reg(offset),
         }
     }
@@ -194,6 +201,16 @@ impl Bus for &Sim {
         self.regs
             .borrow_mut()
             .insert(offset, u64::from(value | stuck));
+    }
+}
+
+impl Config for Sim {
+    fn read(&self, offset: u16) -> u32 {
+        assert!(
+            offset.is_multiple_of(4) && offset < 0x100,
+            "no doubleword at {offset:#x} that the ports reach"
+        );
+        *self.config.borrow().get(&offset).unwrap_or(&0)
     }
 }
 

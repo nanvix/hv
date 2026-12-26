@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_hwspec::regs::Mode;
 use vstd::prelude::*;
 use vstd::set_lib::set_int_range;
 
@@ -13,10 +14,28 @@ use super::*;
 
 verus! {
 
+/// A guest's SYSCALL MSRs, IA32_STAR, IA32_LSTAR, IA32_CSTAR, and IA32_FMASK, and its
+/// IA32_KERNEL_GS_BASE (`block::spec::syscall_msr`).
+pub struct SyscallMsrs {
+    pub star: u64,
+    pub lstar: u64,
+    pub cstar: u64,
+    pub fmask: u64,
+    pub kernel_gs_base: u64,
+}
+
 /// A control block's guest state and controls, as hv sees them.
 pub struct Guest {
     /// The registers. A register absent from the map is 0.
     pub regs: Map<Reg, u64>,
+    /// The SYSCALL MSRs and IA32_KERNEL_GS_BASE, if the backend switches them, so that its block
+    /// holds them (SVM). `None` if it leaves them alone (VMX), and hv-vp switches them around a
+    /// child's runs (`ControlBlock::switches_syscall`).
+    pub syscall: Option<SyscallMsrs>,
+    /// IA32_SPEC_CTRL, which the block holds for its guest. Where hv switches the MSR, the guest
+    /// finds this value at its next entry; elsewhere it can't reach the MSR
+    /// (`ControlBlock::switches`).
+    pub spec_ctrl: u64,
     pub activity: Activity,
     /// Interrupts and NMIs wait for one more instruction, after STI, MOV SS, or POP SS.
     pub shadow: bool,
@@ -69,6 +88,51 @@ impl GuestState {
     }
 }
 
+/// An LMSW that takes CR0 from `o` to `p` with IA32_EFER from `f` to `e`: it writes only bits 3:0,
+/// never clears PE, and leaves IA32_EFER alone (SDM Vol. 2A, LMSW).
+pub open spec fn lmsw_switch(o: u64, p: u64, f: u64, e: u64) -> bool {
+    &&& p & !0xf == o & !0xf
+    &&& o & 1 != 0 ==> p & 1 != 0
+    &&& e == f
+}
+
+/// A MOV to CR0 that doesn't fault takes guest state `s`'s CR0 to `p` and its IA32_EFER to `e`
+/// (SDM Vol. 3A §2.5, §11.8.5; Vol. 2B, MOV to control registers), with NE and ET set, NW clear, as
+/// hv keeps it, and bits 63:32 clear:
+/// - PG (bit 31) only with PE (bit 0), and WP (bit 16) where CR4.CET (bit 23) is set;
+/// - IA32_EFER.LMA (bit 10) becomes LME (bit 8) ANDed with PG, and its other bits stay;
+/// - IA-32e mode's activation, PG set with LME and the old PG clear, needs CR4.PAE (bit 5), CS.L
+///   (bit 13 of its attributes) clear, and a TSS in TR that isn't 16-bit (type 1 or 3);
+/// - clearing PG needs CR4.PCIDE (bit 17) clear, and not 64-bit mode (LMA with CS.L).
+pub open spec fn mov_cr0_switch(s: GuestState, p: u64, e: u64) -> bool {
+    let (o, f, cr4) = ((s.reg)(Reg::Cr0), (s.reg)(Reg::Efer), (s.reg)(Reg::Cr4));
+    let cs_l = (s.reg)(Reg::Attributes(Segment::Cs)) & 0x2000 != 0;
+    let tr = (s.reg)(Reg::Attributes(Segment::Tr)) & 0xf;
+    &&& p & !0xc005_000f == 0x30
+    &&& p & 0x8000_0000 != 0 ==> p & 1 != 0
+    &&& cr4 & 0x80_0000 != 0 ==> p & 0x1_0000 != 0
+    &&& e & !0x400 == f & !0x400
+    &&& (e & 0x400 != 0) == (f & 0x100 != 0 && p & 0x8000_0000 != 0)
+    &&& f & 0x100 != 0 && o & 0x8000_0000 == 0 && p & 0x8000_0000 != 0 ==> {
+        &&& cr4 & 0x20 != 0 && !cs_l
+        &&& tr != 1 && tr != 3
+    }
+    &&& p & 0x8000_0000 == 0 ==> cr4 & 0x2_0000 == 0 && !(f & 0x400 != 0 && cs_l)
+}
+
+/// Guest state `t` is the one that a mode switch leaves of `s` at CPL 0, outside virtual-8086 mode
+/// (`Guest::cpl0`): an LMSW or a MOV to CR0 that the processor would complete
+/// (`lmsw_switch`, `mov_cr0_switch`), which changes CR0 and IA32_EFER and nothing else
+/// (`Processor::lemma_cr0_switch`).
+pub open spec fn cr0_switch(s: GuestState, t: GuestState) -> bool {
+    let (o, p) = ((s.reg)(Reg::Cr0), (t.reg)(Reg::Cr0));
+    let (f, e) = ((s.reg)(Reg::Efer), (t.reg)(Reg::Efer));
+    &&& t.activity == s.activity && t.shadow == s.shadow && t.nmi_blocked == s.nmi_blocked
+    &&& forall|r: Reg| r != Reg::Cr0 && r != Reg::Efer ==> #[trigger] (t.reg)(r) == (s.reg)(r)
+    &&& (s.reg)(Reg::Attributes(Segment::Ss)) & 0x60 == 0 && (s.reg)(Reg::Rflags) & 0x2_0000 == 0
+    &&& lmsw_switch(o, p, f, e) || mov_cr0_switch(s, p, e)
+}
+
 impl Guest {
     pub open spec fn reg(self, r: Reg) -> u64 {
         if self.regs.contains_key(r) {
@@ -112,9 +176,12 @@ impl Guest {
     }
 
     /// hv owns the bits of CR0 and CR4 that a child must never change natively (`CHILD_CR0`,
-    /// `CHILD_CR4`).
+    /// `CHILD_CR4`, `CHILD_MCE`), and keeps CR4.MCE set, so that a machine check in the child
+    /// exits.
     pub open spec fn child_owned(self) -> bool {
-        self.cr0_owned.owns(CHILD_CR0) && self.cr4_owned.owns(CHILD_CR4)
+        &&& self.cr0_owned.owns(CHILD_CR0)
+        &&& self.cr4_owned.owns(CHILD_CR4) && self.cr4_owned.owns(CHILD_MCE)
+        &&& self.reg(Reg::Cr4) & CHILD_MCE == CHILD_MCE
     }
 
     /// A run of the guest can end in exit `e`: the exits that hv turns on or off happen only
@@ -156,6 +223,17 @@ impl Guest {
         self.reg(Reg::Efer) & 0x400 != 0 && self.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0
     }
 
+    /// The guest's mode, as far as its general registers depend on it.
+    pub open spec fn mode(self) -> Mode {
+        if self.mode64() {
+            Mode::Long64
+        } else if self.reg(Reg::Efer) & 0x400 != 0 {
+            Mode::Compatibility
+        } else {
+            Mode::Legacy
+        }
+    }
+
     /// The source operand of the guest's MOV to a control register from general register `gpr`:
     /// the register in 64-bit mode, and its low 32 bits outside it.
     pub open spec fn cr_operand(self, gpr: u8) -> u64 {
@@ -184,20 +262,34 @@ impl Guest {
         }
     }
 
+    /// The guest runs at CPL 0, outside virtual-8086 mode: SS's DPL (bits 6:5 of its attributes),
+    /// which is the CPL, is 0, and RFLAGS.VM (bit 17) is clear. MOV to CR0, LMSW, and CLTS fault
+    /// anywhere else before they can exit (SDM Vol. 3C §28.1.1; APM Vol. 2 Table 15-7).
+    pub open spec fn cpl0(self) -> bool {
+        self.reg(Reg::Attributes(Segment::Ss)) & 0x60 == 0 && self.reg(Reg::Rflags) & 0x2_0000 == 0
+    }
+
     /// Exit `e`, where it's an access to CR0 or CR4, is one that exits as the interface says
-    /// (`cr_access_exits`), with the guest state that the exit saved.
+    /// (`cr_access_exits`), with the guest state that the exit saved, an access to CR0 exits
+    /// only at CPL 0 (`cpl0`), as the processor's own checks have it, and an access to CR8 is a
+    /// MOV, since LMSW and CLTS write only CR0. The backend checks these rather than trusts them.
     pub open spec fn cr_exit_ok(self, e: Exit) -> bool {
         match e {
-            Exit::CrAccess { cr, op } => (cr == 0 || cr == 4) ==> self.cr_access_exits(cr, op),
+            Exit::CrAccess { cr, op } => {
+                &&& (cr == 0 || cr == 4) ==> self.cr_access_exits(cr, op)
+                &&& cr == 0 ==> self.cpl0()
+                &&& cr == 8 ==> (op is Read || op is Write)
+            },
             _ => true,
         }
     }
 }
 
-/// What an entry and the guest's run until the next exit change: the registers, the activity,
-/// and the blocking, which the guest's own execution changes, and the injection, which the entry
-/// delivers or the exit reports as interrupted (`ExitInfo::interrupted`). The controls stay, and
-/// so do the bits of CR0 and CR4 that hv owns, which the guest can't change (`Owned`).
+/// What an entry and the guest's run until the next exit change: the registers, the SYSCALL MSRs
+/// that the block holds and IA32_SPEC_CTRL among them, the activity, and the blocking, which the
+/// guest's own execution changes, and the injection, which the entry delivers or the exit reports as
+/// interrupted (`ExitInfo::interrupted`). The controls stay, and so do the bits of CR0 and CR4 that
+/// hv owns, which the guest can't change (`Owned`).
 pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.injection is None
     &&& post.interrupt_window == pre.interrupt_window
@@ -220,6 +312,12 @@ pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attrib
     &&& g.reg(Reg::Attributes(s)) == attributes
 }
 
+/// The bits that stay set in a child, whatever it writes: the backend's, `fixed`, and CR4.MCE,
+/// which hv keeps set (`CHILD_MCE`).
+pub open spec fn child_fixed(fixed: Fixed) -> Fixed {
+    Fixed { cr4: fixed.cr4 | CHILD_MCE, ..fixed }
+}
+
 /// Guest `g` is in real mode as RESET, INIT and a SIPI, and `CreateVp` leave a processor (SDM Vol.
 /// 3A Table 12-1, §11.4), on a backend that keeps the bits of `fixed` set:
 /// - active, with no shadow, NMI blocking, injection, or pending debug exception;
@@ -230,8 +328,8 @@ pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attrib
 /// - SS, DS, ES, FS, and GS at 0, with limit FFFFH and attributes 93H, accessed read/write data;
 ///   LDTR at 0, with limit FFFFH and attributes 82H, an LDT; TR with selector 0, at 0, with limit
 ///   FFFFH and attributes 8BH, a busy 32-bit TSS; and GDTR and IDTR at 0 with limit FFFFH.
-/// INIT keeps IA32_PAT, the SYSENTER MSRs, and IA32_DEBUGCTL, and `CreateVp` resets them, so the
-/// predicate leaves them to the callers.
+/// INIT keeps IA32_PAT, the SYSENTER MSRs, IA32_DEBUGCTL, and IA32_SPEC_CTRL, and `CreateVp` resets
+/// them, so the predicate leaves them to the callers.
 pub open spec fn real_mode(g: Guest, fixed: Fixed) -> bool {
     &&& g.activity == Activity::Active && !g.shadow && !g.nmi_blocked && g.injection is None
     &&& g.reg(Reg::PendingDebug) == 0

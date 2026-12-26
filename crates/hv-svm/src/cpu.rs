@@ -5,20 +5,26 @@
 //! reading what capability discovery needs, and enabling SVM, with EFER.SVME and the processor's
 //! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4), and with
 //! VM_CR.R_INIT, which turns an INIT into an exception rather than a reset (§15.30.1), and
-//! IA32_DEBUGCTL at 0. The processor also keeps the mitigations of speculative-execution attacks
-//! that hv's policy chose for it, from which it makes each run's `Switch` for the VMRUN trampoline,
-//! and its guest ASIDs (`asid`), with the cell through which hv's NMI handler asks it for a flush
-//! of every ASID.
+//! IA32_DEBUGCTL at 0; and keeping A20 masking off (`disable_a20_masking`). The processor also
+//! keeps the mitigations of speculative-execution attacks that hv's policy chose for it, from which
+//! it makes each run's `Switch` for the VMRUN trampoline, and its guest ASIDs (`asid`), with the
+//! cell through which hv's NMI handler asks it for a flush of every ASID.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_guest::regs::Features;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::linear;
+use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::msr;
-use hv_intrinsics::svm::Switch;
-use hv_virt::flush::Flush;
+use hv_intrinsics::svm::{Switch, clgi};
+use hv_virt::flush::{Flush, Refreshed};
+#[cfg(verus_keep_ghost)]
+use hv_virt::guest::spec::Guest;
+use hv_virt::held::Held;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -53,6 +59,9 @@ const SVME: u64 = 0x1000;
 /// VM_CR.R_INIT (bit 1), which turns an INIT into a security exception, #SX, once GIF is set
 /// (§15.30.1, §15.21.8).
 const R_INIT: u64 = 0x2;
+
+/// VM_CR.DIS_A20M (bit 2), which disables A20 masking (§15.30.1).
+const DIS_A20M: u64 = 0x4;
 
 /// CPUID Fn0000_0001_ECX[31], which a hypervisor sets for its guests, and which hardware leaves
 /// clear.
@@ -98,24 +107,155 @@ pub struct Mitigations {
     pub verw_selector: u16,
 }
 
+/// The mitigations that hv set for a processor (`Cpu::set_mitigations`), and how often it has set
+/// them. So code that promises to keep this doesn't change the mitigations for a while either, such
+/// as for the time of a run, and then put them back (T6).
+pub ghost struct Setting {
+    pub mitigations: Mitigations,
+    pub times: nat,
+}
+
 /// A processor with SVM enabled: its capabilities, the physical address of its host save area,
 /// the mitigations around its guest runs, none until hv's policy chooses them, its guest ASIDs,
 /// the cell in which hv's NMI handler asks it for a flush of every ASID (`take_flush_request`),
-/// and whether VM_CR.R_INIT read back set (`r_init`).
+/// whether VM_CR.R_INIT read back set (`r_init`), and its record of the runs of guests that it made,
+/// to which each VMRUN itself adds its own (`Block::run_raw`).
 pub struct Cpu {
     pub(crate) caps: Caps,
     pub(crate) hsave: u64,
-    pub(crate) mitigations: Mitigations,
+    // Private, as its count is, so that nothing outside this module changes either without
+    // `set_mitigations`.
+    mitigations: Mitigations,
+    /// How often hv has set `mitigations` (`Setting::times`).
+    times_set: Ghost<nat>,
+    /// WRMSR's record of `set_mitigations`' last write of IA32_SPEC_CTRL here, which gave the MSR
+    /// the value that `mitigations` has for it, if there's one.
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    written: Tracked<Option<msr::Written>>,
+    /// WRMSR's record of `enable`'s write of IA32_DEBUGCTL here, hv's 0.
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    debugctl: Tracked<msr::Written>,
     pub(crate) asids: Pool,
     pub(crate) flush_request: &'static AtomicBool,
     pub(crate) r_init: bool,
+    /// The runs of guests that the processor made (`Cpu::spec_runs`). Private too, so that nothing
+    /// outside this module changes them but a VMRUN, by its own contract.
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    runs: Ghost<Seq<Run>>,
+}
+
+/// The permit for one VMRUN (T4), which the processor's steps before it fill in, each from the one
+/// before:
+/// - the check that what the processor caches is current (hv-virt's `Refreshed`), and then CLGI,
+///   which make the permit (`Cpu::hold_events`);
+/// - the take of the processor's request for a flush of every ASID, which the check, or an NMI since,
+///   may have stored (`Cpu::take_flush_request`);
+/// - what the processor's pool gives for the VMRUN (`Cpu::assign`), which uses up the take, and
+///   whether that's a fresh ASID.
+///
+/// The VMRUN uses up the permit (`Block::run_raw`), so the next one needs all of them again. Until
+/// then, the permit keeps the check, and with it the loan of the CPU's slot (hv-virt's `CheckSlot`).
+/// It's processor `cpu`'s from its start, so all of its steps are that processor's.
+pub tracked struct Permit<'a> {
+    // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    check: Refreshed<'a>,
+    #[allow(dead_code)]
+    ghost cpu: u32,
+    #[allow(dead_code)]
+    ghost taken: bool,
+    #[allow(dead_code)]
+    ghost given: Option<Assigned>,
+    #[allow(dead_code)]
+    ghost fresh: bool,
+}
+
+/// A run of a guest, whose exit the processor reported in the VMCB's control area, which is as the exit
+/// left it: EXITCODE, EXITINFO1, EXITINFO2, EXITINTINFO, and the interrupt shadow among its fields.
+pub type Run = hv_virt::processor::Run<hv_hwspec::svm::vmcb::Control>;
+
+/// The registers of a guest that a processor holds: the ones that SVM's world switches move, and
+/// the ones that hv's own code does around them.
+pub ghost struct State {
+    /// What VMRUN and VMLOAD load and #VMEXIT and VMSAVE save, in the VMCB's format, as hv-hwspec's
+    /// `svm::state` writes a processor's guest state.
+    pub vmcb: hv_hwspec::svm::vmcb::Vmcb,
+    /// The general registers by number, but RAX and RSP, which are the VMCB's.
+    pub gprs: Seq<u64>,
+    /// DR0 to DR3.
+    pub debug: Seq<u64>,
+    /// IA32_SPEC_CTRL, where hv switches it. No guest reaches the MSR elsewhere (`On`).
+    pub spec_ctrl: u64,
+    /// IA32_DEBUGCTL.
+    pub debugctl: u64,
+}
+
+/// A processor, as far as its guests' runs depend on it: its capabilities, and whether hv switches
+/// IA32_SPEC_CTRL there (`Mitigations::spec_ctrl`), without which no guest reaches the MSR.
+pub ghost struct On {
+    pub caps: SvmCaps,
+    pub spec_ctrl: bool,
+}
+
+/// A VMRUN that processor `cpu` made (T4), which only the VMRUN itself gives (`Block::run_raw`), and
+/// which that processor's ASIDs hear of once (`Cpu::exited`): what it ran with, the code and the
+/// EXITINFO2 with which it exited, hv-virt's view of the block that hv composed it from, and what its
+/// guest found in the processor's registers as it entered, before any event that the VMRUN injects,
+/// and left there as it exited (T6). And, as a whole, what hv handed over for the VMRUN and what it
+/// got back, whatever the guest's mode has of it. And what the processor held, as the guest entered
+/// and as it exited, in the registers that hv switches itself and hv-svm leaves alone
+/// (`block::run::regs::spared`). No two processors are the same `cpu`: that's `enable`'s safety
+/// condition, and hv's bring-up gives each its own index (docs/TRUSTED.md, "hv's SVM bring-up").
+pub tracked struct Vmrun {
+    // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    ghost cpu: u32,
+    #[allow(dead_code)]
+    ghost with: Assigned,
+    #[allow(dead_code)]
+    ghost code: u64,
+    #[allow(dead_code)]
+    ghost info2: u64,
+    // Plain builds leave out `hv_virt::guest::spec`.
+    #[cfg(verus_keep_ghost)]
+    ghost guest: Guest,
+    #[allow(dead_code)]
+    ghost found: State,
+    #[allow(dead_code)]
+    ghost left: State,
+    #[allow(dead_code)]
+    ghost given: State,
+    #[allow(dead_code)]
+    ghost taken: State,
+    #[allow(dead_code)]
+    ghost had: Held,
+    #[allow(dead_code)]
+    ghost has: Held,
 }
 
 impl Cpu {
-    /// The processor's guest ASIDs are always usable (`Pool::wf`).
+    /// The processor's guest ASIDs are always usable (`Pool::wf`), and ones that it has. And hv wrote
+    /// the IA32_SPEC_CTRL that its mitigations have, if any, to the MSR (`set_mitigations`), and 0 to
+    /// IA32_DEBUGCTL (`enable`).
     #[verifier::type_invariant]
     pub closed spec fn inv(&self) -> bool {
-        self.asids.wf()
+        &&& self.asids.wf() && self.asids.spec_last() < self.caps@.nasid
+        &&& spec::wrote(self.written@, self.mitigations.spec_ctrl)
+        &&& spec::cleared(self.debugctl@)
+    }
+
+    /// WRMSR's record of `set_mitigations`' last write of IA32_SPEC_CTRL on the processor, in
+    /// specifications.
+    pub closed spec fn spec_written(&self) -> Option<msr::Written> {
+        self.written@
+    }
+
+    /// WRMSR's record of `enable`'s write of IA32_DEBUGCTL on the processor, in specifications.
+    pub closed spec fn spec_debugctl(&self) -> msr::Written {
+        self.debugctl@
     }
 
     /// The processor's SVM capabilities, in specifications.
@@ -128,14 +268,52 @@ impl Cpu {
         self.hsave
     }
 
-    /// The mitigations around the processor's guest runs, in specifications.
-    pub closed spec fn spec_mitigations(&self) -> Mitigations {
-        self.mitigations
+    /// The mitigations around the processor's guest runs, and how often hv has set them, in
+    /// specifications.
+    pub closed spec fn spec_mitigations(&self) -> Setting {
+        Setting { mitigations: self.mitigations, times: self.times_set@ }
+    }
+
+    /// The processor, as far as its guests' runs depend on it.
+    pub open spec fn on(&self) -> On {
+        On {
+            caps: self.spec_caps()@,
+            spec_ctrl: self.spec_mitigations().mitigations.spec_ctrl is Some,
+        }
+    }
+
+    /// hv's index of the processor, which no other has (`enable`).
+    pub open spec fn id(&self) -> nat {
+        self.spec_asids().spec_cpu() as nat
     }
 
     /// The processor's guest ASIDs, in specifications.
     pub closed spec fn spec_asids(&self) -> Pool {
         self.asids
+    }
+
+    /// The runs of guests that the processor has made, in their order (T6): with which view of its
+    /// block hv entered each, what the guest found in its registers, and what it left there.
+    pub closed spec fn spec_runs(&self) -> Seq<Run> {
+        self.runs@
+    }
+
+    /// The processor is as `old` was, but for the runs that it has made since (`spec_runs`): the same
+    /// cell for its flush requests among the rest, in which hv's NMI handler may ask at any time.
+    pub closed spec fn ran_since(&self, old: &Cpu) -> bool {
+        *self == (Cpu { runs: self.runs, ..*old })
+    }
+
+    /// What `ran_since` says of what hv's contracts read of a processor.
+    pub proof fn lemma_ran_since(&self, old: &Cpu)
+        requires
+            self.ran_since(old),
+        ensures
+            self.spec_caps() == old.spec_caps(),
+            self.spec_hsave() == old.spec_hsave(),
+            self.spec_mitigations() == old.spec_mitigations(),
+            self.spec_asids() == old.spec_asids(),
+    {
     }
 
     /// hv's index of the processor, which its guest ASIDs are for (`enable`).
@@ -165,7 +343,7 @@ impl Cpu {
     /// The mitigations around the processor's guest runs.
     pub fn mitigations(&self) -> (m: Mitigations)
         ensures
-            m == self.spec_mitigations(),
+            m == self.spec_mitigations().mitigations,
     {
         self.mitigations
     }
@@ -189,10 +367,15 @@ impl Cpu {
     /// back, so hv's NMI handler finds hv's.
     pub unsafe fn set_mitigations(&mut self, m: Mitigations)
         ensures
-            final(self).spec_mitigations() == m,
+            final(self).spec_mitigations() == (Setting {
+                mitigations: m,
+                times: old(self).spec_mitigations().times + 1,
+            }),
+            spec::wrote(final(self).spec_written(), m.spec_ctrl),
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_asids() == old(self).spec_asids(),
+            final(self).spec_runs() == old(self).spec_runs(),
     {
         proof {
             use_type_invariant(&*self);
@@ -200,9 +383,38 @@ impl Cpu {
         if let Some(value) = m.spec_ctrl {
             // SAFETY: the caller guarantees that the MSR exists and accepts the value, which hv
             // runs with.
-            unsafe { msr::write(IA32_SPEC_CTRL, value) };
+            let Tracked(w) = unsafe { msr::write(IA32_SPEC_CTRL, value) };
+            // The old value goes before its record does.
+            self.mitigations.spec_ctrl = None;
+            self.written = Tracked(Some(w));
         }
         self.mitigations = m;
+        self.times_set = Ghost(self.times_set@ + 1);
+    }
+
+    /// Holds NMIs, interrupts, INIT, and SMIs back until the VMRUN (CLGI), once its check has come,
+    /// `check`, and returns the VMRUN's permit. An NMI that comes before it may store a flush
+    /// request, which the take then sees; one that comes after it waits.
+    ///
+    /// # Safety
+    ///
+    /// `svm::clgi`'s conditions: the processor has SVM enabled (`enable`), and the caller reaches the
+    /// trampoline's VMRUN on every path from here, without waiting on anything.
+    pub unsafe fn hold_events<'a>(&self, Tracked(check): Tracked<Refreshed<'a>>) -> (permit:
+        Tracked<Permit<'a>>)
+        requires
+            check.cpu() == self.spec_asids().spec_cpu(),
+        ensures
+            permit@.check() == check,
+            permit@.cpu() == self.spec_asids().spec_cpu(),
+            !permit@.taken(),
+            permit@.given() is None,
+    {
+        // SAFETY: the caller's.
+        unsafe { clgi() };
+        Tracked(
+            Permit { check, cpu: self.asids.spec_cpu(), taken: false, given: None, fresh: false },
+        )
     }
 
     /// Takes the request for a flush of every ASID that hv's NMI handler made in the processor's
@@ -213,12 +425,16 @@ impl Cpu {
     /// VMRUN runs no guest instruction before the NMI's #VMEXIT, and the next take sees the
     /// request. The VMRUN may still deliver an injected event through the old translations first:
     /// sound because hv's NMI handler acknowledges the shootdown only after that #VMEXIT, once it
-    /// has stored to the cell.
-    pub fn take_flush_request(&mut self) -> (requested: bool)
+    /// has stored to the cell. `permit` is the VMRUN's, which has its check.
+    pub fn take_flush_request(&mut self, Tracked(permit): Tracked<&mut Permit<'_>>) -> (requested:
+        bool)
+        requires
+            old(permit).cpu() == old(self).spec_asids().spec_cpu(),
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_runs() == old(self).spec_runs(),
             final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
             requested ==> final(self).spec_asids().kept(old(self).spec_asids()),
@@ -228,12 +444,18 @@ impl Cpu {
                 self,
             ).spec_asids().spec_epoch(),
             !requested ==> final(self).spec_asids() == old(self).spec_asids(),
+            final(permit).taken(),
+            final(permit).check() == old(permit).check(),
+            final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {
         proof {
             use_type_invariant(&*self);
         }
         let requested = self.flush_request.swap(false, Ordering::AcqRel);
+        proof {
+            permit.taken = true;
+        }
         if requested {
             self.asids.flush(Flush::All);
         }
@@ -241,69 +463,77 @@ impl Cpu {
     }
 
     /// The ASID and TLB_CONTROL for the VMRUN of a block that last held `tag`, with nested root
-    /// `root` and VP tag `vp`, from the processor's ASIDs (`Pool::assign`).
-    pub fn assign(&mut self, tag: &mut Tag, root: u64, vp: u64) -> (r: Assigned)
+    /// `root` and VP tag `vp`, from the processor's ASIDs (`Pool::assign`), once the processor has
+    /// taken its flush request for it. `permit`, the VMRUN's, keeps them, and whether the ASID is a
+    /// fresh one, as a block's that has given up its own is.
+    pub fn assign(
+        &mut self,
+        tag: &mut Tag,
+        root: u64,
+        vp: u64,
+        Tracked(permit): Tracked<&mut Permit<'_>>,
+    ) -> (r: Assigned)
+        requires
+            old(permit).taken(),
+            old(permit).cpu() == old(self).spec_asids().spec_cpu(),
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_runs() == old(self).spec_runs(),
             final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
             final(self).spec_asids().kept(old(self).spec_asids()),
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             old(self).spec_asids().usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
+            final(permit).fresh() == old(self).spec_asids().fresh(r),
+            final(permit).fresh() || old(tag).of(old(self).spec_asids().spec_cpu(), r),
+            old(tag).spec_generation() == 0 ==> final(permit).fresh(),
             1 <= r.asid <= final(self).spec_asids().spec_last(),
             r.asid < final(self).spec_asids().spec_next(),
+            r.asid < final(self).spec_caps()@.nasid,
             final(self).spec_asids().slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_asids().spec_tlb_control(),
             r.generation == final(self).spec_asids().spec_generation(),
-            final(tag).spec_asid() == r.asid,
+            final(tag).of(final(self).spec_asids().spec_cpu(), r),
+            final(tag).spec_suits() == old(tag).spec_suits(),
             !final(self).spec_asids().exhausted() ==> final(self).spec_asids().usable(
                 *final(tag),
                 root,
                 vp,
             ),
+            final(permit).given() == Some(r),
+            !final(permit).taken(),
+            final(permit).check() == old(permit).check(),
+            final(permit).cpu() == old(permit).cpu(),
         no_unwind
     {
         proof {
             use_type_invariant(&*self);
         }
-        self.asids.assign(tag, root, vp)
-    }
-
-    /// The processor ran VMRUN with `r`, which `assign` gave, past VMRUN's checks
-    /// (`Pool::entered`).
-    pub fn entered(&mut self, r: Assigned)
-        ensures
-            final(self).spec_caps() == old(self).spec_caps(),
-            final(self).spec_hsave() == old(self).spec_hsave(),
-            final(self).spec_mitigations() == old(self).spec_mitigations(),
-            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
-            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
-            final(self).spec_asids().kept(old(self).spec_asids()),
-            final(self).spec_asids().spec_generation() == old(self).spec_asids().spec_generation(),
-            final(self).spec_asids().spec_epoch() == old(self).spec_asids().spec_epoch(),
-            final(self).spec_asids().spec_next() == old(self).spec_asids().spec_next(),
-            forall|a: u32| #[trigger]
-                final(self).spec_asids().slot(a) == old(self).spec_asids().slot(a),
-            final(self).spec_asids().owed() == (old(self).spec_asids().owed() && !old(
-                self,
-            ).spec_asids().acknowledges(r)),
-        no_unwind
-    {
+        let ghost before = self.asids;
+        let r = self.asids.assign(tag, root, vp);
         proof {
-            use_type_invariant(&*self);
+            permit.taken = false;
+            permit.given = Some(r);
+            permit.fresh = before.fresh(r);
         }
-        self.asids.entered(r)
+        r
     }
 
     /// The processor ran VMRUN with `r`, which `assign` gave, and the VMRUN exited with `code`
-    /// (`Pool::exited`): its ASIDs hear of it only if it passed VMRUN's checks.
-    pub fn exited(&mut self, r: Assigned, code: u64)
+    /// (`Pool::exited`): its ASIDs hear of it only if it passed VMRUN's checks. `ran` is that VMRUN,
+    /// so the processor never takes a flush for made that no VMRUN made.
+    pub fn exited(&mut self, r: Assigned, code: u64, Tracked(ran): Tracked<Vmrun>)
+        requires
+            ran.cpu() == old(self).spec_asids().spec_cpu(),
+            ran.with() == r,
+            ran.code() == code,
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_runs() == old(self).spec_runs(),
             final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
             final(self).spec_asids().kept(old(self).spec_asids()),
@@ -330,6 +560,7 @@ impl Cpu {
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_runs() == old(self).spec_runs(),
             final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
             final(self).spec_asids().kept(old(self).spec_asids()),
@@ -362,12 +593,16 @@ impl Cpu {
     pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: Switch)
         ensures
             s == spec::switch(
-                self.spec_mitigations(),
+                self.spec_mitigations().mitigations,
                 spec::moves_spec_ctrl(self.spec_caps()@),
                 child,
                 spec_ctrl,
             ),
+            s.spec_ctrl ==> spec::wrote(self.spec_written(), Some(s.host_spec_ctrl)),
     {
+        proof {
+            use_type_invariant(self);
+        }
         let m = self.mitigations;
         let moved = bit(self.caps.svm().features as u64, 20);
         let (host_spec_ctrl, switch_spec_ctrl) = match m.spec_ctrl {
@@ -436,11 +671,17 @@ impl Paging {
         Paging { features: features() }
     }
 
+    /// The features, in specifications.
+    pub closed spec fn spec_features(&self) -> linear::Features {
+        self.features@
+    }
+
     /// The features, which are well formed, and AMD's.
     pub fn features(&self) -> (f: &Features)
         ensures
             f.wf(),
             f.amd,
+            f@ == self.spec_features(),
     {
         proof {
             use_type_invariant(self);
@@ -486,8 +727,15 @@ pub(crate) fn stall()
 }
 
 /// Reads what capability discovery needs on this processor: each CPUID leaf only up to the
-/// processor's maximum, and each MSR only where CPUID enumerates it.
-pub fn read_raw() -> Raw {
+/// processor's maximum, VM_CR only where CPUID enumerates SVM, and SYSCFG wherever the processor
+/// has it. CPUID enumerates SME and SME-MK in different leaves (Fn8000_001F_EAX[0] and
+/// Fn8000_0023_EAX[0]), either of which a hypervisor may hide, so hv asks the register that turns
+/// them on.
+///
+/// # Safety
+///
+/// The processor runs on hv's IDT, whose #GP handler resumes at hv-intrinsics' fixups.
+pub unsafe fn read_raw() -> Raw {
     let max_leaf = cpuid(0, 0).eax;
     let max_extended = cpuid(0x8000_0000, 0).eax;
     let (_, _, cpuid_1_ecx, _) = leaf(1, 0, max_leaf);
@@ -500,12 +748,12 @@ pub fn read_raw() -> Raw {
         0,
         max_extended,
     );
-    let (sme, cpuid_8000001f_ebx, _, _) = leaf(0x8000_001f, 0, max_extended);
     let (cpuid_80000021_eax, _, _, _) = leaf(0x8000_0021, 0, max_extended);
-    // SAFETY: SYSCFG exists where CPUID enumerates SME (Fn8000_001F_EAX[0]), and VM_CR where it
-    // enumerates SVM (§15.30.1), and both read without side effects.
+    // SAFETY: VM_CR exists where CPUID enumerates SVM (§15.30.1), and both MSRs read without side
+    // effects. The caller guarantees the #GP handler that resumes after a read of SYSCFG that the
+    // processor refuses.
     let (syscfg, vm_cr) = unsafe {
-        (read_msr_if(sme & 1 != 0, SYSCFG), read_msr_if(cpuid_80000001_ecx & 4 != 0, VM_CR))
+        (msr::try_read(SYSCFG), read_msr_if(cpuid_80000001_ecx & 4 != 0, VM_CR))
     };
     Raw {
         cpuid_1_ecx,
@@ -519,11 +767,34 @@ pub fn read_raw() -> Raw {
         cpuid_8000000a_eax,
         cpuid_8000000a_ebx,
         cpuid_8000000a_edx,
-        cpuid_8000001f_ebx,
         cpuid_80000021_eax,
-        syscfg,
+        syscfg: syscfg.unwrap_or(0),
         vm_cr,
     }
+}
+
+/// Keeps A20 masking off on this processor, with VM_CR.DIS_A20M, and returns whether the bit reads
+/// back set. While the platform asserts A20M#, as port 92h may make it, a processor that masks
+/// clears bit 20 of its physical addresses, but not of guest-physical ones (§15.25.12). The root
+/// could then reach the frame 1 MiB below each frame of its own that has the bit set, whatever its
+/// nested tables map. QEMU's TCG masks so in every mode, while the APM defines masking for real
+/// mode alone (§1.2.4). VMX blocks A20M# by itself (SDM Vol. 3C §26.8); SVM leaves it to this bit
+/// (§15.30.1). AMD's references for Zen 2 and later call the bit reserved, and don't say whether
+/// those processors still mask, so one may refuse the write, or ignore it, as QEMU's TCG does.
+///
+/// # Safety
+///
+/// The processor has SVM, and it runs on hv's IDT, whose #GP handler resumes at hv-intrinsics'
+/// fixups.
+pub unsafe fn disable_a20_masking() -> bool {
+    // SAFETY: VM_CR exists where SVM does, and reads without side effects.
+    let vm_cr = unsafe { msr::read(VM_CR) };
+    // SAFETY: a processor that takes the bit uses every physical address as hv's tables hold it,
+    // which hv's running state assumes; VM_CR's other bits keep their values; and the caller
+    // guarantees that hv's #GP handler resumes after a write that the processor refuses.
+    let taken = unsafe { msr::try_write(VM_CR, vm_cr | DIS_A20M) };
+    // SAFETY: as for the first read.
+    taken && unsafe { msr::read(VM_CR) } & DIS_A20M != 0
 }
 
 /// Sets VM_CR.R_INIT, keeping VM_CR's other bits, and returns VM_CR as it reads back.
@@ -578,7 +849,8 @@ fn check_r_init(vm_cr: u64, cpuid_1_ecx: u32) -> (r: Result<bool, Unusable>)
 ///
 /// The processor runs at CPL 0 in 64-bit mode, and `hsave` is the physical address of a host save
 /// area that only this processor uses, from now on. No other processor's ASIDs are CPU `index`'s,
-/// and `flush_request` is this processor's own cell. The processor's IDT handles #SX.
+/// and `flush_request` is this processor's own cell. The processor runs on hv's IDT, which handles
+/// #SX, and whose #GP handler resumes at hv-intrinsics' fixups.
 pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool) -> (r: Result<
     Cpu,
     Unusable,
@@ -589,9 +861,12 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             &&& hv_hwspec::svm::enable::hsave_pa_ok(cpu.spec_caps()@, hsave)
             &&& cpu.spec_asids().spec_cpu() == index
             &&& cpu.spec_asids().owed()
+            &&& cpu.spec_runs() == Seq::<Run>::empty()
+            &&& spec::cleared(cpu.spec_debugctl())
         },
 {
-    let facts = read_raw();
+    // SAFETY: the caller guarantees that the processor runs on hv's IDT.
+    let facts = unsafe { read_raw() };
     let caps = match discover(&facts) {
         Ok(caps) => caps,
         Err(missing) => return Err(Unusable::Missing(missing)),
@@ -614,7 +889,7 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
         unsafe { msr::write(VM_HSAVE_PA, hsave) };
         // SAFETY: IA32_DEBUGCTL exists on every AMD64 processor (§13.1.1.6), and 0 only turns its
         // branch tracing and recording off, which hv doesn't use.
-        unsafe { msr::write(IA32_DEBUGCTL, 0) };
+        let debugctl = unsafe { msr::write(IA32_DEBUGCTL, 0) };
         let mitigations = Mitigations {
             spec_ctrl: None,
             clear_divider: false,
@@ -624,7 +899,20 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             verw_selector: 0,
         };
         let asids = Pool::new(index, caps.svm().nasid - 1);
-        Ok(Cpu { caps, hsave, mitigations, asids, flush_request, r_init })
+        Ok(
+            Cpu {
+                caps,
+                hsave,
+                mitigations,
+                times_set: Ghost(0),
+                written: Tracked(None),
+                debugctl,
+                asids,
+                flush_request,
+                r_init,
+                runs: Ghost(Seq::empty()),
+            },
+        )
     }
 }
 

@@ -3,7 +3,7 @@
 
 # child-payload under SVM (docs/architecture/svm-backend.md, "Scenarios and CI", stage 4): hvctl runs
 # the flat test payload in a child partition through hv-testvmm, as in child-payload, with the root
-# under SVM through the `svm-root` switch alone, hv's production build there. hvdrv makes the root's
+# under SVM in hv's default build, which picks SVM on AMD's processors. hvdrv makes the root's
 # hypercalls with VMMCALL, and DispatchVp runs the child's VP over hv-svm. hv boots the root disk from
 # `cargo xtask images`, whose hv-tools-tests package runs the scenario's driver
 # (child-payload/driver.sh) when the command line has hv.test=child-payload. The driver creates,
@@ -17,7 +17,6 @@ debug-exit = 0x30
 svm = true
 smp = 2
 memory-mib = 2048
-hv-features = ["svm-root"]
 
 [root]
 disk = "target/images/root.raw"

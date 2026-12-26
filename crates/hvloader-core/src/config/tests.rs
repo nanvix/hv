@@ -28,8 +28,10 @@ reserve_mib = 1_024
 deposit_mib = 2048
 partitions = 1024
 panic_seconds = 0
+smt = true
 unsafe_vtd_without_catch_all = true
 unsafe_unlocked_platform = true
+unsafe_missing_microcode = true
 
 [root]
 kernel = '\EFI\hv\vmlinuz'
@@ -50,8 +52,10 @@ max_boots = 48
             deposit_mib: Some(2048),
             partitions: 1024,
             panic_seconds: 0,
+            smt: true,
             unsafe_vtd_without_catch_all: true,
             unsafe_unlocked_platform: true,
+            unsafe_missing_microcode: true,
         },
         root: Root {
             kernel: r"\EFI\hv\vmlinuz".into(),
@@ -78,8 +82,10 @@ fn applies_defaults() {
     assert_eq!(config.hv.deposit_mib, None);
     assert_eq!(config.hv.partitions, 256);
     assert_eq!(config.hv.panic_seconds, 30);
+    assert!(!config.hv.smt);
     assert!(!config.hv.unsafe_vtd_without_catch_all);
     assert!(!config.hv.unsafe_unlocked_platform);
+    assert!(!config.hv.unsafe_missing_microcode);
     assert_eq!(config.root.initrd, None);
     assert_eq!(config.root.cmdline, "");
     assert_eq!(config.ladder, None);
@@ -195,9 +201,13 @@ fn rejects_invalid_values() {
             "",
         );
         rejects(&format!("[hv]\nunsafe_unlocked_platform = {value}"), 2, "");
+        rejects(&format!("[hv]\nunsafe_missing_microcode = {value}"), 2, "");
+        rejects(&format!("[hv]\nsmt = {value}"), 2, "");
     }
+    rejects("[hv]\nsmt = 1", 2, "`hv.smt` must be `true` or `false`");
     assert!(!with_hv("unsafe_vtd_without_catch_all = false").unsafe_vtd_without_catch_all);
     assert!(!with_hv("unsafe_unlocked_platform = false").unsafe_unlocked_platform);
+    assert!(!with_hv("smt = false").smt);
     rejects("[hv]\nimage = '\\x", 2, "unterminated string");
 }
 
@@ -232,14 +242,14 @@ fn bounds_the_partitions_and_reserves_for_them() {
             "`hv.partitions` must be an integer from 1 to 16384",
         );
     }
-    // 256 partitions take 26624 KiB, and 3 take 312 KiB, 78 pages; hv-ctl's ranges take 2 MiB and
+    // 256 partitions take 30720 KiB, and 3 take 360 KiB, 90 pages; hv-ctl's ranges take 2 MiB and
     // 16 KiB on top.
     assert_eq!(
         parse(MINIMAL).unwrap().hv.reserve(),
-        (256 << 20) + (26624 << 10) + (2 << 20) + (16 << 10)
+        (256 << 20) + (30720 << 10) + (2 << 20) + (16 << 10)
     );
     let config = with_hv("reserve_mib = 64\npartitions = 3");
-    assert_eq!(config.reserve(), (64 << 20) + 78 * 4096 + HVCTL_BYTES);
+    assert_eq!(config.reserve(), (64 << 20) + 90 * 4096 + HVCTL_BYTES);
 }
 
 #[test]

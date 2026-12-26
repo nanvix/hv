@@ -229,7 +229,7 @@ fn table_features(table: &CpuidTable, len: usize) -> (e: u64)
 }
 
 /// Whether bit `bit` of `word` is set: hv-spec's `field(word, bit, 2)` is 1.
-fn bit_set(word: u32, bit: u32) -> (r: bool)
+pub fn bit_set(word: u32, bit: u32) -> (r: bool)
     requires
         bit < 32,
     ensures
@@ -242,7 +242,7 @@ fn bit_set(word: u32, bit: u32) -> (r: bool)
 }
 
 /// `bits` if `on`, and none otherwise (hv-spec's `registers::gate`).
-fn gate(on: bool, bits: u64) -> (r: u64)
+pub fn gate(on: bool, bits: u64) -> (r: u64)
     ensures
         r == registers::gate(on, bits),
 {
@@ -607,7 +607,8 @@ pub fn valid(features: u64, state: &Page, Ghost(vp): Ghost<Vp>) -> (ok: bool)
 }
 
 /// Sets the XSAVE state of VP `vp`, whose record is `rec` and whose components are `features`, to
-/// `state`, which it can take, with registers that it may hold.
+/// `state`, which it can take, with registers that it may hold. Like `regs::set`, it leaves no CPU
+/// whose translations under the VP's tag are current for it (`Record::last_cpu`).
 pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
@@ -630,12 +631,15 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
+        final(rec).runs_as(*old(rec)),
+        final(rec).last_cpu is None,
         ({
             let regs = xsave_regs(vp, state@)->Some_0;
             &&& agrees(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }, features, *final(rec))
             &&& !regs.contains_key(name::TSC_DEADLINE.0 as nat)
         }),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        final(rec).table() == old(rec).table(),
         xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
 {
     proof {
@@ -865,6 +869,7 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
+        final(rec).runs_as(*old(rec)),
         match r {
             Some(l) => {
                 let cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));
@@ -873,6 +878,7 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
                 let kept = old(rec).limits.features == features;
                 &&& limits_ok(cpuid, l)
                 &&& table_ok(cpuid, *final(rec))
+                &&& limits_ok(final(rec).table(), l)
                 &&& agrees(Vp { cpuid, regs, ..vp }, l.features, *final(rec))
                 &&& xstate_ok(*old(rec)) && kept ==> xstate_ok(new)
                 &&& features_hosted(*old(rec)) && kept ==> features_hosted(new)

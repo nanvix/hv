@@ -10,15 +10,17 @@ use vstd::prelude::*;
 use super::spec::*;
 use super::*;
 
+pub mod exits;
+
 verus! {
 
-/// Vectors `vectors(x, invlpgb)` intercept what `x` does, but exception vector 2, whose bit they
-/// leave clear, and what every VMCB intercepts on a CPU that has INVLPGB if `invlpgb`, ICEBP among
-/// it.
+/// Vectors `vectors(x, invlpgb)` intercept what `x` does, but exception vectors 2 and 9, whose bits
+/// they leave clear, and what every VMCB intercepts on a CPU that has INVLPGB if `invlpgb`, ICEBP
+/// among it.
 pub(super) proof fn lemma_vectors(x: Intercepts, invlpgb: bool)
     ensures
         intercepts(vectors(x, invlpgb)) == (Intercepts {
-            exceptions: x.exceptions & !NMI_VECTOR,
+            exceptions: x.exceptions & !RESERVED_VECTORS,
             ..x
         }),
         always(vectors(x, invlpgb), invlpgb),
@@ -44,10 +46,10 @@ pub(super) proof fn lemma_vectors(x: Intercepts, invlpgb: bool)
         &&& (w & 0x8000 != 0) == (c != 0)
         &&& (w & 0x80_0000 != 0) == (d != 0)
         &&& (w & 0x100_0000 != 0) == (e != 0)
-        &&& w & 0x9c44_000c == 0x9c44_000c
+        &&& w & 0x9c44_0008 == 0x9c44_0008
     }) by (bit_vector)
         requires
-            w == 0x9c44_000c | (a | b) | (c | d | e),
+            w == 0x9c44_0008 | (a | b) | (c | d | e),
             a == 0 || a == 0x1,
             b == 0 || b == 0x2,
             c == 0 || c == 0x8000,

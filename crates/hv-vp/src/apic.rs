@@ -1,17 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its pending NMI, its
-//! latched INIT and SIPI, and its activity. CreateVp puts it in the VP's record, which only the
-//! port's calls reach in setup, through the record's claim (`record::Record::side`), and
-//! FinalizePartition moves it into the VP's slot of the directory, behind the slot's lock
-//! (`directory::slot::Slot::local`), before it parks the record, so that every CPU that delivers
-//! to the VP reaches it: the VP's own dispatches, the IPIs of its partition's other VPs, and its
-//! VMM's interrupts. So a VMM's interrupt for a stage B VP belongs in the record's side before
-//! FinalizePartition, under the port's claim, and in the lock's after it (`Slot::deliver`). The lock
-//! holds none for an empty slot, a stage A VP, or a VP whose partition is in setup, and DeleteVp
-//! takes the side away, so that a sender that comes later finds no VP. The directory never frees
-//! a slot, so the lock outlives every sender that reaches it.
+//! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its timer's count and clock,
+//! its pending NMI, its latched INIT and SIPI, and its activity. CreateVp puts it in the VP's record,
+//! which only the port's calls reach in setup, through the record's claim (`record::Record::side`),
+//! and FinalizePartition moves it into the VP's slot of the directory, behind the slot's lock
+//! (`directory::slot::Slot::local`), before it parks the record, so that every CPU that delivers to
+//! the VP reaches it: the VP's own dispatches, the IPIs of its partition's other VPs, and its VMM's
+//! interrupts. So a VMM's interrupt for a stage B VP belongs in the record's side before
+//! FinalizePartition, under the port's claim, and in the lock's after it (`Slot::deliver`). The
+//! lock holds none for an empty slot, a stage A VP, or a VP whose partition is in setup, and
+//! DeleteVp takes the side away, so that a sender that comes later finds no VP. The directory never
+//! frees a slot, so the lock outlives every sender that reaches it.
 //!
 //! The lock's rules, which DispatchVp and the kicks rely on:
 //! - No CPU takes it in NMI context, since a kick's NMI can land on a CPU that holds it.
@@ -21,8 +21,9 @@
 //!   only then reads the slot's word (`Slot::deliver`), then closes the gate of the CPU that the
 //!   word names and kicks that CPU. So a write that a plan missed comes after the plan's hold, and
 //!   its sender finds the dispatch's CPU in the word: the closed gate holds the entry back, or the
-//!   kick's NMI ends the run in the guest, and the next dispatch plans again. The DispatchVp glue's
-//!   row in docs/TRUSTED.md states what this needs of the glue.
+//!   kick's NMI makes the guest exit, and the run plans again, or ends, and the next dispatch does.
+//!   The run opens a closed gate only before a plan (`child::run`), which then finds what the kick
+//!   came for. The DispatchVp glue's row in docs/TRUSTED.md states what this needs of the glue.
 //! - The partition table's lock comes before it, never after: AssertInterrupt holds the table's
 //!   lock, and the runs of DispatchVp and of an IPI's sender hold neither.
 //! - No CPU holds two VPs' locks at once: after the ICR write releases the sender's, the send
@@ -58,9 +59,10 @@
 //! dispatch's, FinalizePartition's, and DeleteVp's, may drop events: it marks the side dirty
 //! (`Local::dirty`), the dispatch's holds as they take the side, and `store` just before it
 //! releases it. Some holds mark it and then write nothing, so the bit is an upper bound. The VP
-//! port's holds of the side, its writes among them, mark the side with the port's mark instead,
-//! which clears the bit (`history::LocalHistory::clean`). While the side isn't dirty, its events
-//! keep the mark's, but a latched SIPI (`history::LocalHistory::kept`).
+//! port's holds of the side, its writes among them, mark the side with the port's mark instead
+//! (`history::LocalHistory::clean`), which clears the clock's flag, and all but the finalized
+//! scan's (`directory::slot::Slot::assert_at`) also clear the bit. While the side isn't dirty, its
+//! events keep the mark's, but a latched SIPI (`history::LocalHistory::kept`).
 //!
 //! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
 //! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
@@ -69,7 +71,8 @@
 //! the x86 vectors (hv-spec's `exit::init_event` and `sipi_event`), which its `init` and `sipi`
 //! fields hold, so a write that changes neither keeps the events' latches as they are
 //! (`lemma_tied_kept`). Those sources are ones that hv-spec permits at a child's VP (`sourced`):
-//! the VMM, and the VPs of its partition, the VP itself among them.
+//! the VMM, and the VPs of its partition, the VP itself among them. And it ties the timer's count
+//! to the vLAPIC (`counted`), whose timer entry says whether a count may run.
 
 use vstd::prelude::*;
 use vstd::rwlock::{RwLock, RwLockPredicate};
@@ -90,7 +93,15 @@ pub mod timer;
 pub mod untake;
 
 #[cfg(verus_only)]
+use hv_hwspec::bits::bits;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::access::lvt_index;
+#[cfg(verus_only)]
 use hv_hwspec::lapic::mode::power_up;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::regs::Lvt;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::timer::{Count, count_power_up};
 #[cfg(verus_only)]
 use hv_spec::abi::apic::{irr, nmi_pending};
 #[cfg(verus_only)]
@@ -99,6 +110,11 @@ use hv_spec::prim::VpRef;
 use hv_spec::state::Event;
 #[cfg(verus_only)]
 use hv_spec::state::IrqSource;
+use hv_vlapic::count::Counter;
+#[cfg(verus_only)]
+use hv_vlapic::count::spec::TICKS_MAX;
+#[cfg(test)]
+use hv_vlapic::regs::Reg;
 #[cfg(verus_only)]
 use hv_vlapic::regs::VERSION;
 use hv_vlapic::vlapic::Vlapic;
@@ -134,6 +150,13 @@ pub open spec fn activity_view(a: Activity) -> hv_spec::state::Activity {
 /// A stage B VP's APIC side.
 pub struct Local {
     pub vlapic: Vlapic,
+    /// The count of the vLAPIC's timer in its one-shot and periodic modes, which the guest's
+    /// accesses read and write (`access`).
+    pub count: Counter,
+    /// The rate of the clock that the count counts on: its ticks per tick of the root's TSC, as a
+    /// 64.64 fixed-point number (`time::scaled`), or 0 for a clock that stands still. CreateVp
+    /// gives it (`with_clock`), and it never changes.
+    pub rate: u64,
     /// Whether the VP has an NMI pending.
     pub nmi: bool,
     /// Whether an INIT is latched for the VP.
@@ -151,15 +174,18 @@ pub struct Local {
     /// before it releases the side. A new side has it set, and some holds set it and then write
     /// nothing: a write access that faults, and a dispatch whose checks refuse its latches while
     /// its timer isn't due. So it's an upper bound. A hold that only reads and a sender's delivery
-    /// leave it, and the port's holds of the side, its writes among them, clear it as they mark
-    /// the side (`history::LocalHistory::clean`).
+    /// leave it. The port's holds of the side, its writes among them, clear it as they mark the side
+    /// (`history::LocalHistory::clean`), but the finalized scan's holds
+    /// (`directory::slot::Slot::assert_at`) mark the side and leave the bit: the lock needs it set
+    /// only while the clock is dirty, which the mark clears.
     pub dirty: bool,
 }
 
 impl Local {
     /// VP `index`'s APIC side as CreateVp makes it (docs/abi.md, "Stage B"): its vLAPIC at
     /// power-up, in xAPIC mode, with the index as its x2APIC ID and VP 0 as the bootstrap
-    /// processor; no event, NMI, INIT, or SIPI pending; and active. Its clear IRR is its events'.
+    /// processor, and the timer stopped, on a clock that stands still; no event, NMI, INIT, or SIPI
+    /// pending; and active. Its clear IRR is its events'.
     pub fn power_up(index: u32) -> (r: Self)
         ensures
             r.vlapic@.0 == 0xfee0_0800 | if index == 0 {
@@ -169,6 +195,8 @@ impl Local {
             },
             r.vlapic@.1 == power_up(index, VERSION),
             r.vlapic@.2 == 0,
+            r.count@ == count_power_up(),
+            r.rate == 0,
             !r.nmi,
             !r.init,
             r.sipi is None,
@@ -179,9 +207,12 @@ impl Local {
     {
         proof {
             proofs::lemma_power_up_tied(index, VERSION);
+            proofs::lemma_stopped(power_up(index, VERSION).lvt);
         }
         Local {
             vlapic: Vlapic::power_up(index, index == 0),
+            count: Counter::power_up(),
+            rate: 0,
             nmi: false,
             init: false,
             sipi: None,
@@ -189,6 +220,17 @@ impl Local {
             events: Ghost(Set::empty()),
             dirty: true,
         }
+    }
+
+    /// A new side with the clock of rate `rate` for its timer's count (`Local::rate`).
+    pub fn with_clock(self, rate: u64) -> (r: Self)
+        requires
+            tied(self),
+        ensures
+            tied(r),
+            r == (Local { rate, ..self }),
+    {
+        Local { rate, ..self }
     }
 }
 
@@ -215,6 +257,15 @@ pub open spec fn same_latches(before: Set<Event>, after: Set<Event>) -> bool {
         e.vector >= 256 ==> (after.contains(e) == before.contains(e))
 }
 
+/// Count `c` is as hv-vlapic's `Counter` keeps it with a vLAPIC whose LVT is `lvt` (`Counter::wf`).
+/// It's opaque, and takes no more of the side than it reads, so a hold that leaves the two keeps it
+/// as it is, and only one that may change them needs a proof (`proofs::lemma_counted`).
+#[verifier::opaque]
+pub open spec fn counted(c: Count, lvt: Seq<u32>) -> bool {
+    &&& c.initial != 0 ==> bits(lvt[lvt_index(Lvt::Timer)] as u64, 18, 17) < 2
+    &&& c.end matches Some(end) ==> c.initial != 0 && 0 < end <= TICKS_MAX
+}
+
 /// APIC side `l`'s vLAPIC holds the IRR and the pending NMI that its pending events give, as
 /// hv-spec's stage B VP derives both from its events (`abi::apic::irr`, `nmi_pending`): the IRR
 /// holds exactly the vectors from 16 to 255 of the events, and the NMI pends exactly while an
@@ -222,7 +273,7 @@ pub open spec fn same_latches(before: Set<Event>, after: Set<Event>) -> bool {
 /// Each has an x86 vector, below 256, or is a latch that the side's fields hold (`latch`), and
 /// each latch that they hold is among them: a latched INIT if `init`, and a latched SIPI with
 /// `sipi`'s vector, whose events, all with that vector, give the SIPI that hv-spec's dispatch
-/// applies (`hypercall::vp::sipi_vector`).
+/// applies (`hypercall::vp::sipi_vector`). And its timer's count goes with its vLAPIC (`counted`).
 pub open spec fn tied(l: Local) -> bool {
     &&& irr(l.events@) == l.vlapic@.1.ints.irr
     &&& l.nmi == nmi_pending(l.events@)
@@ -231,6 +282,7 @@ pub open spec fn tied(l: Local) -> bool {
     &&& l.init ==> exists|e: Event| #[trigger] l.events@.contains(e) && is_init(e)
     &&& l.sipi matches Some(v) ==> exists|e: Event| #[trigger]
         l.events@.contains(e) && e.vector == SIPI_SIGNAL + v as nat
+    &&& counted(l.count@, l.vlapic@.1.lvt)
 }
 
 /// What APIC side `local` is, as hv-spec's stage B VP takes it (`history::LocalView`), or `None`
@@ -242,6 +294,9 @@ pub open spec fn view_of(local: Option<Local>) -> Option<LocalView> {
                 apic: l.vlapic@.1,
                 base: l.vlapic@.0,
                 deadline: l.vlapic@.2,
+                count: l.count@,
+                held: l.count.held(),
+                rate: l.rate,
                 events: l.events@,
                 activity: activity_view(l.activity),
             },
@@ -319,20 +374,24 @@ impl RwLockPredicate<LocalCell> for LocalPred {
 
 /// Puts `local` in the lock of a VP's slot, whose history is `instance`'s, as one write of the
 /// history, which the returned entry records and which marks the side dirty: FinalizePartition's
-/// APIC side, which the VP's record held in setup, or DeleteVp's none.
-// Only ghost code reads `instance`, and plain builds erase ghost code.
+/// APIC side, which the VP's record held in setup, or DeleteVp's none. It writes the side with the
+/// port's `seal` of it, which it unseals first.
+// Only ghost code reads `instance` and `seal`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn store(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
     local: Option<Local>,
+    Tracked(seal): Tracked<&mut LocalHistory::sealed>,
 ) -> (entry: Tracked<LocalHistory::history>)
     requires
         lock.pred().inst == instance@.id(),
         local matches Some(l) ==> tied(l) && sourced(l.events@, lock.pred().vp.partition),
+        old(seal).instance_id() == instance@.id(),
     ensures
         entry@.instance_id() == instance@.id(),
         entry@.value() == view_of(local),
+        final(seal).instance_id() == instance@.id(),
 {
     let (cell, handle) = lock.acquire_write();
     let LocalCell { local: _, clock: Tracked(mut clock) } = cell;
@@ -341,9 +400,28 @@ pub fn store(
         l.dirty = true;
     }
     let ghost v = view_of(local);
-    let tracked entry = instance.borrow().write(v, &mut clock);
+    proof {
+        instance.borrow().unseal(&mut *seal);
+    }
+    let tracked entry = instance.borrow().write(v, &mut clock, &*seal);
     handle.release_write(LocalCell { local, clock: Tracked(clock) });
     Tracked(entry)
 }
 
 } // verus!
+
+#[cfg(test)]
+impl Local {
+    /// Starts the timer's count from 10, in the entry's mode, as the guest's write of the initial
+    /// count does once it reaches the count.
+    pub(crate) fn start_count(&mut self) {
+        let regs = self.vlapic.registers();
+        self.count.write(regs, Reg::InitialCount, 10, 0);
+    }
+
+    /// What the timer's initial and current counts read as the count starts (`start_count`).
+    pub(crate) fn counts(&self) -> [u32; 2] {
+        let regs = self.vlapic.registers();
+        [Reg::InitialCount, Reg::CurrentCount].map(|r| self.count.read(regs, r, 0))
+    }
+}

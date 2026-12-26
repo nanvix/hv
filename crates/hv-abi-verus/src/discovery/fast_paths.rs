@@ -18,6 +18,8 @@ pub const VP_INDEX: u32 = 1 << 3;
 
 pub const REFERENCE_TIME: u32 = 1 << 4;
 
+pub const MTRRS: u32 = 1 << 5;
+
 } // verus!
 
 const _: () = {
@@ -26,4 +28,5 @@ const _: () = {
     assert!(IPI == FastPaths::IPI.0);
     assert!(VP_INDEX == FastPaths::VP_INDEX.0);
     assert!(REFERENCE_TIME == FastPaths::REFERENCE_TIME.0);
+    assert!(MTRRS == FastPaths::MTRRS.0);
 };

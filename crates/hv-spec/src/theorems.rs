@@ -321,7 +321,8 @@ pub open spec fn erase_foreign_regs(s: State, p: PartitionId) -> State {
 /// another's. They carry only the root's decisions, never register state, and lie outside T6,
 /// like timing. The model covers architectural state; against microarchitectural channels, SMT
 /// stays off unless enabled explicitly (`Platform::smt`), so partitions never run at once on two
-/// threads of one core.
+/// threads of one core, and with SMT on, the root's core scheduling separates them instead, with
+/// a cookie for each partition's VMM, which leaves gaps (docs/threat-model.md).
 pub open spec fn t6_cpu_state_isolation(
     p: PartitionId,
     s1: State,

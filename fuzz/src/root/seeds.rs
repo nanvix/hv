@@ -35,6 +35,9 @@ const ALL: Config = Config {
     xsaves: true,
     user_wait: true,
     hide_cet: false,
+    hide_tsc_msrs: false,
+    hide_rdseed: false,
+    cap_addresses: false,
     topology: [0; 6],
     ext_topology: [0; 4],
 };
@@ -67,6 +70,9 @@ fn fixture(fixture: &str) -> Input {
                 xsaves: flags.contains('x'),
                 user_wait: flags.contains('w'),
                 hide_cet: flags.contains('c'),
+                hide_tsc_msrs: flags.contains('t'),
+                hide_rdseed: flags.contains('s'),
+                cap_addresses: flags.contains('a'),
                 topology: counts(topology).try_into().expect("six topology counts"),
                 ext_topology: counts(ext)
                     .try_into()
@@ -104,6 +110,7 @@ pub(crate) const NESTED: Env = Env {
     spec_ctrl: true,
     forward_tpr: false,
     amd: false,
+    debugctl: 0x3,
 };
 
 /// The MTRRs that OVMF leaves under QEMU, as hv-partition's MTRR tests have them
@@ -231,6 +238,17 @@ fn msrs() -> [(&'static str, Vec<Access>); 5] {
         [0x3, 0x4, 0x40, 0x80, 0x800, 0x4000]
             .map(|bits| write(0x1d9, bits))
             .to_vec(),
+        // What Linux writes, the freeze of the counters on a PMI, and BTS, where the CPUs take one
+        // freeze, both, and every bit.
+        [0x4003, 0x4803, !0]
+            .into_iter()
+            .flat_map(|debugctl| {
+                let cpu = Env { debugctl, ..NESTED };
+                let writes = [0x4000, 0x801, 0x4801, 0x1000, 0x80].map(|bits| write(0x1d9, bits));
+                [vec![Access::Msrs(cpu)], writes.to_vec()].concat()
+            })
+            .chain([Access::Msrs(NESTED)])
+            .collect(),
         vec![
             write(0x79, 0x1234_5000),
             write(0xda0, 0x800),
@@ -463,6 +481,13 @@ fn ports() -> [(&'static str, Vec<Access>); 7] {
         (0x604, 2, 0x0401),
         (0x602, 4, 0x2400_0000),
         (0x600, 4, 0x2400_0000),
+        (0x604, 1, 0x20),
+        (0x604, 1, 0x24),
+        (0x604, 2, 0x0034),
+        (0x603, 2, 0x2400),
+        (0x601, 4, 0x2400_0000),
+        (0x604, 1, 0x1c),
+        (0x606, 1, 0x24),
     ];
     let unknown = Ports { s5: None, ..Q35 };
     let pch = Ports {
@@ -844,6 +869,7 @@ impl Env {
         out.bool(self.spec_ctrl);
         out.bool(self.forward_tpr);
         out.bool(self.amd);
+        out.u64(self.debugctl);
     }
 }
 
@@ -886,6 +912,9 @@ impl Config {
         out.bool(self.xsaves);
         out.bool(self.user_wait);
         out.bool(self.hide_cet);
+        out.bool(self.hide_tsc_msrs);
+        out.bool(self.hide_rdseed);
+        out.bool(self.cap_addresses);
         for count in self.topology {
             out.u16(count);
         }

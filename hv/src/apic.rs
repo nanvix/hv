@@ -20,7 +20,7 @@ const LDR_MSR: u32 = 0x80d;
 
 /// The x2APIC registers that `reset` uses (SDM Vol. 3A Table 13-6).
 const VERSION_MSR: u32 = 0x803;
-const TPR_MSR: u32 = 0x808;
+pub const TPR_MSR: u32 = 0x808;
 const EOI_MSR: u32 = 0x80b;
 const ISR_MSR: u32 = 0x810;
 const ESR_MSR: u32 = 0x828;

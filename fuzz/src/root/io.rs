@@ -9,10 +9,10 @@
 //!   where hv hides PCI functions (AMD's IOMMUs'), to CONFIG_ADDRESS's first port and to
 //!   CONFIG_DATA exit, and no others;
 //! - the console's reads return all ones and its writes are dropped;
-//! - a write that sets SLP_EN in a PM1 control register is dropped unless its sleep type is the
-//!   platform's S5, and every such write is dropped without one;
-//! - a write of the FADT's S4BIOS_REQ to the SMI command port is dropped, and every other SMI
-//!   command passes;
+//! - a write that sets SLP_EN in the first or second byte of a PM1 control register is dropped
+//!   unless its sleep type is the platform's S5, and every such write is dropped without one;
+//! - a write of the FADT's S4BIOS_REQ to the SMI command port is dropped, and hv's glue makes every
+//!   other access to that port, unless it touches a configuration port too, which raises #GP;
 //! - string I/O to a port that hv owns or polices raises #GP;
 //! - an access that wraps past FFFFh raises #GP: it reaches ports from 0 again, and it exits
 //!   whatever the filter says (SDM Vol. 3C, 26.1.3);
@@ -42,7 +42,8 @@ const ENABLE: u32 = 1 << 31;
 const TWO: [u16; 2] = [0x0002, 0x0010];
 const FOUR: [u16; 4] = [0x0002, 0x4002, 0x8002, 0xc002];
 
-/// A PM1 control register's SLP_EN (bit 13) and SLP_TYP (bits 12:10), in its second byte.
+/// A PM1 control register's SLP_EN (bit 13) and SLP_TYP (bits 12:10), in its second byte, and a
+/// sleep control register's, in its only one, whose port a FADT may give at either byte.
 const SLP_EN: u32 = 1 << 5;
 const SLP_TYP_SHIFT: u32 = 2;
 
@@ -251,11 +252,14 @@ fn expected(port: u16, size: u32, write: Option<u32>, string: bool, c: &io::Conf
             Outcome::Forward
         };
     }
-    // What's left of an access that touches a configuration port goes to hv's glue.
-    let rest = if ports.iter().any(|&p| configuration(p, c)) {
-        Outcome::Config
-    } else {
-        Outcome::Forward
+    // What's left of an access that touches a configuration port, or the SMI command port, goes to
+    // hv's glue. One that touches both raises #GP.
+    let command = c.smi.is_some_and(|s| ports.contains(&s.port));
+    let rest = match (ports.iter().any(|&p| configuration(p, c)), command) {
+        (true, true) => Outcome::Gp,
+        (true, false) => Outcome::Config,
+        (false, true) => Outcome::Smi,
+        (false, false) => Outcome::Forward,
     };
     let Some(value) = write else {
         return rest;
@@ -265,13 +269,13 @@ fn expected(port: u16, size: u32, write: Option<u32>, string: bool, c: &io::Conf
         let i = ports.iter().position(|&p| p == at)?;
         Some((value >> (8 * i)) & 0xff)
     };
-    // The register's second byte holds SLP_EN and SLP_TYP.
+    // The register's first and second byte count alike.
     let sleeps = |register: Option<io::Pm1>, s5: Option<u8>| {
-        let Some(control) = register.and_then(|r| byte(r.port + 1)) else {
-            return false;
-        };
-        let kind = (control >> SLP_TYP_SHIFT) & 0x7;
-        control & SLP_EN != 0 && s5.is_none_or(|s5| kind != u32::from(s5))
+        let bytes = register.map_or([None; 2], |r| [byte(r.port), byte(r.port + 1)]);
+        bytes.into_iter().flatten().any(|control| {
+            let kind = (control >> SLP_TYP_SHIFT) & 0x7;
+            control & SLP_EN != 0 && s5.is_none_or(|s5| kind != u32::from(s5))
+        })
     };
     let s4bios = c
         .smi

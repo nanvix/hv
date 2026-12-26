@@ -23,7 +23,7 @@ fn install(d: &Directory<u64, Frames>, p: u64, i: u8, activity: Activity, enable
 fn install_local(d: &Directory<u64, Frames>, p: u64, i: u8, l: Local) {
     let slot = d.slot(p, i.into());
     let (lock, history) = slot.local();
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), vstd::prelude::Tracked::assume_new());
     slot.park(create(d, p, i.into()));
 }
 

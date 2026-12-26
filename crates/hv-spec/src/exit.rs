@@ -8,20 +8,27 @@ use vstd::prelude::*;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, hypercall_msr};
 #[cfg(verus_only)]
 use hv_abi_verus::register::register_name;
+#[cfg(verus_only)]
+use hv_hwspec::insn::Mode;
+use hv_hwspec::insn::mov::Mov;
+#[cfg(verus_only)]
+use hv_hwspec::insn::mov::{encodes, store_value};
 use hv_hwspec::lapic::access::{Apic, Effect};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::access::{read_allows, write_allows};
+use hv_hwspec::lapic::access::{read_allows, reserved_access_allows, write_allows};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::ipi::send_allows;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::local::error_allows;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::mode::msr_interface;
+use hv_hwspec::lapic::mode::{msr_interface, page_interface};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg};
+use hv_hwspec::lapic::regs::{Reg, rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_reg};
+use hv_hwspec::lapic::timer::Count;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::{
-    deadline_after, deadline_read_allows, deadline_write_allows, due, expire_allows,
+    count_after_allows, count_expire_allows, count_read_allows, count_write_allows, deadline_after,
+    deadline_read_allows, deadline_write_allows, due, expire_allows,
 };
 #[cfg(verus_only)]
 use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
@@ -32,17 +39,19 @@ use vstd::arithmetic::power2::pow2;
 
 #[cfg(verus_only)]
 use crate::abi::apic::{
-    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_of, base, base_change, deadline, irr,
-    with_vlapic_regs, written_regs,
+    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_of, base, base_change, count,
+    count_change, deadline, irr, timer_clock, with_vlapic_regs, written_regs,
 };
 #[cfg(verus_only)]
-use crate::abi::{field, reg, reg_value, segment, table};
+use crate::abi::{field, long_mode, past_vmcall, reg, reg_value, segment, table};
 use crate::prim::*;
 #[cfg(verus_only)]
 use crate::state::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod flush;
+#[cfg(verus_keep_ghost)]
+pub mod handled;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -79,6 +88,17 @@ pub struct ExitInfo {
     pub guest_linear_address: nat,
 }
 
+/// What the CPU answered while hv handled one of the root's intercepts (`Exit::RootIntercept`),
+/// as hv-vp's `root::Observed` records it: whether the CPU took a WRMSR or an RDMSR that hv made
+/// for the root (`taken`), what that RDMSR read (`read`), and what an IN that hv made for it read
+/// (`input`). An exit uses at most one of them. CPUID's results, which `root::Observed` also
+/// records, are `Exit::Cpuid`'s (`root_cpuid`).
+pub struct Observed {
+    pub taken: bool,
+    pub read: nat,
+    pub input: nat,
+}
+
 /// A VM exit of the VP that a CPU runs. A triple fault of the root, or an INIT at its bootstrap
 /// processor, resets the platform (§4.3), which ends the system, so neither has a step.
 pub enum Exit {
@@ -95,8 +115,8 @@ pub enum Exit {
     /// from one access to the next. A stage B VP's APIC MSRs are `Apic` even if they are in its
     /// policy.
     Msr { msr: nat, write: bool, tsc: nat },
-    /// A VMX instruction, or under SVM one of INVLPGB, RDPRU, and the SVM instructions other than
-    /// VMMCALL: hv injects #UD.
+    /// A VMX instruction, ENCLS where the processor lets hv intercept it, or under SVM one of
+    /// INVLPGB, RDPRU, and the SVM instructions other than VMMCALL: hv injects #UD.
     VmxInstruction,
     /// The VMX preemption timer.
     PreemptionTimer,
@@ -104,8 +124,10 @@ pub enum Exit {
     /// (blocked), ACPI sleep requests (refused), GETSEC, INVD, the hidden ports of hv's serial
     /// console, ICR writes, which hv emulates, accesses to frames that hv keeps, and the HLT,
     /// MWAIT, and MONITOR exits that nested VMX forces (hv resumes the root halted, and hides
-    /// MONITOR and MWAIT), plus PAUSE and WBINVD where enabled.
-    RootIntercept,
+    /// MONITOR and MWAIT), plus PAUSE and WBINVD where enabled. `observed` is what the CPU
+    /// answered while hv handled the exit, an input that the model leaves free, as it leaves
+    /// `Msr`'s `tsc`: a port read returns what the CPU read, for example.
+    RootIntercept { observed: Observed },
     /// Any other exit that hv handles itself. At a child: MONITOR, MWAIT, and GETSEC, which CPUID
     /// hides, so they get #UD; RDPMC, which gets #GP, since children have no PMU; and INVD,
     /// WBINVD, and PAUSE (the root's are `RootIntercept`). At the root or a child: the exceptions
@@ -133,9 +155,10 @@ pub enum Exit {
     /// page-table walker for a string instruction (INS, OUTS), as for MMIO; empty for the others.
     PortIo { insn: Seq<u8> },
     /// An access to a guest frame that the child's address space doesn't translate with the
-    /// rights the access needs (MMIO), forwarded with the instruction bytes that hv fetched
-    /// through the guest page-table walker.
-    Mmio { gfn: Gfn, access: Perms, insn: Seq<u8> },
+    /// rights the access needs (MMIO), or an access at an address that the processor refuses,
+    /// whatever the space maps there (`refused`), forwarded with the instruction bytes that hv
+    /// fetched through the guest page-table walker.
+    Mmio { gfn: Gfn, access: Perms, refused: bool, insn: Seq<u8> },
     /// An access to an MSR that neither the policy nor the child's vLAPIC covers, forwarded.
     UnknownMsr { msr: nat },
     /// VMCALL other than a hypercall: a child's, which is a Hyper-V hypercall that hv forwards to
@@ -164,11 +187,12 @@ pub enum Exit {
     /// carries its event, since it depends on the VP's registers.
     StageBHlt { decision: Halt },
     /// A stage B VP's access to its vLAPIC (`Partition::apic`), which hv handles whatever the
-    /// partition's MSR policy holds (docs/architecture/vlapic.md): `op`, with `result`, what
-    /// the vLAPIC makes of it (`apic_allows`), which the step carries, since it depends on the VP's
-    /// registers. A write's EOI of a level-triggered vector ends the run with the EOI's message for
-    /// the VMM (`X64_APIC_EOI`).
-    Apic { op: ApicAccess, result: ApicResult },
+    /// partition's MSR policy holds (docs/architecture/vlapic.md): `op`, with `result`, what the
+    /// vLAPIC makes of it (`apic_allows`), which the step carries, since it depends on the VP's
+    /// registers. `tsc` is the host's TSC as hv handles the access, an input as `Msr`'s is, which
+    /// the timer's clock follows (`abi::apic::timer_clock`). A write's EOI of a level-triggered
+    /// vector ends the run with the EOI's message for the VMM (`X64_APIC_EOI`).
+    Apic { op: ApicAccess, result: ApicResult, tsc: nat },
     /// An interrupt or NMI window that the child's VMM asked for opened: the CPU returns to the
     /// root, with an interruption-deliverable message (§4.6, stage A). Windows that hv opens for
     /// the events it injects itself are part of `inject`.
@@ -181,6 +205,10 @@ pub enum Exit {
     /// registers (the ABI's pending-interruption state, which that exit's `handled_effect` set)
     /// until the VMM dispatches the VP again.
     Yield,
+    /// hv's checks before a VM entry refuse the child's VP, so it doesn't run, and the CPU returns
+    /// to the root with a message for the VMM (`INVALID_VP_REGISTER_VALUE`). The VP stays as hv left
+    /// it, and a delivery that the entry was to make waits as its pending interruption.
+    EntryRefused,
 }
 
 /// What hv does with a stage B VP that is halted, or waits for a SIPI, when it would enter it: at
@@ -204,30 +232,41 @@ pub enum Halt {
 }
 
 /// A stage B VP's access to its vLAPIC (`Exit::Apic`): an RDMSR or a WRMSR, of EDX:EAX
-/// (`wrmsr_value`), of one of the APIC's MSRs (`abi::apic::apic_msr`), or a MOV from or to CR8,
-/// whose general register the exit reports.
+/// (`wrmsr_value`), of one of the APIC's MSRs (`abi::apic::apic_msr`), a MOV from or to CR8,
+/// whose general register the exit reports, or a MOV between its xAPIC page and a general register
+/// or an immediate (`Page`).
 pub enum ApicAccess {
     Read { msr: nat },
     Write { msr: nat },
     Cr8Read,
     Cr8Write,
+    /// A MOV of register `index` of the xAPIC page, at offset `16 * index`, which faulted where
+    /// the partition doesn't map the page: `insn`, the bytes that hv fetched at the VP's RIP after
+    /// the exit, begin with `mov`, `len` bytes long, in the VP's code (`code_mode`), as hv-hwspec's
+    /// `insn::mov::encodes` relates them. The partition's other VPs may change the bytes after the
+    /// exit, so the MOV is one that the VP could have run there.
+    Page { index: nat, mov: Mov, len: nat, insn: Seq<u8> },
 }
 
 /// What the vLAPIC makes of an access (`apic_allows`): #GP, the value that a read gives, or the
-/// APIC, IA32_APIC_BASE, and IA32_TSC_DEADLINE that a write leaves, with what it does besides
-/// (hv-hwspec's `access::Effect`): an EOI broadcast, an IPI, or a timer write.
+/// APIC, IA32_APIC_BASE, IA32_TSC_DEADLINE, and the timer's count that a write leaves, with what it
+/// does besides (hv-hwspec's `access::Effect`): an EOI broadcast, an IPI, or a timer write.
 pub enum ApicResult {
     Fault,
     Read { value: u64 },
-    Written { apic: Apic, base: u64, deadline: u64, effect: Effect },
+    Written { apic: Apic, base: u64, deadline: u64, count: Count, effect: Effect },
 }
 
 /// The effect of an exit that hv handles: a function of the exit, what the VMCS reports about it,
-/// the VP's own state, which includes what CPUID reports to it (`cpuid`, from `cpuid_view`), and
-/// its partition's MSR policy only (T6). CPUID says which features the VP has, and so which writes
-/// hv accepts, such as the XCR0 bits that XSETBV may set. For a VMX instruction, for the root's
-/// VMCALL outside CPL 0, and for a child's `VmcallRefused`, it injects #UD. root-vmx and
-/// world-switch define it against hv-hwspec.
+/// the VP's own state, which includes what CPUID reports to it (`cpuid`, from `cpuid_view`), its
+/// partition's MSR policy, the platform's backend, and whether the VP is the root's, only (T6).
+/// CPUID says which features the VP has, and so which writes hv accepts, such as the XCR0 bits
+/// that XSETBV may set. The backend says which MSRs the processors have, such as AMD's SYSCFG.
+/// hv answers some exits of the root and a child differently: a WRMSR of BTF to IA32_DEBUGCTL sets
+/// the root's, and leaves a child's 0 (`abi::DEBUGCTL`). Two states that T6 compares have the same
+/// platform, and the VP is the same in both. A child's effect is `handled::child_effect`, which
+/// world-switch defines against hv-hwspec (#2232). The root's is `handled::root_effect`, which
+/// root-vmx defines (#2788).
 #[verifier::opaque]
 pub open spec fn handled_effect(
     exit: Exit,
@@ -235,10 +274,14 @@ pub open spec fn handled_effect(
     regs: Regs,
     cpuid: spec_fn(nat, nat) -> (nat, nat, nat, nat),
     policy: Policy,
+    backend: Backend,
+    root: bool,
 ) -> Regs {
-    arbitrary::<
-        spec_fn(Exit, ExitInfo, Regs, spec_fn(nat, nat) -> (nat, nat, nat, nat), Policy) -> Regs,
-    >()(exit, info, regs, cpuid, policy)
+    if root {
+        handled::root_effect(exit, info, regs, cpuid, policy, backend)
+    } else {
+        handled::child_effect(exit, info, regs, cpuid, policy, backend)
+    }
 }
 
 /// The hypervisor CPUID range, 0x4000_0000 to 0x4FFF_FFFF, which holds hv's discovery leaves.
@@ -301,32 +344,54 @@ pub open spec fn cpuid_result(s: State, v: VpRef, leaf: nat, subleaf: nat) -> (n
     cpuid_dynamic(base, s.vp(v).regs, leaf, subleaf)
 }
 
-/// A VP's state after CPUID returns `result`: EAX to EDX hold it, and RIP is past the
-/// instruction, whose length `info` reports.
+/// The 64-bit value of a general register to which an instruction writes doubleword `value`'s
+/// bits 31:0: CPUID and RDMSR clear the upper 32 bits of the registers that they write, in every
+/// mode (Intel SDM Vol. 2A, CPUID; Vol. 2B, RDMSR).
+pub open spec fn dword(value: nat) -> int {
+    field(value, 0, pow2(32)) as int
+}
+
+/// A VP's state after CPUID returns `result`: EAX, EBX, ECX, and EDX hold its four parts, each
+/// zero-extended (`dword`), and hv completes the instruction (`handled::completed`): the delivery
+/// that the exit cut short, if any, waits, and RIP is past the instruction, whose length `info`
+/// reports.
 #[verifier::opaque]
 pub open spec fn cpuid_return(regs: Regs, result: (nat, nat, nat, nat), info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(Regs, (nat, nat, nat, nat), ExitInfo) -> Regs>()(regs, result, info)
+    use register_name::*;
+    handled::completed(
+        regs.insert(reg(RAX), dword(result.0)).insert(reg(RBX), dword(result.1)).insert(
+            reg(RCX),
+            dword(result.2),
+        ).insert(reg(RDX), dword(result.3)),
+        info,
+    )
 }
 
-/// A VP's state after RDMSR returns `value`: EDX:EAX hold it, and RIP is past the instruction,
-/// whose length `info` reports. world-switch defines it.
+/// A VP's state after RDMSR returns `value`: EDX:EAX hold its bits 63:0, EAX the low half and
+/// EDX the high half, each zero-extended (`dword`), and hv completes the instruction
+/// (`handled::completed`), whose length `info` reports.
 #[verifier::opaque]
 pub open spec fn msr_read(regs: Regs, value: nat, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(Regs, nat, ExitInfo) -> Regs>()(regs, value, info)
+    use register_name::*;
+    handled::completed(
+        regs.insert(reg(RAX), dword(value)).insert(reg(RDX), dword(value / pow2(32))),
+        info,
+    )
 }
 
-/// A VP's state after hv completes its WRMSR: RIP is past the instruction, whose length `info`
-/// reports. world-switch defines it.
+/// A VP's state after hv completes its WRMSR (`handled::completed`): the delivery that the exit
+/// cut short, if any, waits, and RIP is past the instruction, whose length `info` reports.
 #[verifier::opaque]
 pub open spec fn msr_written(regs: Regs, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(0, regs, info)
+    handled::completed(regs, info)
 }
 
 /// A VP's state after hv refuses its RDMSR, WRMSR, or MOV to CR8 with #GP(0), which the VP takes at
-/// its next entry. world-switch defines it.
+/// its next entry, with RIP still at the instruction (`handled::raised`). The refusal doesn't
+/// depend on what `info` reports.
 #[verifier::opaque]
 pub open spec fn msr_refused(regs: Regs, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(1, regs, info)
+    handled::raised(regs, handled::GP_VECTOR, Some(0))
 }
 
 /// The value that a MOV to CR8 writes, from the general register that the exit reports with
@@ -344,11 +409,79 @@ pub open spec fn cr8_read(regs: Regs, value: nat, info: ExitInfo) -> Regs {
 }
 
 /// A VP's state after hv completes its MOV to CR8: RIP is past the instruction, whose length
-/// `info` reports. world-switch defines it. Its tag keeps it apart from `msr_written` and
-/// `msr_refused`, which share its type.
+/// `info` reports. world-switch defines it.
 #[verifier::opaque]
 pub open spec fn cr8_written(regs: Regs, info: ExitInfo) -> Regs {
     arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(2, regs, info)
+}
+
+/// A VP's state after its load `mov`, `len` bytes long, reads `value` from its xAPIC page: the
+/// register that the load names holds it as hv-hwspec's `insn::mov::load_writes` says, and RIP is
+/// past the instruction, which hv decoded, since the exit doesn't report its length. world-switch
+/// defines it.
+#[verifier::opaque]
+pub open spec fn page_loaded(regs: Regs, mov: Mov, len: nat, value: nat) -> Regs {
+    arbitrary::<spec_fn(Regs, Mov, nat, nat) -> Regs>()(regs, mov, len, value)
+}
+
+/// A VP's state after hv completes its store to its xAPIC page, `len` bytes long: RIP is past the
+/// instruction. world-switch defines it.
+#[verifier::opaque]
+pub open spec fn page_stored(regs: Regs, len: nat) -> Regs {
+    arbitrary::<spec_fn(Regs, nat) -> Regs>()(regs, len)
+}
+
+/// The code that a VP with registers `regs` runs, as hv-hwspec's `insn::Mode` has it: 64-bit code
+/// with IA32_EFER.LMA and CS.L (`abi::long_mode`), and otherwise code whose default operand size
+/// CS.D, bit 14 of CS's attributes, chooses.
+pub open spec fn code_mode(regs: Regs) -> Mode {
+    if long_mode(regs) {
+        Mode::Long
+    } else {
+        Mode::Legacy { d: field(reg_value(regs, reg(register_name::CS)) as nat, 126, 2) == 1 }
+    }
+}
+
+/// The value of general-purpose register `index`, 0 to 15, in the order of ModRM and REX (RAX,
+/// RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8 to R15), which the TLFS's register names follow from RAX.
+pub open spec fn gpr_value(regs: Regs, index: nat) -> u64 {
+    reg_value(regs, reg(register_name::RAX) + index) as u64
+}
+
+/// The size, in bytes, of MOV `mov`'s memory access.
+pub open spec fn mov_size(mov: Mov) -> nat {
+    match mov {
+        Mov::Load { size, .. } => size as nat,
+        Mov::Store { size, .. } => size as nat,
+        Mov::StoreImm { size, .. } => size as nat,
+    }
+}
+
+/// The rights that MOV `mov` needs of the page that it accesses: read for a load, write for a
+/// store.
+pub open spec fn mov_rights(mov: Mov) -> Perms {
+    Perms { read: mov is Load, write: !(mov is Load), execute: false }
+}
+
+/// The value that store `mov` writes from registers `regs`: its register's, as hv-hwspec's
+/// `insn::mov::store_value` takes it, or its immediate. A load writes nothing, so 0.
+pub open spec fn page_operand(regs: Regs, mov: Mov) -> u64 {
+    match mov {
+        Mov::Store { size, src } => store_value(
+            size as nat,
+            src,
+            gpr_value(regs, src.index as nat),
+        ),
+        Mov::StoreImm { imm, .. } => imm,
+        Mov::Load { .. } => 0,
+    }
+}
+
+/// The guest-physical address of register `index` of the xAPIC page of a VP whose IA32_APIC_BASE
+/// holds `base`: the page that bits (MAXPHYADDR-1):12 give, which a write keeps below MAXPHYADDR
+/// (`msr::apic_base_write_faults`), and offset `16 * index`.
+pub open spec fn page_address(base: u64, index: nat) -> nat {
+    (base as nat / 4096) * 4096 + 16 * index
 }
 
 /// The value that WRMSR writes from registers `regs`: EDX:EAX.
@@ -545,13 +678,14 @@ pub spec const CHILD_CODE_ATTRIBUTES: nat = 0x9b;
 /// A child VP's state after its latched INIT applies (stage B): the INIT state (`init_state`), but
 /// with CR0.NE clear, as on a processor: hv owns NE and the child reads it from its shadow, as from
 /// its reset state's CR0 (world-switch), and with CS's attributes the child's
-/// (`CHILD_CODE_ATTRIBUTES`).
+/// (`CHILD_CODE_ATTRIBUTES`). INIT clears the pending interruption, and so its PIC origin, hv's own
+/// register (`register_name::PENDING_INTERRUPTION_ORIGIN`).
 pub open spec fn child_init_state(regs: Regs, signature: nat) -> Regs {
     let cr0 = reg_value(regs, reg(register_name::CR0)) as nat;
     init_state(regs, signature, CHILD_CODE_ATTRIBUTES).insert(
         reg(register_name::CR0),
         (0x10 + field(cr0, 29, 4) * pow2(29)) as int,
-    )
+    ).insert(reg(register_name::PENDING_INTERRUPTION_ORIGIN), 0)
 }
 
 /// The interrupt state's bit for an interrupt shadow, after STI or MOV SS (TLFS
@@ -623,14 +757,42 @@ pub open spec fn can_take(regs: Regs, activity: Activity, e: Event) -> bool {
     }
 }
 
+/// The pending-interruption value (hv-abi's `PendingInterruption`) that queues event `e`: pending,
+/// with `e`'s vector, no error code and no instruction length, as an NMI (type 2) for vector 2,
+/// and as an external interrupt (type 0) otherwise.
+pub open spec fn interruption_of(e: Event) -> int {
+    use hv_abi_verus::register::pending_interruption as pending;
+    let kind = if e.vector == NMI_VECTOR {
+        pending::NMI
+    } else {
+        pending::EXTERNAL_INTERRUPT
+    };
+    1 + 2 * kind as int + 0x1_0000 * e.vector as int
+}
+
 /// A VP's registers once hv injects event `e` into it: `e` queued as its pending interruption
-/// (`delivery_pending`), which its next VM entry delivers. A run that ends before that entry,
-/// because hv's entry gate holds it back or the entry checks refuse it, keeps `e` there, as hv's
-/// delivery to redo. It neither reads nor writes the APIC's registers (`abi::apic`): the vLAPIC's
-/// own part of an injection in stage B is `inject`'s (`taken_regs`).
+/// (`delivery_pending`, `interruption_of`), which its next VM entry delivers. A run that ends before
+/// that entry, because hv's entry gate holds it back or the entry checks refuse it, keeps `e` there,
+/// as hv's delivery to redo. The pending interruption's PIC origin, hv's own register, which a
+/// child's VP holds (`child_init_state`), marks it the PIC's exactly for the PIC's event, which
+/// the run page leaves (`IrqSource::Pic`). It neither reads nor writes the APIC's registers
+/// (`abi::apic`): the vLAPIC's own part of an injection in stage B is `inject`'s (`taken_regs`).
 #[verifier::opaque]
 pub open spec fn injected(regs: Regs, e: Event) -> Regs {
-    arbitrary::<spec_fn(Regs, Event) -> Regs>()(regs, e)
+    let origin = reg(register_name::PENDING_INTERRUPTION_ORIGIN);
+    let queued = regs.insert(reg(register_name::PENDING_INTERRUPTION), interruption_of(e));
+    if regs.contains_key(origin) {
+        queued.insert(
+            origin,
+            if e.source is Pic {
+                1
+            } else {
+                0
+            },
+        )
+    } else {
+        queued
+    }
 }
 
 /// The root VP's state as DispatchVp returns: its own state, with the call's result and its
@@ -679,7 +841,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& cr == 8 ==> !part.apic
             &&& post == handled(pre, v, exit, info)
         },
-        Exit::RootIntercept => v.partition == ROOT && post == handled(pre, v, exit, info),
+        Exit::RootIntercept { .. } => v.partition == ROOT && post == handled(pre, v, exit, info),
         Exit::Init => {
             &&& v.partition == ROOT
             &&& v.index != 0
@@ -713,9 +875,9 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
                 },
             )
         },
-        Exit::Mmio { gfn, access, insn: _ } => {
+        Exit::Mmio { gfn, access, refused, insn: _ } => {
             &&& v.partition != ROOT
-            &&& !(a.contains_key(gfn) && access.within(a[gfn].perms))
+            &&& refused || !(a.contains_key(gfn) && access.within(a[gfn].perms))
             &&& post == to_root(pre, cpu, exit, info)
         },
         Exit::UnknownMsr { msr } => {
@@ -775,20 +937,33 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& decision == halt_decision(hlt_vp(pre, cpu, info))
             &&& post == after_halt(pre, cpu, decision, info)
         },
-        Exit::Apic { op: access, result } => {
+        Exit::Apic { op: access, result, tsc } => {
             let vp = pre.vp(v);
             &&& v.partition != ROOT
             &&& part.apic
             &&& match access {
                 ApicAccess::Read { msr } => apic_msr(msr),
                 ApicAccess::Write { msr } => apic_msr(msr),
+                ApicAccess::Page { index, mov, len, insn } => {
+                    let gpa = info.guest_physical_address;
+                    &&& index < 256
+                    &&& gpa == page_address(base(vp.regs), index)
+                    &&& !(a.contains_key(gpa / 4096) && mov_rights(mov).within(a[gpa / 4096].perms))
+                    &&& mov_size(mov) == 4
+                    &&& encodes(code_mode(vp.regs), insn, mov, len)
+                },
                 _ => true,
             }
-            &&& vp_apic_allows(vp, access, result, info)
+            &&& vp_apic_allows(vp, access, result, info, tsc)
             &&& post == apic_served(pre, cpu, exit, access, result, info)
         },
         Exit::Deliverable => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Yield => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
+        Exit::EntryRefused => {
+            &&& v.partition != ROOT
+            &&& refusable(pre, v)
+            &&& post == to_root(pre, cpu, exit, info)
+        },
         _ => post == handled(pre, v, exit, info),
     }
 }
@@ -796,27 +971,40 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
 /// hv handles an exit of VP `v`, which keeps running: only `v`'s own state changes.
 pub open spec fn handled(s: State, v: VpRef, exit: Exit, info: ExitInfo) -> State {
     let policy = s.partitions[v.partition].policy;
-    let regs = handled_effect(exit, info, s.vp(v).regs, cpuid_view(s, v), policy);
+    let regs = handled_effect(
+        exit,
+        info,
+        s.vp(v).regs,
+        cpuid_view(s, v),
+        policy,
+        s.platform.backend,
+        v.partition == ROOT,
+    );
     s.with_vp(v, Vp { regs, ..s.vp(v) })
 }
 
-/// The vLAPIC's result for `vp`'s access, using the MOV's source for a CR8 write and EDX:EAX
-/// for a WRMSR. Reads do not depend on the operand.
+/// The vLAPIC's result for `vp`'s access, using the MOV's source for a CR8 write, the store's
+/// register or immediate for the xAPIC page (`page_operand`), and EDX:EAX for a WRMSR, with the
+/// timer's clock where it stands when the host's TSC reads `tsc`. Reads do not depend on the
+/// operand.
 pub open spec fn vp_apic_allows(
     vp: Vp,
     access: ApicAccess,
     result: ApicResult,
     info: ExitInfo,
+    tsc: nat,
 ) -> bool {
-    let operand = if access is Cr8Write {
-        cr8_source(vp.regs, info)
-    } else {
-        wrmsr_value(vp.regs) as u64
+    let operand = match access {
+        ApicAccess::Cr8Write => cr8_source(vp.regs, info),
+        ApicAccess::Page { mov, .. } => page_operand(vp.regs, mov),
+        _ => wrmsr_value(vp.regs) as u64,
     };
     apic_allows(
         apic_of(vp),
         base(vp.regs),
         deadline(vp.regs),
+        count(vp.regs),
+        timer_clock(vp.regs, tsc),
         maxphyaddr(vp),
         access,
         operand,
@@ -824,42 +1012,94 @@ pub open spec fn vp_apic_allows(
     )
 }
 
-/// The x2APIC sender after the register write, before it raises its error interrupt. Sending
-/// changes only its errors, even when the IPI addresses no VP.
-pub open spec fn send_errors(written: Apic, icr: u64, sent: Apic) -> bool {
-    &&& send_allows(written.ints.errors, icr, true, true, sent.ints.errors)
+/// Whether a read of register `r` of APIC `a` may give `value` as far as the timer's count `c`
+/// goes, with the timer's clock at `now` (`abi::apic::timer_clock`): of the initial count, the
+/// current count, and the divide configuration register, what hv-hwspec's
+/// `timer::count_read_allows` says. No other register reads the count.
+pub open spec fn count_reads(a: Apic, c: Count, now: nat, r: Reg, value: u64) -> bool {
+    r is InitialCount || r is CurrentCount || r is Dcr ==> count_read_allows(a, c, r, now, value)
+}
+
+/// Whether a register write with effect `e`, which takes the APIC from `a` to `b`, may take the
+/// timer's count from `c` to `after`, with the timer's clock at `now` (`abi::apic::timer_clock`): a
+/// write of the initial count or the divide configuration register, which the effect carries, as
+/// hv-hwspec's `timer::count_write_allows` says, and any other as its `timer::count_after_allows`
+/// does.
+pub open spec fn count_writes(
+    a: Apic,
+    b: Apic,
+    c: Count,
+    now: nat,
+    e: Effect,
+    after: Count,
+) -> bool {
+    match e {
+        Effect::Timer(r, value) => count_write_allows(a, c, r, now, value, after),
+        _ => count_after_allows(a, b, c, now, after),
+    }
+}
+
+/// The sender after the register write, before it raises its error interrupt, in x2APIC mode if
+/// `x2apic` and in xAPIC mode otherwise. Sending changes only its errors, even when the IPI
+/// addresses no VP.
+pub open spec fn send_errors(written: Apic, icr: u64, x2apic: bool, sent: Apic) -> bool {
+    &&& send_allows(written.ints.errors, icr, x2apic, true, sent.ints.errors)
     &&& sent == (Apic { ints: Lapic { errors: sent.ints.errors, ..written.ints }, ..written })
 }
 
-/// The local effect of a register write. An ICR write records the sender's error exactly once,
-/// as part of this access; each receiver's subsequent delivery has its own `env::ipi` step.
-pub open spec fn write_errors(before: u32, written: Apic, e: Effect, post: Apic) -> bool {
+/// The local effect of a register write, in x2APIC mode if `x2apic` and in xAPIC mode otherwise.
+/// An ICR write records the sender's error exactly once, as part of this access; each receiver's
+/// subsequent delivery has its own `env::ipi` step.
+pub open spec fn write_errors(
+    before: u32,
+    written: Apic,
+    e: Effect,
+    x2apic: bool,
+    post: Apic,
+) -> bool {
     match e {
         Effect::Ipi(icr) => exists|sent: Apic|
             #![trigger error_allows(written.ints.errors, sent, post)]
-            send_errors(written, icr, sent) && error_allows(written.ints.errors, sent, post),
+            send_errors(written, icr, x2apic, sent) && error_allows(
+                written.ints.errors,
+                sent,
+                post,
+            ),
         _ => error_allows(before, written, post),
     }
 }
 
-/// What the vLAPIC with APIC state `a`, IA32_APIC_BASE `base`, and IA32_TSC_DEADLINE `deadline`
-/// makes of `access`, with `operand`, the value that a write writes, on a VP whose physical-address
-/// width is `maxphyaddr`: hv-vlapic's contracts, over hv-hwspec's APIC model.
-/// - IA32_APIC_BASE: a read gives it; a write faults as `msr::apic_base_write_faults` says, for
-///   an APIC with x2APIC support and without the x2APIC lock, and otherwise changes the mode
+/// What the vLAPIC with APIC state `a`, IA32_APIC_BASE `base`, IA32_TSC_DEADLINE `deadline`, and
+/// the timer's count `count`, with the timer's clock at `now`, makes of `access`, with `operand`,
+/// the value that a write writes, on a VP whose physical-address width is `maxphyaddr`: hv-vlapic's
+/// contracts, over hv-hwspec's APIC model.
+/// - IA32_APIC_BASE: a read gives it; a write faults as `msr::apic_base_write_faults` says, for an
+///   APIC with x2APIC support and without the x2APIC lock, and otherwise changes the mode
 ///   (`abi::apic::base_change`), which disarms the timer if its mode changes
-///   (`timer::deadline_after`).
+///   (`timer::deadline_after`), and stops its count to or from the disabled state
+///   (`abi::apic::count_change`).
 /// - IA32_TSC_DEADLINE: as hv-hwspec's timer model reads and writes it.
 /// - The x2APIC registers: #GP outside x2APIC mode, and where RDMSR or WRMSR faults in it
 ///   (`regs::rdmsr_faults`, `regs::wrmsr_faults`); otherwise as `access::read_allows` and
-///   `access::write_allows` say, with send errors and the error interrupt (`write_errors`),
-///   and the timer disarmed if its mode changes.
+///   `access::write_allows` say, with send errors and the error interrupt (`write_errors`), and the
+///   timer disarmed if its mode changes. The timer's registers read and write its count
+///   (`count_reads`, `count_writes`), and a write of its LVT entry may stop it.
+/// - The xAPIC page: only in xAPIC mode (`mode::page_interface`), outside which the vLAPIC allows
+///   no access, and never #GP. A load reads its register's 32 bits as `access::read_allows` says,
+///   and a store writes its operand there as `access::write_allows` says in xAPIC mode, with send
+///   errors and the error interrupt, the timer disarmed if its mode changes, and its count read and
+///   written as in x2APIC mode. At a reserved offset, a load gives any 32 bits, 0 from hv's vLAPIC,
+///   and a store changes nothing but the illegal-register-address error that it may record
+///   (`access::reserved_access_allows`), with the error interrupt, and a masked count, whose ends may
+///   take effect there as at any other write (`count_writes`); hv's vLAPIC records no error.
 /// - CR8: a read gives the TPR's class; a write sets the TPR from it, or faults if it sets one of
 ///   bits 63:4, whatever IA32_APIC_BASE's EN flag says.
 pub open spec fn apic_allows(
     a: Apic,
     base: u64,
     deadline: u64,
+    count: Count,
+    now: nat,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
@@ -877,6 +1117,7 @@ pub open spec fn apic_allows(
             &&& result is Read
             &&& x2apic_reg(VERSION, msr as u32) is Some
             &&& read_allows(a, x2apic_reg(VERSION, msr as u32)->0, true, result->value)
+            &&& count_reads(a, count, now, x2apic_reg(VERSION, msr as u32)->0, result->value)
         },
         ApicAccess::Write { msr } => if msr == MSR_APIC_BASE {
             if apic_base_write_faults(true, false, maxphyaddr as u64, base, operand) {
@@ -887,12 +1128,14 @@ pub open spec fn apic_allows(
                     apic: c,
                     base: operand,
                     deadline: deadline_after(a, c, deadline),
+                    count: count_change(count, base, operand),
                     effect: Effect::None,
                 })
             }
         } else if msr == MSR_TSC_DEADLINE {
             &&& result is Written
             &&& result->apic == a && result->base == base && result->effect is None
+            &&& result->count == count
             &&& deadline_write_allows(a, deadline, operand, result->deadline)
         } else if !x2 || wrmsr_faults(VERSION, msr as u32, operand) {
             result is Fault
@@ -901,6 +1144,7 @@ pub open spec fn apic_allows(
             &&& x2apic_reg(VERSION, msr as u32) is Some
             &&& result->base == base
             &&& result->deadline == deadline_after(a, result->apic, deadline)
+            &&& count_writes(a, result->apic, count, now, result->effect, result->count)
             &&& exists|mid: Apic| #[trigger]
                 write_allows(
                     a,
@@ -909,7 +1153,7 @@ pub open spec fn apic_allows(
                     true,
                     operand,
                     result->effect,
-                ) && write_errors(a.ints.errors, mid, result->effect, result->apic)
+                ) && write_errors(a.ints.errors, mid, result->effect, true, result->apic)
         },
         ApicAccess::Cr8Read => result == (ApicResult::Read { value: cr8_from_tpr(a.ints.tpr) }),
         ApicAccess::Cr8Write => if operand >> 4u64 != 0 {
@@ -919,8 +1163,44 @@ pub open spec fn apic_allows(
                 apic: Apic { ints: Lapic { tpr: tpr_from_cr8(operand), ..a.ints }, ..a },
                 base,
                 deadline,
+                count,
                 effect: Effect::None,
             })
+        },
+        ApicAccess::Page { index, mov, .. } => {
+            let r = xapic_reg(VERSION, index as u64);
+            &&& page_interface(apic_mode(base))
+            &&& if mov is Load {
+                &&& result is Read
+                &&& result->value <= 0xffff_ffff
+                &&& r matches Some(reg) ==> read_allows(a, reg, false, result->value)
+                    && count_reads(a, count, now, reg, result->value)
+            } else {
+                &&& result is Written
+                &&& result->base == base
+                &&& result->deadline == deadline_after(a, result->apic, deadline)
+                &&& count_writes(a, result->apic, count, now, result->effect, result->count)
+                &&& match r {
+                    Some(reg) => exists|mid: Apic| #[trigger]
+                        write_allows(a, mid, reg, false, operand, result->effect) && write_errors(
+                            a.ints.errors,
+                            mid,
+                            result->effect,
+                            false,
+                            result->apic,
+                        ),
+                    None => {
+                        &&& result->effect is None
+                        &&& exists|mid: Apic|
+                            #![trigger error_allows(a.ints.errors, mid, result->apic)]
+                            reserved_access_allows(a, mid) && error_allows(
+                                a.ints.errors,
+                                mid,
+                                result->apic,
+                            )
+                    },
+                }
+            }
         },
     }
 }
@@ -959,7 +1239,8 @@ pub open spec fn written_events(events: Set<Event>, a: Apic, v: VpRef) -> Set<Ev
 
 /// A VP's registers `regs` once hv serves its vLAPIC access `access` with `result`, which the exit
 /// reports with `info`: #GP(0) for a fault (`msr_refused`); a read completes with its value; and a
-/// write completes. The completion leaves the vLAPIC's registers as they were
+/// write completes, an xAPIC page's MOV past the length that hv decoded (`page_loaded`,
+/// `page_stored`). The completion leaves the vLAPIC's registers as they were
 /// (`abi::apic::with_vlapic_regs`, as `taken_regs` keeps them across an injection), and a write
 /// then sets those that it leaves (`abi::apic::written_regs`), so the vLAPIC holds exactly what
 /// `apic_allows` accepted.
@@ -972,24 +1253,31 @@ pub open spec fn apic_regs(
     let cr8 = access is Cr8Read || access is Cr8Write;
     let done = match result {
         ApicResult::Fault => msr_refused(regs, info),
-        ApicResult::Read { value } => if cr8 {
-            cr8_read(regs, value as nat, info)
-        } else {
-            msr_read(regs, value as nat, info)
+        ApicResult::Read { value } => match access {
+            ApicAccess::Page { mov, len, .. } => page_loaded(regs, mov, len, value as nat),
+            _ => if cr8 {
+                cr8_read(regs, value as nat, info)
+            } else {
+                msr_read(regs, value as nat, info)
+            },
         },
-        ApicResult::Written { .. } => if cr8 {
-            cr8_written(regs, info)
-        } else {
-            msr_written(regs, info)
+        ApicResult::Written { .. } => match access {
+            ApicAccess::Page { len, .. } => page_stored(regs, len),
+            _ => if cr8 {
+                cr8_written(regs, info)
+            } else {
+                msr_written(regs, info)
+            },
         },
     };
     let kept = with_vlapic_regs(done, regs);
     match result {
-        ApicResult::Written { apic, base, deadline, .. } => written_regs(
+        ApicResult::Written { apic, base, deadline, count, .. } => written_regs(
             kept,
             apic,
             base,
             deadline,
+            count,
         ),
         _ => kept,
     }
@@ -1040,34 +1328,60 @@ pub open spec fn apic_served(
     }
 }
 
-/// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic` and its deadline
-/// as `after` (docs/architecture/vlapic.md, "The timer"). It does so before it enters the VP, and
-/// before it decides whether a halted VP wakes: at the VP's dispatch, and at a stage B HLT. The
-/// timer is armed in TSC-deadline mode (hv-hwspec's `timer::due`), and hv found its deadline passed
-/// in the guest's TSC, which the model leaves out, so the step may come whenever the timer is armed.
-/// The vLAPIC takes the LVT timer entry's vector unless the entry is masked, and an illegal vector's
-/// error raises the error interrupt (`timer::expire_allows`, `local::error_allows`), as
-/// hv-vlapic's `expire` ensures. A vector that becomes pending pends from the VP itself
-/// (`written_events`).
-pub open spec fn expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64) -> bool {
+/// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic`, its deadline as
+/// `after`, and its timer's count as `left` (docs/architecture/vlapic.md, "The timer"). It does so
+/// before it enters the VP, and before it decides whether a halted VP wakes: at the VP's dispatch,
+/// and at a stage B HLT. The timer is due in the mode that it's in, and the vLAPIC takes the LVT
+/// timer entry's vector unless the entry is masked (`timer_expires`). An illegal vector's error
+/// raises the error interrupt (`local::error_allows`), as hv-vlapic's `expire` and `expire_count`
+/// ensure. A vector that becomes pending pends from the VP itself (`written_events`).
+pub open spec fn expire(
+    pre: State,
+    post: State,
+    vp: VpRef,
+    apic: Apic,
+    after: u64,
+    left: Count,
+) -> bool {
     let x = pre.vp(vp);
-    let a = apic_of(x);
-    let d = deadline(x.regs);
     &&& pre.has_vp(vp)
     &&& vp.partition != ROOT
     &&& pre.partitions[vp.partition].apic
-    &&& exists|tsc: u64| #[trigger] due(a, d, tsc)
     &&& exists|mid: Apic| #[trigger]
-        expire_allows(a, d, mid, after) && error_allows(a.ints.errors, mid, apic)
-    &&& post == pre.with_vp(vp, expired(x, vp, apic, after))
+        timer_expires(x, mid, after, left) && error_allows(apic_of(x).ints.errors, mid, apic)
+    &&& post == pre.with_vp(vp, expired(x, vp, apic, after, left))
 }
 
-/// VP `x`, VP `vp`, once its timer's expiry leaves its APIC as `apic` and its deadline as `after`
-/// (`expire`): its registers hold them as a write leaves them (`abi::apic::written_regs`), with no
-/// instruction to complete, and its events hold the IRR (`written_events`).
-pub open spec fn expired(x: Vp, vp: VpRef, apic: Apic, after: u64) -> Vp {
+/// The timer of stage B VP `x` may expire, which takes the VP's APIC to `mid`, before any error
+/// interrupt, its deadline to `after`, and its timer's count to `left`:
+/// - In TSC-deadline mode, where the timer is armed (hv-hwspec's `timer::due`): it disarms
+///   (`timer::expire_allows`). hv found the deadline passed in the guest's TSC, which the model
+///   leaves out, so the step may come whenever the timer is armed.
+/// - In the one-shot and periodic modes, where a count ended and its interrupt isn't masked
+///   (`timer::count_due`): the count goes on or stops (`timer::count_expire_allows`), as of the
+///   timer's clock at some value of the host's TSC (`abi::apic::timer_clock`), which the model
+///   leaves out too.
+pub open spec fn timer_expires(x: Vp, mid: Apic, after: u64, left: Count) -> bool {
+    let (a, d, c) = (apic_of(x), deadline(x.regs), count(x.regs));
+    ||| {
+        &&& exists|tsc: u64| #[trigger] due(a, d, tsc)
+        &&& expire_allows(a, d, mid, after)
+        &&& left == c
+    }
+    ||| {
+        &&& exists|tsc: u64|
+            count_expire_allows(a, c, #[trigger] timer_clock(x.regs, tsc as nat), mid, left)
+        &&& after == d
+    }
+}
+
+/// VP `x`, VP `vp`, once its timer's expiry leaves its APIC as `apic`, its deadline as `after`, and
+/// its timer's count as `left` (`expire`): its registers hold them as a write leaves them
+/// (`abi::apic::written_regs`), with no instruction to complete, and its events hold the IRR
+/// (`written_events`).
+pub open spec fn expired(x: Vp, vp: VpRef, apic: Apic, after: u64, left: Count) -> Vp {
     Vp {
-        regs: written_regs(x.regs, apic, base(x.regs), after),
+        regs: written_regs(x.regs, apic, base(x.regs), after, left),
         events: written_events(x.events, apic, vp),
         ..x
     }
@@ -1078,21 +1392,93 @@ pub open spec fn cpuid_view(s: State, v: VpRef) -> spec_fn(nat, nat) -> (nat, na
     |leaf: nat, subleaf: nat| cpuid_result(s, v, leaf, subleaf)
 }
 
-/// A child VP's state as hv saves it when the VP's CPU returns to the root after `exit`, which the
-/// VMCS reports with `info`. An event whose delivery the exit interrupted (`info`'s IDT-vectoring
-/// information) becomes the VP's pending interruption, which hv delivers again at the VP's next
-/// entry, so the event isn't lost and the VMM sees it. hv completes a HLT: RIP past the
-/// instruction, whose length `info` reports, and no STI blocking, so the VP doesn't execute it
-/// again when the VMM dispatches it after a wakeup (§4.6). world-switch defines it.
+/// The TLFS pending-interruption value (hv-abi's `PendingInterruption`) of the event whose
+/// delivery the exit that `info` reports cut short, or 0 if none. `info`'s IDT-vectoring
+/// information (Intel SDM Vol. 3C, "Information for VM Exits During Event Delivery") holds it: bit
+/// 31 set, the vector in bits 7:0, the interruption type in bits 10:8, which the TLFS value holds
+/// in bits 3:1, and an error code (`idt_vectoring_error_code`) if bit 11 is set. hv delivers the
+/// event again as it decodes it (hv-vmx's `exits::event`, hv-vp's `vps::regs::spec::interruption`):
+/// an external interrupt (type 0) with its vector, an NMI (type 2) as vector 2, a hardware
+/// exception (type 3) with its vector and error code, and a software interrupt (type 4) or
+/// exception (type 5 for INT1's vector 1, and 6 for the others) with its vector and the
+/// instruction's length, which the exit reports, or 0 if that doesn't fit bits 8:5. Types 1 and
+/// 7, which the information doesn't use, stand for no event.
+pub open spec fn cut_short(info: ExitInfo) -> int {
+    use hv_abi_verus::register::pending_interruption as pending;
+    let v = info.idt_vectoring_info;
+    let vector = field(v, 0, 0x100) as int;
+    let kind = field(v, 8, 8);
+    let code = field(info.idt_vectoring_error_code, 0, 0x1_0000_0000) as int;
+    if field(v, 31, 2) == 0 || kind == 1 || kind == 7 {
+        0
+    } else if kind == pending::EXTERNAL_INTERRUPT as nat {
+        1 + 0x1_0000 * vector
+    } else if kind == pending::NMI as nat {
+        1 + 2 * pending::NMI as int + 0x1_0000 * NMI_VECTOR as int
+    } else if kind == pending::EXCEPTION as nat {
+        let error = if field(v, 11, 2) == 1 {
+            0x10 + 0x1_0000_0000 * code
+        } else {
+            0
+        };
+        1 + 2 * pending::EXCEPTION as int + 0x1_0000 * vector + error
+    } else {
+        let len = if info.instruction_length <= 15 {
+            info.instruction_length as int
+        } else {
+            0
+        };
+        let soft = if kind == pending::SOFTWARE_INTERRUPT as nat {
+            pending::SOFTWARE_INTERRUPT
+        } else if vector == 1 {
+            pending::PRIVILEGED_SOFTWARE_EXCEPTION
+        } else {
+            pending::SOFTWARE_EXCEPTION
+        };
+        1 + 2 * soft as int + 0x20 * len + 0x1_0000 * vector
+    }
+}
+
+/// A child VP's registers as hv saves them when the VP's CPU returns to the root after `exit`,
+/// which the VMCS reports with `info`, from `regs`, those that the VP ran to the exit with:
+/// - an event whose delivery the exit cut short (`cut_short`) becomes the VP's pending
+///   interruption, which hv delivers again at the VP's next entry, so the event isn't lost and the
+///   VMM sees it, as after an exit that hv handles (`handled::redo`). Its PIC origin, hv's own
+///   register, which a child's VP holds (`child_init_state`), stays the PIC's only if the pending
+///   interruption was the PIC's, and the exit cut that same interruption short; otherwise it's
+///   clear (hv-vp's `child::Pic`);
+/// - hv completes a HLT as it completes every instruction that it emulates (`abi::past_vmcall`):
+///   RIP past the instruction, whose length `info` reports, no blocking by STI or MOV SS, RFLAGS.RF
+///   clear, and the single step that it raises pending, so the VP doesn't execute it again when the
+///   VMM dispatches it after a wakeup (§4.6).
+///
+/// hv-vp's `switch::stage_b::hlt` proves that hv's completion of a HLT (`root::complete`) saves it
+/// so, and `switch::stage_b::halted` that hv's run of the HLT is `Exit::StageBHlt` (#2231).
 #[verifier::opaque]
 pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(Exit, Regs, ExitInfo) -> Regs>()(exit, regs, info)
+    let kept = handled::redo(regs, info);
+    if exit is Hlt {
+        past_vmcall(kept, info.instruction_length)
+    } else {
+        kept
+    }
+}
+
+/// hv's checks before a VM entry may refuse child VP `v` of state `s`: the platform can't enter the
+/// VP in its state (`Platform::enterable`), or the VP has a pending interruption, which the entry
+/// was to deliver, and which the checks read too. It's opaque: no theorem reads it, and the proofs
+/// that unfold `exit` would split on its halves.
+#[verifier::opaque]
+pub open spec fn refusable(s: State, v: VpRef) -> bool {
+    let vp = s.vp(v);
+    ||| !s.platform.enterable.contains((vp.regs, vp.activity))
+    ||| field(reg_value(vp.regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 1
 }
 
 /// The child VP on `cpu` stops, and the CPU returns to its root VP, which resumes from
 /// DispatchVp with the exit message, past the VMCALL whose length the CPU kept (§4.4, §4.6). hv
-/// saves the VP's state (`saved`), except after a yield, which keeps the state that the handled
-/// exit left, and a triple fault shuts the VP down. Entering the root, the CPU flushes the root's
+/// saves the VP's state (`saved`), except after a yield or a refused entry, which keep the state that
+/// hv left, and a triple fault shuts the VP down. Entering the root, the CPU flushes the root's
 /// translations if its flushed generation is behind, since a deposit may have run meanwhile.
 pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> State {
     let v = s.running(cpu);
@@ -1103,7 +1489,7 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     } else {
         s.vp(v).activity
     };
-    let regs = if exit is Yield {
+    let regs = if exit is Yield || exit is EntryRefused {
         s.vp(v).regs
     } else {
         saved(exit, s.vp(v).regs, info)
@@ -1291,7 +1677,11 @@ pub open spec fn halted_return(root: Regs, len: nat) -> Regs {
 /// from whatever source, as an IRR bit, the pending NMI, or the run page's PIC vector stands for
 /// them all, and the other events stay pending (`untaken`). In stage B, the vLAPIC must let the
 /// event through (`delivers`), and the injection of its vector moves that vector into its ISR
-/// (`taken_regs`). A halted VP wakes: it's active once it takes the event.
+/// (`taken_regs`). In stage A, a child's fixed interrupt must be above the VP's CR8 (`above_cr8`).
+/// `first` doesn't ask that of the events that outrank `e`: all but the PIC's, which hv leaves no
+/// stage A child, are above CR8 whenever `e` is (`proofs::lemma_outranks_above_cr8`), so one that
+/// CR8 holds back never holds back one that it doesn't. A halted VP wakes: it's active once it
+/// takes the event.
 pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     let apic = pre.partitions[v.partition].apic;
@@ -1299,6 +1689,7 @@ pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     &&& pre.vp(v).events.contains(e)
     &&& can_take(pre.vp(v).regs, pre.vp(v).activity, e)
     &&& delivers(apic, pre.vp(v), e)
+    &&& v.partition != ROOT && !apic ==> above_cr8(pre.vp(v).regs, e)
     &&& first(apic, pre.vp(v), e)
     &&& post == pre.with_vp(
         v,
@@ -1315,8 +1706,8 @@ pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
 /// partition whose APICs hv keeps if `apic` (stage B, docs/abi.md): the PIC's interrupt only while
 /// the vLAPIC accepts the PIC's interrupts (`accepts_pic`), and the vLAPIC's own interrupt only as
 /// the vector that it dispatches, its highest pending one above its processor priority (hv-hwspec's
-/// `lapic::pending`). NMIs, and every event in stage A, where the VMM keeps the APIC, wait only for
-/// the VP (`can_take`).
+/// `lapic::pending`). An NMI waits only for the VP (`can_take`), and so does every event in stage A,
+/// where the VMM keeps the APIC, but for a child's CR8 (`above_cr8`).
 pub open spec fn delivers(apic: bool, vp: Vp, e: Event) -> bool {
     if !apic || e.vector == NMI_VECTOR {
         true
@@ -1327,6 +1718,22 @@ pub open spec fn delivers(apic: bool, vp: Vp, e: Event) -> bool {
             e.vector as u8,
         )
     }
+}
+
+/// CR8 of a VP with registers `regs`: its task-priority class.
+pub open spec fn cr8(regs: Regs) -> int {
+    reg_value(regs, reg(register_name::CR8))
+}
+
+/// CR8 lets a VP with registers `regs` take event `e`, as the processor's APIC decides for its own
+/// interrupts (SDM Vol. 3A §13.8.3.1): a fixed interrupt while CR8 is below its vector's class, the
+/// vector's bits 7:4, and an NMI always. hv decides so for a child in stage A, whose VMM keeps the
+/// APIC while hv holds the events that wait for the VP (`inject`). In stage B the vLAPIC decides
+/// (`delivers`), and the root's interrupts are those that its physical APIC let through. It's
+/// opaque, since only the proofs about hv's plan of an entry read it.
+#[verifier::opaque]
+pub open spec fn above_cr8(regs: Regs, e: Event) -> bool {
+    e.vector == NMI_VECTOR || cr8(regs) < e.vector / 16
 }
 
 /// The vLAPIC of VP `vp` accepts the PIC's interrupts: LINT0's LVT entry passes an ExtINT, or the

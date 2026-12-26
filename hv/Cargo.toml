@@ -14,6 +14,7 @@ hv-acpi = { path = "../crates/hv-acpi" }
 hv-boot = { path = "../crates/hv-boot" }
 hv-console = { path = "../crates/hv-console" }
 hv-ept = { path = "../crates/hv-ept" }
+hv-guest = { path = "../crates/hv-guest" }
 hv-hwspec = { path = "../crates/hv-hwspec" }
 hv-hypercall = { path = "../crates/hv-hypercall" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
@@ -49,9 +50,16 @@ bench = false
 # which on AMD-Vi instead invalidates edu's device table entry, so that QEMU's AMD IOMMU translates
 # its DMA (hv-iommu's test-dma);
 # with test-shootdown, the CPUs run hv's side of the EPT invalidation protocol before the root
-# runs; with test-child, hv dispatches a child's VP on every CPU in turn; with test-svm, every CPU
+# runs; with test-child, hv dispatches a child's VP on every CPU in turn, and hv-vmx's test-child has
+# one of its exits save a halted child, which hv must refuse; with test-svm, every CPU
 # with SVM enabled runs a trivial guest through the VMRUN trampoline; with test-db, hv recovers from
-# a general-detect #DB at each of four MOVs of DR0.
+# a general-detect #DB at each of four MOVs of DR0; with test-hvctl, hv raises each of hv-ctl's
+# MSI-X entries once when it installs the device, so that each message waits until the root unmasks
+# its entry; with test-firmware-loop, hv writes a program over the loop in which the firmware left the
+# other processors, as the root could, and checks that its INIT stops the program; with test-smi-stop,
+# CPU 3 raises #UD while another CPU holds it for the root's first command to the firmware's SMI
+# handler; with test-smi-lock, hv locks the switch for SMIs of QEMU's chipset, as firmware does, before it
+# checks the lock.
 [features]
 test-gp = []
 test-db = []
@@ -60,23 +68,29 @@ test-pf = []
 test-shootdown = []
 test-vmx = []
 test-svm = []
-test-child = []
+test-child = ["hv-vmx/test-child"]
 test-root = []
-# Runs the root under SVM where the bootstrap processor's CPUID enumerates SVM, and under VMX
-# otherwise (docs/architecture/svm-backend.md, step 3).
-svm-root = []
 test-crash = []
 test-hang = []
 test-mce = []
 test-dma = ["hv-iommu/test-dma"]
 test-takeover = []
 test-queue-stays-on = ["test-takeover"]
+test-hvctl = []
+test-firmware-loop = []
+test-smi-stop = []
+test-smi-lock = []
 
-# `cargo xtask build` builds this package for this target only. `cargo xtask lint` lints it with
-# svm-root too: the root's build under SVM, which no scenario builds without test-root.
+# `cargo xtask build` builds this package for this target only. `cargo xtask lint` lints it once more
+# with each of these sets, which cover every test hook: test-root and test-shootdown on their own,
+# since each leaves code of hv's out, which may leave other code unused, and all the others together.
 [package.metadata.hv]
 target = "x86_64-unknown-none"
-lint-features = ["svm-root"]
+lint-features = [
+    "test-root",
+    "test-shootdown",
+    "test-gp,test-db,test-ud,test-pf,test-vmx,test-svm,test-child,test-crash,test-hang,test-mce,test-dma,test-takeover,test-queue-stays-on,test-hvctl,test-firmware-loop,test-smi-stop,test-smi-lock",
+]
 
 [lints]
 workspace = true

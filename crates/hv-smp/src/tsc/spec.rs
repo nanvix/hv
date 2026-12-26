@@ -5,31 +5,37 @@
 
 use vstd::prelude::*;
 
-use super::HPET_MAX_PERIOD_FS;
+use super::{HPET_MAX_PERIOD_FS, Reported};
 
 verus! {
 
-/// The TSC frequency in Hz that CPUID leaves 0x15 and 0x16 report.
-pub open spec fn cpuid_frequency(
+/// What CPUID leaves 0x15 and 0x16 say of the TSC's frequency.
+pub open spec fn reported(
     denominator: u32,
     numerator: u32,
     crystal_hz: u32,
     base_mhz: u32,
-) -> Option<u64> {
+) -> Reported {
     if denominator == 0 || numerator == 0 {
-        None
+        Reported::Nothing
     } else if crystal_hz != 0 {
         let hz = (crystal_hz as int) * (numerator as int) / (denominator as int);
         if hz != 0 {
-            Some(hz as u64)
+            Reported::Exact(hz as u64)
         } else {
-            None
+            Reported::Nothing
         }
     } else if base_mhz != 0 {
-        Some(((base_mhz as int) * 1_000_000) as u64)
+        Reported::Nominal(((base_mhz as int) * 1_000_000) as u64)
     } else {
-        None
+        Reported::Nothing
     }
+}
+
+/// Whether the frequency `measured` is within 1% of `nominal`.
+pub open spec fn agrees(measured: u64, nominal: u64) -> bool {
+    &&& 100 * (measured - nominal) <= nominal
+    &&& 100 * (nominal - measured) <= nominal
 }
 
 /// The TSC frequency in Hz that a measurement against a reference timer implies.

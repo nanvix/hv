@@ -3,11 +3,12 @@
 
 //! DMA remapping in legacy mode (VT-d §3.4.2, §3.7, §3.15, §7.1.3, §9.1, §9.3, §9.8).
 //!
-//! The model covers requests without PASID with the Root Table Address Register in legacy mode
-//! (RTADDR_REG.TTM = 00b), second-stage I/O read/write bits disabled (RTADDR_REG.SSIRWE = 0),
-//! and hardware that doesn't cache faulting entries (CAP_REG.CM = 0) and sees table updates
-//! without write-buffer flushing (CAP_REG.RWBF = 0, §6.8). Scalable mode, first-stage and nested
-//! translation, interrupt remapping, and page requests are not modeled.
+//! The model covers requests with and without PASID with the Root Table Address Register in
+//! legacy mode (RTADDR_REG.TTM = 00b), which blocks every request with PASID, second-stage I/O
+//! read/write bits disabled (RTADDR_REG.SSIRWE = 0), and hardware that doesn't cache faulting
+//! entries (CAP_REG.CM = 0) and sees table updates without write-buffer flushing
+//! (CAP_REG.RWBF = 0, §6.8). Scalable mode, first-stage and nested translation, interrupt
+//! remapping, and page requests are not modeled.
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -164,7 +165,7 @@ pub enum DmaKind {
     Atomic,
 }
 
-/// A DMA request without PASID.
+/// A DMA request.
 pub struct DmaRequest {
     /// The requester ID: bus in bits 15:8, device in bits 7:3, and function in bits 2:0 (§3.4.1).
     pub source_id: u16,
@@ -173,6 +174,8 @@ pub struct DmaRequest {
     /// A translated request, which carries an address that a device-TLB already translated
     /// (§4.1.3), rather than an untranslated one.
     pub translated: bool,
+    /// A request with PASID: it carries a PASID TLP prefix (§3.1).
+    pub pasid: bool,
 }
 
 /// Whether a second-stage entry is present: it grants read or write permission (§3.7).
@@ -317,16 +320,19 @@ pub open spec fn outcome_through(req: DmaRequest, t: SsTranslation) -> DmaOutcom
 }
 
 /// The outcome of request `req` from a device with context entry `ctx`, where `t` translates
-/// its address (Table 30: LCT.5, LGN.1.2, LGN.4). An untranslated request to the interrupt
-/// address range doesn't use `t` (§3.15). A translated request bypasses translation and is
-/// allowed only with translation type 01b.
+/// its address (Table 30: RTA.2, LCT.5, LGN.1.2, LGN.4). A request with PASID is blocked (see
+/// `dma_outcome`). An untranslated request without PASID to the interrupt address range doesn't
+/// use `t` (§3.15). A translated request bypasses translation and is allowed only with
+/// translation type 01b.
 pub open spec fn dma_outcome_with(
     caps: VtdCaps,
     ctx: ContextEntry,
     req: DmaRequest,
     t: Option<SsTranslation>,
 ) -> DmaOutcome {
-    if !req.translated && in_interrupt_range(req.addr) {
+    if req.pasid {
+        DmaOutcome::Blocked
+    } else if !req.translated && in_interrupt_range(req.addr) {
         DmaOutcome::InterruptRange
     } else if req.translated {
         if context_tt(ctx) == 1 && req.addr >> caps.haw == 0 && !in_interrupt_range(req.addr) {
@@ -342,13 +348,20 @@ pub open spec fn dma_outcome_with(
 }
 
 /// The outcome of request `req` to the remapping hardware unit whose root table is at `rta`.
+/// Legacy mode blocks a request with PASID, untranslated, a translation request, or translated,
+/// whatever its source-id, address, and context entry, as an Unsupported Request (Table 30:
+/// RTA.2, fault reason 31h, which no FPD bit suppresses). No capability bit changes that, and
+/// one to the interrupt address range isn't an interrupt request, since only requests without
+/// PASID are (§3.15).
 pub open spec fn dma_outcome(
     mem: PhysMem,
     caps: VtdCaps,
     rta: PhysAddr,
     req: DmaRequest,
 ) -> DmaOutcome {
-    if !req.translated && in_interrupt_range(req.addr) {
+    if req.pasid {
+        DmaOutcome::Blocked
+    } else if !req.translated && in_interrupt_range(req.addr) {
         DmaOutcome::InterruptRange
     } else {
         match context_entry(mem, caps, rta, req.source_id) {

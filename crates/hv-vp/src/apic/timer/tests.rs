@@ -1,10 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_vlapic::regs::Reg;
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
-use super::{armed_deadline, rearms, reported};
+use super::{Now, deadline, floor, rearms, reported};
 use crate::apic::{Local, LocalCell, LocalPred};
 
 /// A slot's lock that holds `local`.
@@ -57,15 +58,126 @@ fn hv_returns_for_a_deadline_that_hvdrvs_timer_would_miss() {
 }
 
 #[test]
-fn the_hold_reads_the_armed_deadline() {
-    assert_eq!(armed_deadline(&lock(None)), None);
+fn the_hold_reads_when_the_timer_is_due_next() {
+    let now = Now {
+        tsc: 900,
+        offset: 100,
+        floor: 0,
+    };
+    assert_eq!(deadline(&lock(None), now), 0);
     // Outside TSC-deadline mode, IA32_TSC_DEADLINE arms nothing.
     let mut l = x2apic();
-    l.vlapic.set_tsc_deadline(1000);
-    assert_eq!(armed_deadline(&lock(Some(l))), None);
-    // TSC-deadline mode, with vector 60H, armed at 1000.
+    l.vlapic.set_tsc_deadline(2000);
+    assert_eq!(deadline(&lock(Some(l)), now), 0);
+    // TSC-deadline mode, with vector 60H, armed at 2000, 1000 cycles ahead in the VP's TSC.
     let mut l = x2apic();
     assert!(l.vlapic.wrmsr(0x832, 0x4_0060).is_some());
-    l.vlapic.set_tsc_deadline(1000);
-    assert_eq!(armed_deadline(&lock(Some(l))), Some(1000));
+    l.vlapic.set_tsc_deadline(2000);
+    assert_eq!(deadline(&lock(Some(l)), now), 1900);
+}
+
+/// A VP's APIC side whose timer, with LVT entry `entry`, counts from 10, two ticks a step, on a
+/// clock that ticks once every two cycles of the root's TSC. So the count ends at a TSC of 40.
+fn counting(entry: u64) -> Local {
+    let mut l = x2apic();
+    l.rate = 1 << 63;
+    assert!(l.vlapic.wrmsr(0x832, entry).is_some());
+    l.start_count();
+    l
+}
+
+/// Root TSC `tsc`, with a floor of 100 cycles, in a partition whose TSC offset plays no part.
+fn at(tsc: u64) -> Now {
+    Now {
+        tsc,
+        offset: 1 << 40,
+        floor: 100,
+    }
+}
+
+/// Whether the timer of `l` expires at root TSC `tsc`.
+fn expires(l: &mut Local, tsc: u64) -> bool {
+    l.expire(at(tsc), Ghost::assume_new())
+}
+
+#[test]
+fn a_periodic_count_expires_at_its_end_and_then_at_the_floor_at_the_earliest() {
+    let mut l = counting(0x2_0060);
+    assert!(!expires(&mut l, 39));
+    assert_eq!(l.vlapic.pending(), None);
+    assert!(expires(&mut l, 40));
+    assert_eq!(l.vlapic.pending(), Some(0x60));
+    // The ends at 80 and 120 come before the floor, and one interrupt stands for both. The guest
+    // doesn't take the first, so the timer raises the second with vector 70H.
+    assert!(l.vlapic.wrmsr(0x832, 0x2_0070).is_some());
+    assert!(!expires(&mut l, 139));
+    assert_eq!(l.vlapic.pending(), Some(0x60));
+    assert!(expires(&mut l, 140));
+    assert_eq!(l.vlapic.pending(), Some(0x70));
+    // It came late, but the count kept its pace: with 20 cycles to go, 5 steps are left of this
+    // period, which ends at 160, before the floor at 240.
+    let left = l.count.read(l.vlapic.registers(), Reg::CurrentCount, 70);
+    assert_eq!(left, 5);
+    assert!(!expires(&mut l, 239));
+    assert!(expires(&mut l, 240));
+}
+
+#[test]
+fn a_floor_that_ends_between_two_ticks_of_the_clock_holds_until_the_next_one() {
+    // The first interrupt comes at 41, between the ticks at 40 and 42, so the floor ends at 141.
+    let mut l = counting(0x2_0060);
+    assert!(expires(&mut l, 41));
+    assert!(!expires(&mut l, 141));
+    assert!(expires(&mut l, 142));
+    // One that would end past the TSC's 64 bits ends at its last value.
+    let mut l = counting(0x2_0060);
+    assert!(expires(&mut l, u64::MAX - 50));
+    assert!(!expires(&mut l, u64::MAX - 1));
+}
+
+#[test]
+fn a_one_shot_count_expires_once() {
+    let mut l = counting(0x60);
+    assert!(!expires(&mut l, 39));
+    assert!(expires(&mut l, 1000));
+    assert_eq!(l.vlapic.pending(), Some(0x60));
+    assert_eq!(l.counts(), [10, 0]);
+    assert!(!expires(&mut l, u64::MAX));
+}
+
+#[test]
+fn a_masked_count_and_one_on_a_clock_that_stands_still_never_expire() {
+    let mut l = counting(0x3_0060);
+    assert!(!expires(&mut l, u64::MAX));
+    let mut l = counting(0x2_0060);
+    l.rate = 0;
+    assert!(!expires(&mut l, u64::MAX));
+}
+
+#[test]
+fn the_floor_is_a_fifth_of_a_millisecond_and_5_ms_under_another_hypervisor() {
+    assert_eq!(floor(2_500_000_000, false), 500_000);
+    assert_eq!(floor(2_499_999_999, false), 500_000);
+    assert_eq!(floor(2_500_000_000, true), 12_500_000);
+}
+
+#[test]
+fn the_run_page_reports_a_counts_end_as_the_first_tsc_at_which_it_expires() {
+    let mut l = counting(0x2_0060);
+    assert_eq!([0, 39, 40].map(|tsc| l.deadline(at(tsc))), [40, 40, 1]);
+    // After the interrupt at 40, the floor, at 140, comes after the next end, at 80.
+    assert!(expires(&mut l, 40));
+    assert_eq!([40, 139, 140].map(|tsc| l.deadline(at(tsc))), [140, 140, 1]);
+    // A one-shot count that ended has no next one.
+    let mut l = counting(0x60);
+    assert!(expires(&mut l, 40));
+    assert_eq!(l.deadline(at(40)), 0);
+    // Nor has a masked count, or one on a clock that stands still. One on a clock that's too slow
+    // doesn't end within the TSC's 64 bits.
+    assert_eq!(counting(0x3_0060).deadline(at(0)), 0);
+    for (rate, end) in [(0, 0), (1, u64::MAX)] {
+        let mut l = counting(0x2_0060);
+        l.rate = rate;
+        assert_eq!(l.deadline(at(0)), end);
+    }
 }

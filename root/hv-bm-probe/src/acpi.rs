@@ -4,9 +4,9 @@
 //! The firmware's ACPI tables, as Linux lists them in /sys/firmware/acpi/tables: every table raw,
 //! those that firmware loads at run time (`dynamic/`) included, and what hv's checks read of them,
 //! decoded by hv-acpi's own parsers: each table's header and checksum, the FADT's sleep registers,
-//! SMI command port, and hardware-reduced flag, the FACS's S4BIOS support, and the MADT's
-//! processors with their x2APIC IDs. The MSDM holds the machine's Windows product key, so its file
-//! keeps only its header, and no hv check reads the rest.
+//! SMI command port, and hardware-reduced flag, the FACS's S4BIOS support, each WSMT's protection
+//! flags, and the MADT's processors with their x2APIC IDs. The MSDM holds the machine's Windows
+//! product key, so its file keeps only its header, and no hv check reads the rest.
 //!
 //! Linux doesn't list the RSDP, the RSDT, or the XSDT, so the probe reads them where hv does: in
 //! the memory map's ACPI regions (`regions`), from the RSDP that UEFI's configuration table gives.
@@ -30,6 +30,7 @@ use hv_acpi::root_view::{self, AcpiMemory};
 use hv_acpi::rsdp::{Rsdp, V1_LEN, V2_LEN};
 use hv_acpi::rsdt::Rsdt;
 use hv_acpi::sdt::{self, HEADER_LEN, SdtHeader};
+use hv_acpi::wsmt::{self, Wsmt};
 use hv_acpi::xsdt::Xsdt;
 use serde::Serialize;
 
@@ -61,6 +62,8 @@ struct Acpi {
     fadt: Option<Decoded<FadtFields>>,
     facs: Option<Facs>,
     madt: Option<Decoded<MadtFields>>,
+    /// Every WSMT that Linux lists: hv takes the flags that they share.
+    wsmt: Vec<Decoded<WsmtFields>>,
     /// The RSDP that hv reads, if UEFI's configuration table gives one.
     rsdp: Option<Placed>,
     /// The memory map's ACPI regions, which hv reads the tables from.
@@ -174,6 +177,12 @@ struct Facs {
     s4bios_f: Option<bool>,
 }
 
+/// A WSMT's protection flags.
+#[derive(Serialize)]
+struct WsmtFields {
+    flags: String,
+}
+
 /// The MADT's local APIC address and flags, and its processors in table order.
 #[derive(Serialize)]
 struct MadtFields {
@@ -200,7 +209,7 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
         .with_context(|| format!("{TABLES} doesn't exist: Linux found no ACPI tables"))?;
     let dynamic = files(ctx, &format!("{TABLES}/dynamic"))?.unwrap_or_default();
     let dynamic = dynamic.into_iter().map(|file| format!("dynamic/{file}"));
-    let mut tables = Vec::new();
+    let (mut tables, mut wsmt) = (Vec::new(), Vec::new());
     for file in listed.into_iter().chain(dynamic) {
         let mut bytes = sys::read(&ctx.root, &format!("{TABLES}/{file}"))?
             .with_context(|| format!("the ACPI table {file} disappeared"))?;
@@ -208,6 +217,12 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
         redact(&mut bytes);
         ctx.out.bytes(&format!("acpi/{}.bin", table.file), &bytes)?;
         tables.push(table);
+        if bytes.starts_with(&wsmt::SIGNATURE) {
+            let fields = |w: Wsmt| WsmtFields {
+                flags: hex(w.flags),
+            };
+            wsmt.push(decode(Wsmt::parse(&bytes).map(fields)));
+        }
     }
     let fadt = table(ctx, &fadt::SIGNATURE)?;
     let madt = table(ctx, &madt::SIGNATURE)?;
@@ -225,6 +240,7 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
         fadt: fadt.map(|bytes| decode(Fadt::parse(&bytes).map(|f| fadt_fields(&f)))),
         facs: table(ctx, b"FACS")?.map(|bytes| facs(&bytes)),
         madt: madt.map(|bytes| decode(Madt::parse(&bytes).map(|m| madt_fields(&m)))),
+        wsmt,
         rsdp,
         regions: regions.regions,
         regions_error: regions.error,

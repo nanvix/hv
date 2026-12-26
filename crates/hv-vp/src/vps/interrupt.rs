@@ -4,11 +4,13 @@
 //! Destination-based VMM interrupts to setup records or finalized slot-owned APIC sides.
 
 pub use hv_partition::ports::interrupt::Receipts;
+use hv_partition::ports::interrupt::finalized::Scanned;
+#[cfg(verus_only)]
+use hv_partition::ports::interrupt::finalized::{refreshed, scanned};
 use hv_partition::ports::interrupt::{FinalizedInterrupts, Kind, Request, SetupInterrupts};
 #[cfg(verus_only)]
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::Vps;
-use hv_shootdown::partition::Kick;
 #[cfg(verus_only)]
 use hv_spec::hypercall::InterruptKind;
 #[cfg(verus_only)]
@@ -25,11 +27,13 @@ use hv_vlapic::local::Pin;
 use hv_vlapic::vlapic::Destination;
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use super::scan::account::{holds_of, took_of};
 use super::{Blocks, Children, Record, Records};
 use crate::apic::Activity;
 #[cfg(verus_only)]
 use crate::apic::{activity_view, view_of};
-use crate::directory::interrupt::{Fixed, Outcome, Trace};
+use crate::directory::interrupt::{Fixed, Outcome};
 use crate::directory::ipi::{empty_wake, mark_wake};
 #[cfg(verus_only)]
 use crate::directory::{MAX_VPS, ipi::spec::bits};
@@ -94,64 +98,55 @@ impl<
     B: ControlBlock + 'static,
     M: Records<Record<B>> + Blocks<B> + 'static,
 > FinalizedInterrupts for Children<B, M> {
-    type Trace = Trace;
-
-    open spec fn observed(&self, p: u16, q: Request, t: Trace, out: Outcome) -> bool {
-        self.finalized_scan(p, q, t, out) && t.destinations(q@, out)
-    }
-
-    fn scan_interrupt<K: Kick>(&self, p: u16, cpu: u64, q: Request, kicks: &K) -> (
-        Outcome,
-        Ghost<Trace>,
-    ) {
-        let (out, _visits) = match q.kind {
-            Kind::Fixed | Kind::LowestPriority => {
-                let f = checked_fixed(q);
-                if matches!(q.kind, Kind::LowestPriority) {
-                    let r = self.directory.deliver_lowest(p as u64, cpu, f, kicks);
-                    proof {
-                        self.directory.lemma_destinations(p as u64, q, r.1@, r.0);
-                    }
-                    return r;
-                }
-                self.directory.deliver_fixed(p as u64, cpu, f, kicks)
-            },
-            Kind::Nmi => self.directory.deliver_nmi(p as u64, cpu, q.dest, q.logical, kicks),
-            Kind::Lint0 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint0, kicks),
-            Kind::Lint1 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint1, kicks),
-        };
-        let ghost trace = Trace { visits: _visits@, receiver: None };
+    fn scan_interrupt(&mut self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<Scanned>) {
+        let ghost before = *self;
+        let lowest = matches!(q.kind, Kind::LowestPriority);
+        let (out, Ghost(t)) = self.scan_members(p, cpu, super::scan::route(q), lowest);
         proof {
-            self.directory.lemma_destinations(p as u64, q, trace, out);
+            assert(before.vps(p as nat) == before.vps_of(p as nat));
+            before.lemma_scanned(p, q, t, out);
+            before.lemma_refreshed(*self, p, q, t, out);
         }
-        (out, Ghost(trace))
+        let ghost vps = before.vps_of(p as nat);
+        (
+            out,
+            Ghost(
+                Scanned {
+                    holds: holds_of(vps, p as nat, q, t),
+                    took: took_of(vps, p as nat, q, t),
+                    order: t.order,
+                },
+            ),
+        )
     }
 }
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
     /// Validate a request supplied directly to the port before observing any receiver.
-    pub fn deliver_finalized_interrupt<K: Kick>(
-        &self,
-        p: u16,
-        cpu: u64,
-        q: Request,
-        kicks: &K,
-    ) -> (r: Option<(Outcome, Ghost<Trace>)>)
+    pub fn deliver_finalized_interrupt(&mut self, p: u16, cpu: u64, q: Request) -> (r: Option<
+        (Outcome, Ghost<Scanned>),
+    >)
         requires
-            self.wf(),
-            self.phase(p as nat) == Some(Finalized),
-            cpu < self.cpus(),
+            old(self).wf(),
+            old(self).held() is None,
+            old(self).phase(p as nat) == Some(Finalized),
+            cpu < old(self).cpus(),
             forall|i: nat| #[trigger]
-                self.vps(p as nat).contains_key(i) ==> stage_b(self.vps(p as nat)[i]),
+                old(self).vps(p as nat).contains_key(i) ==> stage_b(old(self).vps(p as nat)[i]),
         ensures
+            final(self).wf(),
             r is Some <==> input_valid(q@.kind, q.logical, q.vector as nat),
-            r matches Some((out, trace)) ==> self.finalized_scan(p, q, trace@, out),
-            r matches Some((out, trace)) ==> trace@.destinations(q@, out),
+            r is None ==> *final(self) == *old(self),
+            r matches Some((out, s)) ==> {
+                &&& scanned(old(self).vps(p as nat), p as nat, q, s@, out)
+                &&& refreshed(old(self).vps(p as nat), final(self).vps(p as nat), p as nat, s@)
+                &&& spec::framed(old(self), final(self), p as nat)
+            },
     {
         if !q.valid() {
             return None;
         }
-        Some(self.scan_interrupt(p, cpu, q, kicks))
+        Some(self.scan_interrupt(p, cpu, q))
     }
 
     /// Pulse the claimed side itself; its LVT, not the request, supplies the vector and receipt.
@@ -208,11 +203,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             before.vps@.insert(p as nat, before.vps_of(p as nat).insert(i as nat, after)),
         );
         proof {
-            super::proofs::lemma_side_moved::<B, M>(rec, side, M::caps());
+            super::proofs::lemma_side_moved::<B, M>(rec, side);
             super::proofs::lemma_side_agrees(rec, side);
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, after);
+            Self::lemma_keeps_writers_kept(before, *self);
         }
         (activity, Ghost(t))
     }
@@ -414,8 +410,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             if let Some(activity) = receiver {
                 let (accepted, Ghost(t)) = match msg {
                     Delivery::Nmi => {
-                        let Ghost(receipt) = self.assert(p, i, 2);
-                        (Some(activity), Ghost((msg.vector(), receipt)))
+                        // In setup the receiver has no runner to kick.
+                        let Ghost(hit) = self.assert(p, i, 2, 0);
+                        (Some(activity), Ghost((msg.vector(), hit.1)))
                     },
                     Delivery::Fixed { vector, level } => {
                         let (a, Ghost(receipt)) = self.receive_setup_fixed(p, i, vector, level);

@@ -44,9 +44,9 @@ const HYPERVISOR_PRESENT: u32 = 1 << 31;
 const HYBRID: u32 = 1 << 15;
 
 /// CPUID.(EAX=7,ECX=0):EDX[29]: the CPU has IA32_ARCH_CAPABILITIES.
-const ARCH_CAPABILITIES: u32 = 1 << 29;
+pub(crate) const ARCH_CAPABILITIES: u32 = 1 << 29;
 
-const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
+pub(crate) const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
 
 /// Which of a leaf's subleaves past 0 the probe reads. It always reads subleaf 0.
 #[derive(Clone, Copy)]
@@ -111,11 +111,15 @@ struct Record {
     /// On a hybrid part, the core type, CPUID.1AH:EAX[31:24]: 0x20 for an E-core (Intel Atom),
     /// 0x40 for a P-core (Intel Core).
     core_type: Option<String>,
-    /// CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, and CPUID.80000008H:EBX, which hv's choice
-    /// of mitigations reads. A leaf or subleaf that the CPU doesn't have reads as 0.
+    /// CPUID.1:ECX, CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, CPUID.80000008H:EBX, and
+    /// CPUID.80000021H's EAX and ECX, which hv's choice of mitigations reads, and its check that the
+    /// CPU lacks no fix that it needs. A leaf or subleaf that the CPU doesn't have reads as 0.
+    leaf1_ecx: String,
     leaf7_edx: String,
     leaf7_2_edx: String,
     leaf8000_0008_ebx: String,
+    leaf8000_0021_eax: String,
+    leaf8000_0021_ecx: String,
     /// IA32_ARCH_CAPABILITIES, if CPUID enumerates it and RDMSR reads it.
     arch_capabilities: Option<String>,
 }
@@ -281,9 +285,12 @@ fn record(n: u32, leaves: &Leaves, microcode: Option<String>) -> Record {
         microcode,
         x2apic_id,
         core_type: hybrid.then(|| hex(register(leaves, 0x1a, 0, EAX) >> 24)),
+        leaf1_ecx: hex(register(leaves, 1, 0, ECX)),
         leaf7_edx: hex(register(leaves, 7, 0, EDX)),
         leaf7_2_edx: hex(register(leaves, 7, 2, EDX)),
         leaf8000_0008_ebx: hex(register(leaves, EXTENDED + 8, 0, EBX)),
+        leaf8000_0021_eax: hex(register(leaves, EXTENDED + 0x21, 0, EAX)),
+        leaf8000_0021_ecx: hex(register(leaves, EXTENDED + 0x21, 0, ECX)),
         arch_capabilities: None,
     }
 }

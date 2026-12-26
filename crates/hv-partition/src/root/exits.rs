@@ -3,9 +3,9 @@
 
 //! What hv does with the root's exits that its CPUID, MSR, and I/O policies don't cover
 //! (docs/architecture/root-partition.md): XSETBV, CR4 writes that set a bit hv owns, INVD, GETSEC
-//! and the VMX instructions, HLT, MONITOR, and MWAIT where their exits are forced, and triple
-//! faults. Each exit leaves the root as the root's CPUID view says the processor would. `proofs`
-//! ties the decisions to hv-hwspec's models of XSETBV and MOV to CR4.
+//! and the VMX instructions, ENCLS where hv intercepts it, HLT, MONITOR, and MWAIT where their
+//! exits are forced, and triple faults. Each exit leaves the root as the root's CPUID view says the
+//! processor would. `proofs` ties the decisions to hv-hwspec's models of XSETBV and MOV to CR4.
 
 use vstd::prelude::*;
 
@@ -49,7 +49,8 @@ pub enum Effect {
 pub enum Exit {
     Getsec,
     /// A VMX instruction other than VMCALL, which is the hypercall: VMXON, VMXOFF, VMCLEAR,
-    /// VMPTRLD, VMPTRST, VMREAD, VMWRITE, VMLAUNCH, VMRESUME, INVEPT, or INVVPID.
+    /// VMPTRLD, VMPTRST, VMREAD, VMWRITE, VMLAUNCH, VMRESUME, INVEPT, or INVVPID; or ENCLS, where
+    /// hv intercepts it, which hv-virt reports alike (`VirtInstruction`).
     Vmx,
     Invd,
     Hlt,
@@ -60,7 +61,7 @@ pub enum Exit {
 
 /// What hv does with exit `exit`:
 /// - GETSEC and the VMX instructions raise #UD, as on a processor without SMX and VMX, which is
-///   what the root's CPUID reports;
+///   what the root's CPUID reports, and so does ENCLS, as on a processor without SGX;
 /// - INVD runs as WBINVD, since INVD would also discard hv's dirty cache lines;
 /// - HLT halts the root's vCPU, which waits for an interrupt as it would without the exit, in
 ///   whichever way the backend can enter a halted vCPU (`Effect::Halt`);

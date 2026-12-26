@@ -11,8 +11,9 @@ use libhv::hv_abi::event::{InterruptControl, InterruptType, TranslateFlags, Tran
 use libhv::hv_abi::hypercall::{CallCode, Status};
 use libhv::hv_abi::partition::CreatePartitionInput;
 use libhv::hv_abi::policy::{
-    CpuidEntry, CpuidQuery, CpuidResult, FAST_PATHS, HANDLEABLE_MSRS, HYPERVISOR_MSRS,
-    MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode, child_features,
+    CpuidEntry, CpuidQuery, CpuidResult, FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID,
+    MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY, MSR_VP_INDEX,
+    MTRR_MSRS, MsrRange, TlfsCallCode, child_features,
 };
 use libhv::hv_abi::vp::WakeSet;
 use libhv::{Device, Hv, Interrupt, Ioctl, Translation, VirtualInterrupt, uapi};
@@ -300,13 +301,12 @@ fn replaces_the_msr_policy() {
     let fake = FakeHv::new();
     let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
     let id = partition.id().0;
-    // A new child's policy holds every MSR that hv can handle outside the hypervisor range.
+    // A new child's policy holds every MSR that hv can handle but the fast paths', v0's.
     let policy = fake.msr_policy(id).into_iter().map(|range| range.first);
-    let hypervisor = HYPERVISOR_MSRS.first..=HYPERVISOR_MSRS.last;
-    let plain = HANDLEABLE_MSRS
-        .into_iter()
-        .filter(|msr| !hypervisor.contains(msr));
+    let taken = |msr: &u32| FAST_PATHS.iter().any(|path| path.msrs.contains(msr));
+    let plain = HANDLEABLE_MSRS.into_iter().filter(|msr| !taken(msr));
     assert!(policy.eq(plain));
+    assert_eq!(fake.msr_policy(id).len(), 17);
     let ranges = [
         MsrRange {
             first: 0x174,
@@ -386,6 +386,8 @@ fn sets_a_hypercall_policy_of_whole_fast_paths_only() {
     assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
     let error = partition.set_msr_policy(&[msr(MSR_HYPERCALL)]).unwrap_err();
     assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    // Every MSR that an hv with every fast path can handle.
+    fake.set_fast_paths(FastPaths(0b11_1111));
     let ranges: Vec<_> = HANDLEABLE_MSRS.into_iter().map(msr).collect();
     partition.set_msr_policy(&ranges).unwrap();
     partition.finalize().unwrap();
@@ -406,6 +408,45 @@ fn takes_the_hypercall_page_msrs_only_from_an_hv_with_the_fast_path() {
     // An empty hypercall policy needs neither.
     partition.set_msr_policy(&[]).unwrap();
     partition.finalize().unwrap();
+}
+
+#[test]
+fn takes_the_vp_index_and_reference_time_msrs_whole_from_an_hv_with_them() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let index = [msr(MSR_VP_INDEX), msr(MSR_TSC_FREQUENCY)];
+    let time = [msr(MSR_TIME_REF_COUNT), msr(MSR_REFERENCE_TSC)];
+    // Reference time from an hv without it, as where the TSC runs at 10 MHz or slower, and part
+    // of either fast path.
+    fake.set_fast_paths(FastPaths(
+        FastPaths::HYPERCALL_PAGE.0 | FastPaths::VP_INDEX.0,
+    ));
+    for ranges in [&time[..], &index[..1], &time[1..]] {
+        let error = partition.set_msr_policy(ranges).unwrap_err();
+        assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    }
+    partition.set_msr_policy(&index).unwrap();
+    fake.set_fast_paths(FastPaths(
+        FastPaths::VP_INDEX.0 | FastPaths::REFERENCE_TIME.0,
+    ));
+    let both = [index, time].concat();
+    partition.set_msr_policy(&both).unwrap();
+    assert_eq!(fake.msr_policy(partition.id().0), both);
+}
+
+#[test]
+fn takes_the_mtrrs_whole_from_an_hv_with_fast_path_5() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let mtrrs: Vec<_> = MTRR_MSRS.into_iter().map(msr).collect();
+    // The MTRRs from an hv without the fast path, and part of them from one with it.
+    let error = partition.set_msr_policy(&mtrrs).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    fake.set_fast_paths(FastPaths::MTRRS);
+    let error = partition.set_msr_policy(&mtrrs[1..]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    partition.set_msr_policy(&mtrrs).unwrap();
+    assert_eq!(fake.msr_policy(partition.id().0), mtrrs);
 }
 
 #[test]
@@ -500,6 +541,9 @@ fn asserts_destination_based_interrupts_in_stage_b() {
     let stage_a = hv.create_partition().unwrap();
     let error = stage_a.assert_virtual_interrupt(msi).unwrap_err();
     assert_eq!(error.status(), Some(Status::FEATURE_UNAVAILABLE));
+    // hv checks the request before the stage: a malformed one is an invalid parameter there too.
+    let error = stage_a.assert_virtual_interrupt(refused[0]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
     assert_eq!(partition.stats().unwrap().empty_destinations, 1);
     assert_eq!(stage_a.stats().unwrap().empty_destinations, 0);
 }

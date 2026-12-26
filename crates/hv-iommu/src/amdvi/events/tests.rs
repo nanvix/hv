@@ -211,6 +211,29 @@ fn restarts_the_log_even_if_event_log_run_stays_set() {
     assert_eq!(sim.reg(CONTROL), control);
 }
 
+/// Even if another device answers hv's reads of the control register, whose BAR the root moved
+/// there, the restart leaves the IOMMU on, as hv set it.
+#[test]
+fn restarts_the_log_with_the_control_register_as_hv_wrote_it() {
+    let sim = Sim::default();
+    let (mut regs, mut log, _pages) = on(&sim);
+    let control = sim.reg(CONTROL);
+    assert_eq!(control & regs::CONTROL_ON, regs::CONTROL_ON);
+    sim.set_status(EVENT_OVERFLOW);
+    sim.control_covered.set(true);
+    assert_eq!(take(&mut regs, &mut log), Some(Report::Lost));
+    assert_eq!(sim.reg(CONTROL), control);
+}
+
+#[test]
+fn restarts_the_log_of_an_iommu_that_hv_hasnt_written_yet() {
+    let sim = Sim::default();
+    (&sim).write64(CONTROL, regs::CONTROL_ON);
+    let mut regs = Regs::new(&sim, false);
+    regs.restart_events();
+    assert_eq!(sim.reg(CONTROL), regs::CONTROL_ON);
+}
+
 #[test]
 fn ignores_a_tail_beyond_the_log() {
     let sim = Sim::default();

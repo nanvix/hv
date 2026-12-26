@@ -29,11 +29,14 @@ const IA32_CORE_CAPABILITIES: u32 = 0xcf;
 const IA32_MISC_ENABLE: u32 = 0x1a0;
 const IA32_DEBUGCTL: u32 = 0x1d9;
 const IA32_XSS: u32 = 0xda0;
-/// IA32_ARCH_CAPABILITIES's bits that hv clears: 9 to 11, 16, and 23, for controls that it keeps.
-const ARCH_HIDDEN: u64 = 1 << 9 | 1 << 10 | 1 << 11 | 1 << 16 | 1 << 23;
-/// CPUID.(EAX=7,ECX=0):EDX: IA32_CORE_CAPABILITIES exists; and its bit 2, which hv clears.
+/// IA32_ARCH_CAPABILITIES's bits that hv clears: 9 to 11, 16, 22, 23, 32, and 63, for MSRs that it
+/// denies the root.
+const ARCH_HIDDEN: u64 =
+    1 << 9 | 1 << 10 | 1 << 11 | 1 << 16 | 1 << 22 | 1 << 23 | 1 << 32 | 1 << 63;
+/// CPUID.(EAX=7,ECX=0):EDX: IA32_CORE_CAPABILITIES exists; and its bits 0 to 2 and 6, which hv
+/// clears.
 const CORE_CAPABILITIES: u32 = 1 << 30;
-const CORE_HIDDEN: u64 = 1 << 2;
+const CORE_HIDDEN: u64 = 1 << 0 | 1 << 1 | 1 << 2 | 1 << 6;
 /// The IA32_MISC_ENABLE bits that the root can't flip under hv.
 const MISC_LOCKED: [(u64, &str); 3] = [
     (
@@ -49,12 +52,21 @@ const MISC_LOCKED: [(u64, &str); 3] = [
         "flipping IA32_MISC_ENABLE's XD disable (bit 34) raises #GP",
     ),
 ];
-/// IA32_DEBUGCTL's LBR and BTF, the only bits that hv lets the root set, and TR, which it doesn't.
-/// On AMD's processors, it lets the root set BTF alone, since it doesn't virtualize the LBR
-/// records there.
+/// IA32_DEBUGCTL's LBR and BTF, which hv lets the root set, TR, which it doesn't, and the freezes
+/// of the LBRs on a PMI and of the counters in SMM, which it lets the root set where every CPU
+/// takes them. On AMD's processors, it lets the root set BTF alone, since it doesn't virtualize the
+/// LBR records there.
 const DEBUGCTL_LBR: u64 = 1 << 0;
 const DEBUGCTL_BTF: u64 = 1 << 1;
 const DEBUGCTL_TR: u64 = 1 << 6;
+const DEBUGCTL_FREEZE_LBRS_ON_PMI: u64 = 1 << 11;
+const DEBUGCTL_FREEZE_WHILE_SMM: u64 = 1 << 14;
+/// CPUID leaf 0Ah, the PMU's, whose EAX has its version in bits 7:0; CPUID.01H:ECX's bit for
+/// IA32_PERF_CAPABILITIES; and that MSR's bit for the freeze in SMM.
+const LEAF_PMU: u32 = 0xa;
+const PDCM: u32 = 1 << 15;
+const IA32_PERF_CAPABILITIES: u32 = 0x345;
+const PERF_FREEZE_WHILE_SMM: u64 = 1 << 12;
 /// CPUID leaf 0Dh, whose subleaf 1 lists XSAVES in EAX and IA32_XSS's components in ECX and EDX;
 /// and Intel PT's component, which hv hides.
 const LEAF_XSAVE: u32 = 0xd;
@@ -138,11 +150,11 @@ pub fn run(h: &mut Harness) {
 /// controls that it keeps, and writes that it drops or refuses.
 fn view(h: &mut Harness) {
     h.check_under_hv(
-        "IA32_ARCH_CAPABILITIES has bits 9, 10, 11, 16, and 23 clear",
+        "IA32_ARCH_CAPABILITIES has bits 9, 10, 11, 16, 22, 23, 32, and 63 clear",
         || catch::rdmsr(IA32_ARCH_CAPABILITIES).is_ok_and(|caps| caps & ARCH_HIDDEN == 0),
     );
     h.check_under_hv(
-        "IA32_CORE_CAPABILITIES has bit 2 clear, or raises #GP without its CPUID bit",
+        "IA32_CORE_CAPABILITIES has bits 0, 1, 2, and 6 clear, or raises #GP without its CPUID bit",
         || {
             let core = x86::cpuid(7, 0).edx & CORE_CAPABILITIES != 0;
             match catch::rdmsr(IA32_CORE_CAPABILITIES) {
@@ -195,6 +207,20 @@ fn view(h: &mut Harness) {
     h.check_under_hv("setting IA32_DEBUGCTL's TR raises #GP", || {
         raises_gp(IA32_DEBUGCTL, |debugctl| debugctl | DEBUGCTL_TR)
     });
+    for (bit, listed, what) in freezes() {
+        let set = |debugctl| debugctl | bit;
+        if listed && !amd {
+            h.check_under_hv(
+                format_args!("IA32_DEBUGCTL's {what}, which the PMU lists, holds or raises #GP"),
+                || keeps(IA32_DEBUGCTL, set) || raises_gp(IA32_DEBUGCTL, set),
+            );
+        } else {
+            h.check_under_hv(
+                format_args!("setting IA32_DEBUGCTL's {what}, which hv can't offer, raises #GP"),
+                || raises_gp(IA32_DEBUGCTL, set),
+            );
+        }
+    }
     let (loader, what) = if amd {
         (PATCH_LOADER, "a write to PATCH_LOADER doesn't fault")
     } else {
@@ -231,6 +257,26 @@ fn view(h: &mut Harness) {
 /// under SVM, and where hypercalls execute VMMCALL.
 fn amd() -> bool {
     x86::vmmcall()
+}
+
+/// IA32_DEBUGCTL's freezes, each with whether the CPU's PMU lists it (SDM Vol. 3B §20.4.1, §20.4.7)
+/// and its name.
+fn freezes() -> [(u64, bool, &'static str); 2] {
+    let version = x86::cpuid(LEAF_PMU, 0).eax & 0xff;
+    let in_smm = x86::cpuid(1, 0).ecx & PDCM != 0
+        && catch::rdmsr(IA32_PERF_CAPABILITIES).is_ok_and(|caps| caps & PERF_FREEZE_WHILE_SMM != 0);
+    [
+        (
+            DEBUGCTL_FREEZE_LBRS_ON_PMI,
+            version >= 2,
+            "freeze of the LBRs on a PMI",
+        ),
+        (
+            DEBUGCTL_FREEZE_WHILE_SMM,
+            in_smm,
+            "freeze of the counters in SMM",
+        ),
+    ]
 }
 
 /// The PAT with its last entry switched between UC and UC-. No mapping uses it: the boot page

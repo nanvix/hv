@@ -92,7 +92,7 @@ verified, except those marked trusted (see [verification](verification.md)).
 |---|---|---|
 | Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader`, `hvloader-core` |
 | Entry and wiring | Entry (trusted assembly), per-CPU setup, and the glue that composes the components below; its unverified glue is trusted ("hv wiring") | `hv` |
-| Boot | BootInfo validation; the boot-time allocator; the checks of the platform's lock bits and of the x2APIC; Linux boot-protocol setup for the root | `hv-boot` |
+| Boot | BootInfo validation; the boot-time allocator; the checks of the platform's lock bits, of the CPU features that write memory by themselves, and of the x2APIC; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing: the DMAR first, and AMD-Vi's IVRS; the root's ACPI view without either | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
 | Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT and NPT formats, shared with VT-d where they match | `hv-paging` |
@@ -103,12 +103,12 @@ verified, except those marked trusted (see [verification](verification.md)).
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit | `hv-vmx` |
 | SVM backend (M8, in progress) | SVM's capabilities, discovered, and SVM enabled on every CPU; the VMCB's layout, the permission maps, the intercept vectors, each CPU's ASIDs, and the mitigations around guest runs; next, hv-virt's control blocks run with VMRUN, as `hv-vmx` | `hv-svm` |
 | VPs and world switch | VP state, run ownership, state switching, mitigations | `hv-vp` |
-| Guest access | Guest page-table walker; guest-memory access | `hv-guest` |
+| Guest access | Guest page-table walker; guest-memory access; the MOV decoder for the accesses that hv emulates | `hv-guest` |
 | vLAPIC (stage B) | hv-resident virtual LAPIC ([vLAPIC](vlapic.md)) | `hv-vlapic` |
-| Partitions | Partition lifecycle and per-partition policies | `hv-partition` |
+| Partitions | Partition lifecycle and per-partition policies; the root's policies; the [hv-ctl device](hv-ctl.md)'s model | `hv-partition` |
 | Hypercalls | Dispatcher, privilege checks, input and output copies | `hv-hypercall` |
 | SMP | Locks, per-CPU mailboxes, IPIs (NMI kicks, AP start-up); the CPUs that hv runs on, and which of them run root vCPUs; TSC calibration | `hv-smp` |
-| Consoles | Serial and GOP output (trusted, output-only); the log ring | `hv-console` |
+| Consoles | Serial output (trusted, output-only); the text console on the framebuffer, of which only `gop::pixels`, the store, is trusted; the log ring | `hv-console` |
 | Instruction wrappers (trusted) | Specified wrappers for VMX, MSR, port I/O, CR, and XSAVE instructions | `hv-intrinsics` |
 | Shared ABI | Hypercall ABI and boot protocol in plain Rust, shared with the loader and the root; its view for verified crates (type specifications and checked constants) | `hv-abi`, `hv-abi-verus` |
 | Specifications | Trusted hardware models; the abstract model, theorems, and ABI semantics | `hv-hwspec`, `hv-spec` |
@@ -120,7 +120,7 @@ verified, except those marked trusted (see [verification](verification.md)).
 | Azure Linux 4 with `kernel-hv` | The root OS: drivers for all devices, scheduling; the stock kernel rebuilt with Rust enabled |
 | `hvdrv` | Kernel module: `/dev/hv`, memory pinning, deposits, the VP run loop |
 | `libhv`, `hvctl` | A safe Rust API over `/dev/hv`; the management CLI, with one supervised VMM per partition |
-| OpenVMM with `virt_hv` | One VMM process per child: device models, firmware, instruction emulation, user-mode APIC |
+| OpenVMM with `virt_hv` | One VMM process per child: device models, firmware, instruction emulation, and in stage A, the user-mode APIC |
 | `hv-testvmm` | A tiny VMM that runs flat test payloads during bring-up |
 
 **Children:** minimal direct-boot Linux kernels for fast tests; Azure Linux 4 guests booting through UEFI and
@@ -155,7 +155,7 @@ flowchart LR
 | | Boundary | Crossed by | Enforced by | Theorems |
 |---|---|---|---|---|
 | B1 | Child → hv | VM exits | VMX controls, the child's EPT, verified exit handlers, CPUID/MSR policy | T1, T2, T5, T6, T8, T9, T10 |
-| B2 | Child → its VMM | Forwarded exits: port I/O, MMIO, MSRs, Hyper-V calls, HLT | The VMM (trusted, not verified); one process per child | — |
+| B2 | Child → its VMM | Forwarded exits: port I/O, MMIO, MSRs, Hyper-V calls, and in stage A, HLT | The VMM (trusted, not verified); one process per child | — |
 | B3 | Child ↔ child | Nothing: child-to-child sharing is excluded | Separate EPTs built from the ownership table; state switched on every partition change | T1, T5, T6, T10 |
 | B4 | Root → hv | Hypercalls, intercepted instructions | Identity EPT without hv frames, the intercept policy, the verified dispatcher | T2, T3, T7, T9 |
 | B5 | Devices → memory | DMA | The VT-d root identity domain, which leaves out hv frames | T2, T3, T4 |

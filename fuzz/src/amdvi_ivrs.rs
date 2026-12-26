@@ -9,8 +9,8 @@
 //! SysMgt's bound is verified, each value 0 to 3, so the target checks which DeviceIDs the entries
 //! cover against a model of Linux's `init_iommu_from_acpi` (docs/architecture/boot.md, "AMD-Vi
 //! first"), which reads the table's bytes itself:
-//! - it reads the IVHD blocks of the type that hv reads: the highest type of the blocks that
-//!   describe the first block's IOMMU;
+//! - it reads the IVHD blocks of the type that hv reads: the highest type of the blocks at the
+//!   first block's DeviceID;
 //! - ALL covers every DeviceID; SELECT and EXTENDED_SELECT cover their own, and so does ACPI_HID,
 //!   in a type-40h block alone; ALIAS_SELECT covers its own and its alias; SPECIAL covers the
 //!   DeviceID that it names;

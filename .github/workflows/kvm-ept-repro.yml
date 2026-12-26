@@ -1,0 +1,182 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# A reproducer without hv, for a report upstream, of the stale nested EPT translations that map-stress
+# meets where the runner's KVM runs under Hyper-V (docs/ci.md, "The KVM EPT reproducer"). Each job
+# names its runner's CPU and the hypervisor below it, and on an Intel runner builds
+# tests/probes/kvm-stale-ept's KVM selftest in Ubuntu's linux-source package for the runner's kernel
+# version, and runs it three ways. On demand only.
+name: KVM EPT reproducer
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: Jobs, which run two at a time
+        type: choice
+        options: ["4", "8", "12", "16", "20"]
+        default: "8"
+      args:
+        description: More arguments for each run of the selftest, such as -v 8
+        type: string
+        default: ""
+      trace:
+        description: Also trace the runner's KVM MMU through two short runs
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One run at a time, and two jobs at once: the organization's 20 job slots are CI's and the lane's
+# too.
+concurrency:
+  group: kvm-ept-repro
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  repro:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        # 1 to the number of jobs.
+        job: >-
+          ${{ fromJSON('{"4": [1, 2, 3, 4], "8": [1, 2, 3, 4, 5, 6, 7, 8],
+          "12": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+          "16": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+          "20": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]}')[inputs.jobs] }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      # The runner's CPU, the hypervisor below it, which its kernel log names, and its kernel. The
+      # artifact keeps the kernel log's lines on the hypervisor and KVM, and KVM's parameters.
+      - name: The runner
+        id: runner
+        env:
+          JOB: ${{ matrix.job }}
+        run: |
+          vendor=$(grep -m1 '^vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs)
+          model=$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs)
+          below=$(sudo dmesg 2>/dev/null | sed -n 's/.*Hypervisor detected: //p' | head -n 1 || true)
+          out=$RUNNER_TEMP/out
+          mkdir -p "$out"
+          {
+            uname -a
+            echo "$model"
+            sudo dmesg | grep -iE 'hypervisor|hyper-v|kvm' || true
+            sudo grep -r . /sys/module/kvm/parameters /sys/module/kvm_intel/parameters 2>/dev/null || true
+          } >"$out/runner.txt"
+          {
+            echo "### Job $JOB: $model ($vendor), under ${below:-none named}, kernel $(uname -r)"
+            if [[ $vendor != GenuineIntel ]]; then echo "No runs: the selftest needs VMX."; fi
+          } >>"$GITHUB_STEP_SUMMARY"
+          {
+            echo "intel=$([[ $vendor == GenuineIntel ]] && echo true || echo false)"
+            echo "source=linux-source-$(uname -r | cut -d- -f1)"
+            echo "out=$out"
+          } >>"$GITHUB_OUTPUT"
+
+      - if: steps.runner.outputs.intel == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tests/probes/kvm-stale-ept
+          persist-credentials: false
+
+      # GitHub's documented rule that lets the runner's user open /dev/kvm.
+      - name: Enable KVM
+        if: steps.runner.outputs.intel == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install the source of the kernel's version
+        if: steps.runner.outputs.intel == 'true'
+        uses: $/.github/actions/apt-install
+        with:
+          packages: ${{ steps.runner.outputs.source }}
+
+      - name: Build the selftest
+        if: steps.runner.outputs.intel == 'true'
+        env:
+          SOURCE: ${{ steps.runner.outputs.source }}
+        run: |
+          src=$RUNNER_TEMP/linux
+          mkdir -p "$src"
+          tar -xf "/usr/src/$SOURCE.tar.bz2" -C "$src" --strip-components 1
+          make -s -C "$src" headers
+          kvm=$src/tools/testing/selftests/kvm
+          cp tests/probes/kvm-stale-ept/nested_ept_stale_test.c "$kvm/x86/"
+          make -s -C "$kvm" -j"$(nproc)" TEST_GEN_PROGS_x86=x86/nested_ept_stale_test
+          echo "TEST=$kvm/x86/nested_ept_stale_test" >>"$GITHUB_ENV"
+          version=$(dpkg-query --show --showformat='${Version}' "$SOURCE")
+          echo "The selftest, built in $SOURCE $version:" >>"$GITHUB_STEP_SUMMARY"
+
+      # As it comes, with a second vCPU parked in L1, and with the EPT tables in memory that KVM
+      # maps with 4 KiB pages. The selftest ends with a "Stale:" line, and exits with 1 when a round
+      # was stale, but also on a bad argument. Only a run whose line counts no stale round passes: a
+      # skip (exit 4: no VMX or EPT, or no access to /dev/kvm) fails the job too, as it ran nothing.
+      - name: Run the selftest
+        if: steps.runner.outputs.intel == 'true'
+        env:
+          ARGS: ${{ inputs.args }}
+          OUT: ${{ steps.runner.outputs.out }}
+        run: |
+          read -ra args <<<"$ARGS"
+          printf '\n| Run | Result | Stale rounds |\n|---|---|---|\n' >>"$GITHUB_STEP_SUMMARY"
+          failed=0
+          for run in default -p '-s anonymous'; do
+            read -ra flags <<<"${run#default}"
+            log=$OUT/run-${run//[ -]/}.txt
+            status=0
+            "$TEST" "${flags[@]}" "${args[@]}" 2>&1 | tee "$log" || status=$?
+            stale=$(sed -n 's/^Stale: \([0-9]*\) of .*/\1/p' "$log")
+            if ((status == 4)); then
+              result=skipped
+            elif [[ -n $stale ]] && ((status == 0 && stale == 0)); then
+              result=passed
+            elif [[ -n $stale ]] && ((status == 1 && stale > 0)); then
+              result=stale
+            else
+              result="failed ($status)"
+            fi
+            if [[ $result != passed ]]; then failed=1; fi
+            echo "| $run | $result | $(sed -n 's/^Stale: //p' "$log") |" >>"$GITHUB_STEP_SUMMARY"
+          done
+          exit "$failed"
+
+      - name: Trace KVM's MMU
+        if: steps.runner.outputs.intel == 'true' && inputs.trace && !cancelled()
+        env:
+          OUT: ${{ steps.runner.outputs.out }}
+        run: |
+          trace=/sys/kernel/tracing
+          for run in default -p; do
+            read -ra flags <<<"${run#default}"
+            sudo bash -c "echo 0 >$trace/tracing_on; echo >$trace/trace; echo 65536 >$trace/buffer_size_kb"
+            for e in kvmmmu/kvm_mmu_get_page kvmmmu/kvm_mmu_sync_page kvmmmu/kvm_mmu_unsync_page \
+              kvmmmu/kvm_mmu_prepare_zap_page kvm/kvm_page_fault kvm/kvm_exit \
+              kvm/kvm_nested_vmexit_inject hyperv/hyperv_nested_flush_guest_mapping \
+              hyperv/hyperv_nested_flush_guest_mapping_range; do
+              sudo bash -c "echo 1 >$trace/events/$e/enable" || echo "no event $e"
+            done
+            sudo bash -c "echo 1 >$trace/tracing_on"
+            "$TEST" "${flags[@]}" -v 1 -r 4 >"$OUT/traced-${run#-}.txt" 2>&1 || true
+            sudo bash -c "echo 0 >$trace/tracing_on"
+            sudo cat "$trace/trace" | zstd -q -T0 -o "$OUT/kvm-trace-${run#-}.txt.zst"
+          done
+
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kvm-ept-repro-${{ matrix.job }}
+          path: ${{ steps.runner.outputs.out }}
+          if-no-files-found: ignore
+          retention-days: 30

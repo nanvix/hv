@@ -64,22 +64,22 @@ pub open spec fn exception(vector: u64, info1: u64, info2: u64, dr6: u64) -> Dec
 }
 
 /// The exit of a nested page fault with EXITINFO1 `info1` at guest-physical address `gpa`
-/// (§15.25.7, hv-hwspec's `npt::npf_exit_info1`): a malformed table where an entry sets a reserved
-/// bit (RSV), and otherwise a fault of a write (RW), an instruction fetch (ID), or a read. NPF
-/// reports no guest-linear address.
+/// (§15.25.7, hv-hwspec's `npt::npf_exit_info1`): a fault of a write (RW), an instruction fetch
+/// (ID), or a read. NPF reports no guest-linear address. Bit 32 says that the fault hit the
+/// access's final guest-physical address, and bit 33 that it hit a guest page table's, during the
+/// guest's walk. RSV says that a reserved bit is set: in an entry of the nested tables, or in the
+/// address itself, as AMD's processors report one that they refuse in a guest's page fault.
 pub open spec fn nested_fault(info1: u64, gpa: u64) -> Decoded {
-    if info1 & 8 != 0 {
-        Decoded::Exit(Exit::NestedMisconfig { gpa })
-    } else {
-        let (write, execute) = (info1 & 2 != 0, info1 & 0x10 != 0);
-        Decoded::Exit(
-            Exit::NestedFault {
-                gpa,
-                access: Rights { read: !write && !execute, write, execute },
-                linear: None,
-            },
-        )
-    }
+    let (write, execute) = (info1 & 2 != 0, info1 & 0x10 != 0);
+    Decoded::Exit(
+        Exit::NestedFault {
+            gpa,
+            access: Rights { read: !write && !execute, write, execute },
+            linear: None,
+            final_translation: info1 & 0x1_0000_0000 != 0,
+            reserved: info1 & 8 != 0,
+        },
+    )
 }
 
 /// The SVM instructions, and RDPRU and INVLPGB, which hv hides from every guest: their intercepts
@@ -109,8 +109,8 @@ pub open spec fn fetched(code: u64) -> bool {
 /// physical interrupt, NMI, or INIT, a window that the events report (`events::window_exit`), a
 /// shutdown, which is a triple fault, a nested page fault (`nested_fault`), or an instruction that
 /// hv hides (`hidden`); the decoding of the other intercepted instructions (`fetched`); another
-/// entry after an SMI; and otherwise an unsupported exit, of an intercept that hv never sets or of
-/// VMEXIT_INVALID.
+/// entry after an SMI, a child's; and otherwise an unsupported exit, of an intercept that hv never
+/// sets or of VMEXIT_INVALID.
 pub open spec fn decode(code: u64, info1: u64, info2: u64, dr6: u64) -> Decoded {
     if exception_exit(code) {
         exception((code - VMEXIT_EXCP0) as u64, info1, info2, dr6)

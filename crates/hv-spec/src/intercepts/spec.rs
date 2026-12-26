@@ -55,9 +55,12 @@ pub spec const CONFIG_DATA: nat = 0xcfc;
 
 /// HWCR's bits that hv relies on (AMD64 APM Vol. 2 §3.2.10, and AMD's PPRs): SmmLock (bit 0) and
 /// SmmPgCfgLock (bit 33), which lock SMM's configuration; McStatusWrEn (bit 18), which lets
-/// software write the machine-check banks' status; LockTscToCurrentP0 (bit 21), which changes the
-/// TSC's rate; and ReportSameFpWidth (bit 40), which changes what CPUID reports to hv.
-pub spec const HWCR_PINNED: u64 = 0x102_0024_0001;
+/// software write the machine-check banks' status; IoCfgGpFault (bit 20), which makes accesses to
+/// ports 0CF8H to 0CFFH raise #GP, among them hv's own to the reset register, 0CF9H, after a fatal
+/// error, and to PCI's configuration ports, for the root; LockTscToCurrentP0 (bit 21), which
+/// changes the TSC's rate; and MonMwaitDis (bit 9) and ReportSameFpWidth (bit 40), which change
+/// what CPUID reports to hv.
+pub spec const HWCR_PINNED: u64 = 0x102_0034_0201;
 
 /// The bits of MSR `msr` that the root can't change, since hv relies on them, or 0 for an MSR whose
 /// bits hv doesn't pin:
@@ -126,7 +129,9 @@ pub open spec fn msr_handling(
 /// - the MSRs that point the processor at memory by a physical address, or by a linear address
 ///   that stays in effect while hv runs, so that the root's address space doesn't confine the
 ///   processor's accesses: the debug store (IA32_DS_AREA, 600H), PEBS (3F1H to 3F7H), Processor
-///   Trace (560H to 58FH), and hardware feedback (17D0H to 17D2H);
+///   Trace (560H to 58FH), hardware feedback (17D0H to 17D2H), and Remote Action Requests (EDH to
+///   F0H; SDM Vol. 4, Table 2-52, and Intel's white paper 341431), with which a processor does what
+///   another one asks, such as a TLB flush, and writes its answer at the physical address in EEH;
 /// - the range registers and memory encryption, which change how memory decodes: the SMRRs and
 ///   PRMRRs (1F2H to 1F5H), and TME's activation and exclusion range (982H to 984H);
 /// - AMD's (AMD64 APM Vol. 2, Table A-1, and AMD's PPRs): TSC_RATIO (C000_0104H), which scales the
@@ -139,13 +144,14 @@ pub open spec fn msr_handling(
 ///   SMM_CTL, VM_HSAVE_PA, SVM_KEY, SMM_KEY, Local_SMI_Status, and the AVIC doorbell (C001_0114H to
 ///   C001_011BH), which belong to SVM and SMM or send an interrupt to another core; VMPAGE_FLUSH
 ///   (C001_011EH), and SEV's and SNP's (C001_0130H to C001_013AH), among them the RMP's base, end,
-///   and configuration, and SNP's wake-up ICR; and the CPUID overrides (C001_1004H and C001_1005H),
+///   and configuration, and SNP's wake-up ICR; and the CPUID overrides (C001_1002H to C001_1005H),
 ///   which change what CPUID reports to hv.
 pub open spec fn sealed(msr: nat) -> bool {
     ||| msr == 0x1b
     ||| msr == 0x3a
     ||| msr == 0x79
     ||| msr == 0x9b
+    ||| 0xed <= msr <= 0xf0
     ||| msr == 0x600
     ||| 0x3f1 <= msr <= 0x3f7
     ||| 0x560 <= msr <= 0x58f
@@ -163,7 +169,7 @@ pub open spec fn sealed(msr: nat) -> bool {
     ||| 0xc001_0111 <= msr <= 0xc001_011b
     ||| msr == 0xc001_011e
     ||| 0xc001_0130 <= msr <= 0xc001_013a
-    ||| 0xc001_1004 <= msr <= 0xc001_1005
+    ||| 0xc001_1002 <= msr <= 0xc001_1005
 }
 
 /// The MTRRs (SDM Vol. 3A §13.11): the variable ranges (200H to 21FH), the fixed ranges (250H,
@@ -228,11 +234,12 @@ pub open spec fn byte(value: u32, k: nat) -> u32
     (value >> ((k * 8) as u32)) & 0xff
 }
 
-/// Whether hv drops the root's write of `value`, `size` bytes at port `port`, since it would put
-/// the platform to sleep in a state that resumes without hv: it writes the second byte of a PM1
-/// control register with SLP_EN set and a sleep type other than the register's S5 (`sleeps`), or
-/// its byte at the policed SMI command port is the S4BIOS request. hv raises #GP for string I/O to
-/// a policed port and for any access that wraps past port FFFFh, and forwards every other access.
+/// Whether hv drops the root's write of `value`, `size` bytes at port `port`, since it could put
+/// the platform to sleep in a state that resumes without hv: it writes the first or second byte of
+/// a PM1 control register with SLP_EN set and a sleep type other than the register's S5
+/// (`sleeps`), or its byte at the policed SMI command port is the S4BIOS request. hv raises #GP for
+/// string I/O to a policed port and for any access that wraps past port FFFFh, and forwards every
+/// other access.
 pub open spec fn refused(i: RootIntercepts, port: nat, size: nat, value: u32) -> bool {
     ||| exists|k: int|
         #![trigger i.pm1[k]]
@@ -244,15 +251,24 @@ pub open spec fn refused(i: RootIntercepts, port: nat, size: nat, value: u32) ->
 }
 
 /// Whether the write of `value`, `size` bytes at port `port`, asks PM1 control register `r` for a
-/// sleep state other than its S5: it writes the register's second byte, with SLP_EN (bit 5) set
-/// and another sleep type (SLP_TYP, bits 4:2).
+/// sleep state other than its S5: it writes the register's first or second byte, with SLP_EN
+/// (bit 5) set and another sleep type (SLP_TYP, bits 4:2). A PM1 control register has them in its
+/// second byte (ACPI 6.5 §4.8.3.2.1). A sleep control register, which is one byte, has them at the
+/// same bits (§4.8.3.7), with PM1a's sleep types (§7.4.2), and a FADT may name either of PM1a's two
+/// bytes as one. In the PM1 control register's own first byte, bit 5 is reserved and reads as 0
+/// (§4.6.1).
 pub open spec fn sleeps(r: Pm1, port: nat, size: nat, value: u32) -> bool {
-    let control = r.port + 1;
-    let b = byte(value, (control - port) as nat);
     &&& r.len >= 2
+    &&& asks(r.port, r.s5, port, size, value) || asks(r.port + 1, r.s5, port, size, value)
+}
+
+/// Whether the write of `value`, `size` bytes at port `port`, writes the byte at port `control` with
+/// SLP_EN (bit 5) set and a sleep type (SLP_TYP, bits 4:2) other than `s5`.
+pub open spec fn asks(control: nat, s5: Option<nat>, port: nat, size: nat, value: u32) -> bool {
+    let b = byte(value, (control - port) as nat);
     &&& port <= control < port + size
     &&& b & 0x20 != 0
-    &&& !(r.s5 matches Some(t) && ((b >> 2u32) & 0x7) as nat == t)
+    &&& !(s5 matches Some(t) && ((b >> 2u32) & 0x7) as nat == t)
 }
 
 /// A delivery mode of an IPI (SDM Vol. 3A §13.6.1).
@@ -276,8 +292,9 @@ pub struct PhysicalIpi {
 /// writes, where `root` holds the x2APIC IDs of the processors that run root vCPUs: none is an
 /// INIT or a SIPI, which could start a processor outside hv's control, and each reaches only
 /// processors in `root`, never a parked SMT sibling. hv turns the root's INITs and SIPIs into
-/// signals to root vCPUs instead (`exit::Exit::Init` and `exit::Exit::Sipi`); an SMI goes to the
-/// firmware's SMM handler.
+/// signals to root vCPUs instead (`exit::Exit::Init` and `exit::Exit::Sipi`). This allows an SMI,
+/// which only runs the firmware's handler, but hv sends none for the root (hv-vp's
+/// `icr::proofs::lemma_kind`).
 pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> bool) -> bool {
     forall|k: int|
         #![trigger sends[k]]
@@ -305,20 +322,21 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
 ///   port, if it has one, so the root can put the platform to sleep only in S5, soft-off.
 /// - The port policy hides every IOMMU that is a PCI function (`config_hidden`), so the root can't
 ///   reach the configuration space of an IOMMU that hv owns through the configuration ports.
-/// - Under VMX, the root can't set CR4.VMXE, CR4.SMXE, or CR4.UINTR, and VMX instructions and
-///   GETSEC raise #UD. Under SVM, the processor's EFER.SVME stays set while the root reads and
-///   writes its own, the root can't set CR4.CET, whose state v0 doesn't switch there, and the SVM
-///   instructions and INVLPGB raise #UD. Each backend's conjuncts name only its own state: the
-///   other vendor's instructions and bits are #UD or reserved on the processor itself.
+/// - Under VMX, the root can't set CR4.VMXE, CR4.SMXE, or CR4.UINTR, and VMX instructions, GETSEC,
+///   and ENCLS where hv intercepts it raise #UD. Under SVM, the processor's EFER.SVME stays set
+///   while the root reads and writes its own, the root can't set CR4.CET, whose state v0 doesn't
+///   switch there, and the SVM instructions and INVLPGB raise #UD. Each backend's conjuncts name
+///   only its own state: the other vendor's instructions and bits are #UD or reserved on the
+///   processor itself.
 ///
 /// Where a conjunct names a handling, `Contained` is stricter and does too.
 ///
 /// `confines` checks only each handling's kind. What a handling means is an obligation on hv's
 /// code: hv-partition proves that the root's MSR and port policies do what their handlings say,
 /// the configuration ports' included (`config_hidden`), and hv-vp proves that the IPIs of its ICR
-/// emulation meet `ipi_confined`, which `Ipi` stands for. Until those proofs land, T3's conjuncts
-/// about them rest on them. It's opaque, so the proofs that carry the invariant don't see its
-/// quantifiers; the ones that need them reveal it.
+/// emulation meet `ipi_confined`, which `Ipi` stands for. T3's conjuncts about them rest on those
+/// proofs. It's opaque, so the proofs that carry the invariant don't see its quantifiers; the ones
+/// that need them reveal it.
 #[verifier::opaque]
 pub open spec fn confines(i: RootIntercepts, backend: Backend) -> bool {
     &&& i.msr_default is Contained

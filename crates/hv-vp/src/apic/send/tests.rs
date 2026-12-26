@@ -79,13 +79,17 @@ fn an_owned_fixed_receiver_reports_acceptance_not_an_irr_change() {
     let mut l = x2apic();
     l.activity = Activity::Halted;
     assert_eq!(vmm_fixed(&mut l, 0x41, false), Some(Activity::Halted));
-    let pending = l.state();
+    let pending = l.state(0);
     assert_eq!(vmm_fixed(&mut l, 0x41, false), Some(Activity::Halted));
-    assert_eq!(l.state(), pending);
+    assert_eq!(l.state(0), pending);
     assert!(l.vlapic.wrmsr(0x80f, 0xff).is_some());
-    let disabled = l.state();
+    let disabled = l.state(0);
     assert_eq!(vmm_fixed(&mut l, 0x41, true), None);
-    assert_eq!(l.state(), disabled, "a named drop does not set the TMR bit");
+    assert_eq!(
+        l.state(0),
+        disabled,
+        "a named drop does not set the TMR bit"
+    );
 }
 
 #[test]

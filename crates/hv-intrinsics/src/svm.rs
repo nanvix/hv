@@ -12,12 +12,13 @@
 //! fatal.
 //!
 //! The wrappers are in [`crate::hardware`], with every other privileged instruction's and the
-//! model of what each one does.
+//! model of what each one does. Only the files that docs/TRUSTED.md lists may use `vmrun_guest`
+//! ("Restricted names"), so this module doesn't re-export it.
 
 use core::sync::atomic::AtomicBool;
 use vstd::prelude::*;
 
-pub use crate::hardware::{clgi, vmrun, vmsave};
+pub use crate::hardware::{clgi, vmsave};
 
 verus! {
 
@@ -39,8 +40,8 @@ pub struct Gprs {
     pub regs: [u64; 16],
 }
 
-/// What `vmrun` does around a guest's run beside switching its general-purpose registers and the
-/// state that VMLOAD and VMSAVE move: the mitigations of speculative-execution attacks across
+/// What `vmrun_guest` does around a guest's run beside switching its general-purpose registers and
+/// the state that VMLOAD and VMSAVE move: the mitigations of speculative-execution attacks across
 /// VMRUN and #VMEXIT that hv chose for the processor and the guest, and the guest's IA32_DEBUGCTL.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -53,7 +54,10 @@ pub struct Switch {
     pub host_spec_ctrl: u64,
     /// The guest's IA32_DEBUGCTL, with `debugctl`: the entry loads it, and the exit saves the
     /// guest's value here and loads hv's, 0, back. The guest's writes to the MSR exit, so only its
-    /// #DBs change the value, each by clearing BTF (APM Vol. 2 §13.1.6.2).
+    /// #DBs change the value: a delivered #DB, an injected one included, clears BTF (APM Vol. 2
+    /// §13.1.6.2, §15.20). §15.12.2 is silent on the MSR for a #DB that hv intercepts, but none runs
+    /// with BTF loaded: the root intercepts #DB only while hv's own single step is armed, which
+    /// loads BTF clear and so switches nothing, and a child's value is 0.
     pub guest_debugctl: u64,
     /// The selector that VERW checks, with `verw`: one of hv's GDT's. The trampoline clears its
     /// table indicator, since VERW runs with the guest's LDTR loaded. Any GDT selector works, and a

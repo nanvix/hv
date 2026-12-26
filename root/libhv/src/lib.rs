@@ -92,7 +92,11 @@ impl Hv {
 
     /// Creates a child partition, in setup. When hv already holds as many partitions as it can,
     /// this fails with hv's `NO_RESOURCES` (hvdrv's `ENOSPC`), and the error says that the
-    /// partition limit is reached.
+    /// partition limit is reached. While any of the root's cores has two threads online, hvdrv
+    /// takes the calling thread's core-scheduling cookie for the partition's, and fails with
+    /// `EPERM` if the thread has none, or if another partition has it (docs/hvdrv.md, "SMT
+    /// siblings"): the partition's VPs then run only on threads with that cookie, which the threads
+    /// that this one starts inherit.
     pub fn create_partition(&self) -> Result<Partition> {
         Partition::create(&self.device, 0)
     }

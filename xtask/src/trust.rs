@@ -282,19 +282,27 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         misplaced == 0 && unused.is_empty() && repeated_sites.is_empty() && unread.is_empty(),
         "only the files that docs/TRUSTED.md's \"Restricted names\" table lists may use a \
          restricted name. T8 rests on its review fact that only hv-vmx's checked path executes \
-         VMWRITE, VMLAUNCH, and VMRESUME: write the VMCS and enter guests through hv_vmx::run \
-         instead of each UNLISTED use, and rename each UNLISTED symbol that rustc doesn't \
-         mangle, or list its file in the table, a trusted-base change that needs the \
-         orchestrator's approval; fix or remove each STALE site, and each DUPLICATE one; and \
-         keep hv's binaries' code where the report reads it: replace each UNREAD include! with a \
-         module, declare each UNREAD module among a module's items, use each UNREAD assembly \
-         macro under its own name, write out as string literals the assembly that each UNREAD \
-         template or directive brings in, write out each UNREAD word that assembly pastes \
-         together, without .altmacro, .mri, ##, or a line that ends with a backslash, rename each \
-         symbol that rustc doesn't mangle whose name holds an UNREAD directive or such a word, \
-         write out each UNREAD symbol's name, the item that it names, and each UNREAD extern block \
-         rather than have a macro or a metavariable give them, and move each UNREAD #![no_mangle] \
-         out of its item, and each UNREAD no_mangle out of a macro's arguments"
+         VMWRITE, VMLAUNCH, and VMRESUME, and makes no other VMCS current in between, and that \
+         only hv-svm's Block::run_raw executes VMRUN, T6 on the one that while hv runs guests, \
+         only the switch between them writes a register that hv must switch in software, T1 on the \
+         one that TranslateGva's walk loads a word of RAM only where the child's address space maps \
+         it, and T4 on the one that hv's run loop makes each CPU's only slot for its checks before \
+         an entry, and that only hv-svm's run takes a check back from a loan of it: write the VMCS \
+         and enter guests through hv_vmx::run or hv-svm's Runner, leave CR2 and the debug registers \
+         alone, read a child's page tables through hv-partition's SpaceMemory, and make a check of \
+         the CPU's own before each entry, in the run loop's slot, instead of each UNLISTED use, \
+         and rename each UNLISTED symbol that rustc doesn't mangle, or list its file in the table, \
+         a trusted-base change that needs the orchestrator's approval; fix or remove each STALE \
+         site, and each DUPLICATE one; and keep hv's binaries' code where the report reads it: \
+         replace each UNREAD include! with a module, declare each UNREAD module among a module's \
+         items, use each UNREAD assembly macro under its own name, write out as string literals \
+         the assembly that each UNREAD template or directive brings in, write out each UNREAD word \
+         that assembly pastes together, a register's number among them, without .altmacro, .mri, \
+         ##, or a line that ends with a backslash, rename each symbol that rustc doesn't mangle \
+         whose name holds an UNREAD directive or such a word, write out each UNREAD symbol's name, \
+         the item that it names, and each UNREAD extern block rather than have a macro or a \
+         metavariable give them, and move each UNREAD #![no_mangle] out of its item, and each \
+         UNREAD no_mangle out of a macro's arguments"
     );
     ensure!(
         unlisted_instructions == 0 && unexecuted.is_empty() && repeated_executors.is_empty(),

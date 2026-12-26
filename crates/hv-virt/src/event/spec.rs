@@ -72,6 +72,16 @@ pub open spec fn debug_pending(pending: u64, dr7: u64) -> bool {
     pending & (0x10 | enabled_breakpoints(dr7)) != 0
 }
 
+/// `interrupt` if CR8, `cr8`, is below its class, its vector's bits 7:4 (hv-spec's
+/// `exit::above_cr8`), and `None` otherwise. If CR8 holds back the pending interrupt with the
+/// highest vector, it holds back every other one too, since none has a higher class.
+pub open spec fn above_cr8(interrupt: Option<u8>, cr8: u8) -> Option<u8> {
+    match interrupt {
+        Some(vector) if cr8 < vector / 16 => interrupt,
+        _ => None,
+    }
+}
+
 /// hv's view of what waits for VP `vp` (a pending NMI `nmi`, the pending interrupt `interrupt`, and
 /// the VP's interruptibility `state`) picks the event that hv-spec's events put first: every event
 /// that waits has an x86 vector and isn't the VMM's PIC's (stage A), an NMI that hv won't inject
@@ -192,6 +202,119 @@ pub open spec fn agrees(state: Interruptibility, regs: Regs, activity: Activity)
         f.vector != 2 && f.vector < 256 && state.can_take(
             Injection::Interrupt { vector: f.vector as u8 },
         ) ==> model::can_take(regs, activity, f)
+}
+
+/// The TLFS pending interruption of type `kind`, with `vector` and instruction length `insn_len`,
+/// and no error code.
+pub open spec fn event_bits(kind: u64, vector: u8, insn_len: u8) -> u64 {
+    1u64 | (kind << 1u64) | (((insn_len & 0xf) as u64) << 5u64) | ((vector as u64) << 16u64)
+}
+
+/// The TLFS pending interruption of type `kind`, with `vector`, error code `error_code`, and
+/// instruction length `insn_len`.
+pub open spec fn pending_bits(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8) -> u64 {
+    match error_code {
+        Some(code) => event_bits(kind, vector, insn_len) | 0x10u64 | ((code as u64) << 32u64),
+        None => event_bits(kind, vector, insn_len),
+    }
+}
+
+/// The TLFS pending-interruption value of delivery `redo`, which the VP's next entry makes first:
+/// a software exception is privileged (type 5) for vector 1, INT1, as VMX encodes it.
+pub open spec fn interruption(redo: Option<Injection>) -> u64 {
+    match redo {
+        None => 0,
+        Some(Injection::Interrupt { vector }) => pending_bits(0, vector, None, 0),
+        Some(Injection::Nmi) => pending_bits(2, 2, None, 0),
+        Some(Injection::Exception { vector, error_code }) => pending_bits(3, vector, error_code, 0),
+        Some(Injection::Software { vector, insn_len, exception }) => pending_bits(
+            if !exception {
+                4
+            } else if vector == 1 {
+                5
+            } else {
+                6
+            },
+            vector,
+            None,
+            insn_len,
+        ),
+    }
+}
+
+/// The event whose delivery IDT-vectoring information `info` reports cut short (VMX's format,
+/// Intel SDM Vol. 3C §30.2.4), with error code `error_code` and, for a software interrupt or
+/// exception, instruction length `insn_len`: none unless `info` is valid (bit 31), and none for
+/// the interruption types that the information doesn't use (1 and 7, bits 10:8). An exception
+/// (type 3) has its error code where bit 11 is set. hv-spec decodes the information so
+/// (`exit::cut_short`, `proofs::lemma_vectored`), and a backend reports it so (hv-virt's
+/// `exit::ExitInfo::reports`).
+pub open spec fn vectored(info: u32, error_code: u32, insn_len: u8) -> Option<Injection> {
+    let vector = (info & 0xff) as u8;
+    if info & 0x8000_0000 == 0 {
+        None
+    } else {
+        match (info >> 8u32) & 7 {
+            0 => Some(Injection::Interrupt { vector }),
+            2 => Some(Injection::Nmi),
+            3 => Some(
+                Injection::Exception {
+                    vector,
+                    error_code: if info & 0x800 != 0 {
+                        Some(error_code)
+                    } else {
+                        None
+                    },
+                },
+            ),
+            4 => Some(Injection::Software { vector, insn_len, exception: false }),
+            5 | 6 => Some(Injection::Software { vector, insn_len, exception: true }),
+            _ => None,
+        }
+    }
+}
+
+/// The IDT-vectoring information and error code, in VMX's format, that report the delivery of `i`
+/// cut short, which `vectored` decodes back (`proofs::lemma_encoded`): none, an external interrupt
+/// (type 0), an NMI (type 2, vector 2), a hardware exception (type 3, with bit 11 for an error
+/// code), or a software interrupt (type 4) or exception (type 6).
+pub open spec fn encoded(i: Option<Injection>) -> (u32, u32) {
+    match i {
+        None => (0, 0),
+        Some(Injection::Interrupt { vector }) => (0x8000_0000u32 | vector as u32, 0),
+        Some(Injection::Nmi) => (0x8000_0202u32, 0),
+        Some(Injection::Exception { vector, error_code }) => match error_code {
+            Some(code) => (0x8000_0b00u32 | vector as u32, code),
+            None => (0x8000_0300u32 | vector as u32, 0),
+        },
+        Some(Injection::Software { vector, exception, .. }) => (
+            if exception {
+                0x8000_0600u32
+            } else {
+                0x8000_0400u32
+            } | vector as u32,
+            0,
+        ),
+    }
+}
+
+/// The instruction length that an exit reports where it cut the delivery of `i` short and hv
+/// completes no instruction (hv-virt's `exit::ExitInfo::reportable`): a software event's, as far
+/// as its pending interruption holds it (`event_bits`), and 0 otherwise.
+pub open spec fn cut_len(i: Option<Injection>) -> u8 {
+    match i {
+        Some(Injection::Software { insn_len, .. }) => insn_len & 0xf,
+        _ => 0,
+    }
+}
+
+/// A software event's instruction length fits the 4 bits that its pending interruption gives it
+/// (`event_bits`), as an instruction's length does (at most 15 bytes). Every other event fits.
+pub open spec fn len_fits(i: Option<Injection>) -> bool {
+    match i {
+        Some(Injection::Software { insn_len, .. }) => insn_len < 16,
+        _ => true,
+    }
 }
 
 } // verus!

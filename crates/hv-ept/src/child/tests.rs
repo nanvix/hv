@@ -430,8 +430,13 @@ const FETCH: Rights = Rights {
     execute: true,
 };
 
+/// What [`fault_in`] says of an access.
+fn fault<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> Fault {
+    fault_in::<F, L>(mem, root, gpa, access).0
+}
+
 fn fault_says_what_the_tables_make_of_an_access<F: Observe>() {
-    let fault = fault_in::<F, DirectLoad>;
+    let fault = fault::<F, DirectLoad>;
     let mut pool = Pool::new(4);
     let mut ept = pool.child::<F>(true).unwrap();
     let (loads, root) = (pool.loads(), ept.root());
@@ -450,7 +455,7 @@ fn fault_says_what_the_tables_make_of_an_access<F: Observe>() {
 }
 
 fn fault_walks_both_forms_of_a_large_page<F: Observe>() {
-    let fault = fault_in::<F, DirectLoad>;
+    let fault = fault::<F, DirectLoad>;
     for large_leaves in [true, false] {
         let mut pool = Pool::new(4);
         let mut ept = pool.child_with::<F>(true, large_leaves).unwrap();
@@ -508,7 +513,7 @@ fn a_map_after_the_walks_last_load_leaves_the_page_unmapped<F: Observe>() {
     ept.map(&mut pool, 6, 0x1235, RW).unwrap();
     let (loads, root) = (pool.loads(), ept.root());
     let racing = Racing::new(loads, 4, || ept.map(&mut pool, 5, 0x1234, RW).unwrap());
-    assert_eq!(fault_in::<F, _>(&racing, root, 0x5000, R), Fault::Unmapped);
+    assert_eq!(fault::<F, _>(&racing, root, 0x5000, R), Fault::Unmapped);
     assert_eq!(racing.count.get(), 4);
     drop(racing);
     assert_eq!(ept.lookup(5), Some((0x1234, RW)));
@@ -525,7 +530,7 @@ fn an_unmap_after_the_walks_last_load_leaves_the_access_allowed<F: Observe>() {
     let racing = Racing::new(loads, 4, || {
         ept.unmap(&mut pool, 5).unwrap();
     });
-    assert_eq!(fault_in::<F, _>(&racing, root, 0x5000, R), Fault::Allowed);
+    assert_eq!(fault::<F, _>(&racing, root, 0x5000, R), Fault::Allowed);
     assert_eq!(racing.count.get(), 4);
     drop(racing);
     assert_eq!(ept.lookup(5), None);
@@ -542,7 +547,7 @@ fn an_unmap_that_prunes_the_walks_table_leaves_the_page_unmapped<F: Observe>() {
     let racing = Racing::new(loads, 3, || {
         ept.unmap(&mut pool, 5).unwrap();
     });
-    assert_eq!(fault_in::<F, _>(&racing, root, 0x5000, R), Fault::Unmapped);
+    assert_eq!(fault::<F, _>(&racing, root, 0x5000, R), Fault::Unmapped);
     assert_eq!(racing.count.get(), 4);
     drop(racing);
     assert_eq!((ept.lookup(5), pool.used()), (None, 1));
@@ -552,7 +557,7 @@ fn an_unmap_that_prunes_the_walks_table_leaves_the_page_unmapped<F: Observe>() {
 /// the access needs counts, read too. NPT has no such page, since a present page there is readable.
 #[test]
 fn an_execute_only_ept_page_denies_reads() {
-    let fault = fault_in::<Ept, DirectLoad>;
+    let fault = fault::<Ept, DirectLoad>;
     let mut pool = Pool::new(4);
     let mut ept = pool.child::<Ept>(true).unwrap();
     ept.map(&mut pool, 5, 0x1234, RWX).unwrap();
@@ -572,8 +577,13 @@ fn an_execute_only_ept_page_denies_reads() {
     assert_eq!(fault(&loads, root, 0x5000, FETCH), Fault::Allowed);
 }
 
+/// What [`lookup_in`] finds at an address.
+fn lookup<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64) -> Option<(u64, F::Attrs)> {
+    lookup_in::<F, L>(mem, root, gpa).0
+}
+
 fn lookup_finds_the_address_and_the_attributes<F: Observe>() {
-    let lookup = lookup_in::<F, DirectLoad>;
+    let lookup = lookup::<F, DirectLoad>;
     let mut pool = Pool::new(4);
     let mut ept = pool.child::<F>(true).unwrap();
     let (loads, root) = (pool.loads(), ept.root());
@@ -589,7 +599,7 @@ fn lookup_finds_the_address_and_the_attributes<F: Observe>() {
 }
 
 fn lookup_walks_both_forms_of_a_large_page<F: Observe>() {
-    let lookup = lookup_in::<F, DirectLoad>;
+    let lookup = lookup::<F, DirectLoad>;
     for large_leaves in [true, false] {
         let mut pool = Pool::new(4);
         let mut ept = pool.child_with::<F>(true, large_leaves).unwrap();

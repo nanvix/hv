@@ -10,6 +10,8 @@ use vstd::prelude::*;
 use crate::root::Run;
 
 #[cfg(verus_only)]
+use crate::root::proofs::lemma_frames_between;
+#[cfg(verus_only)]
 use crate::root::spec::size;
 #[cfg(verus_only)]
 use hv_hwspec::memtype::{fixed_range_type, mtrr_memory_type, mtrr_type, variable_range_maps};
@@ -305,10 +307,12 @@ fn fixed_end(pa: u64) -> (e: u64)
 
 /// The end of the addresses from `pa` that variable range `n`, valid and with a mask that selects
 /// some bit of `field`, maps exactly when it maps `pa`. With a contiguous mask, as every range of a
-/// power-of-two size has, the range is one aligned block in each period of 2^MAXPHYADDR bytes, into
-/// which addresses fold, so this is where the block next starts or ends: a small range then cuts
-/// runs only at its own edges. Otherwise, it's the end of the aligned block of the size that the
-/// mask's lowest bit selects.
+/// power-of-two size has, the range is one aligned block in each period of addresses that agree
+/// above the mask's highest bit, into which addresses fold, so this is where the block next starts
+/// or ends: a small range then cuts runs only at its own edges. The period is 2^MAXPHYADDR bytes
+/// where the mask reaches that far, and shorter where the root sees fewer address bits than the
+/// processor has, and so writes a shorter mask. Otherwise, it's the end of the aligned block of the
+/// size that the mask's lowest bit selects.
 fn range_end(m: &MtrrValues, field: u64, n: usize, pa: u64) -> (e: u64)
     requires
         13 <= m.maxphyaddr <= 52,
@@ -329,8 +333,11 @@ fn range_end(m: &MtrrValues, field: u64, n: usize, pa: u64) -> (e: u64)
     let (base, mask) = m.variable[n];
     let mm = mask & field;
     let below = (mm - 1) & !mm;
-    let top = field | 0xfff;
-    if mm | below != top {
+    let top = mm | below;
+    proof {
+        proofs::lemma_top(mask, field, m.maxphyaddr);
+    }
+    if top & (top + 1) != 0 {
         proof {
             proofs::lemma_block_end(pa, mask, field, m.maxphyaddr);
             assert forall|x: u64| pa <= x < (pa | below) + 1 implies #[trigger] spec::maps_at(
@@ -357,11 +364,11 @@ fn range_end(m: &MtrrValues, field: u64, n: usize, pa: u64) -> (e: u64)
         period + top + 1
     };
     proof {
-        proofs::lemma_fold(pa, pa, base, mask, field, m.maxphyaddr);
+        proofs::lemma_fold(pa, pa, base, mask, field);
         proofs::lemma_in_block(off, start, mm, top);
         assert forall|x: u64| pa <= x < e implies #[trigger] spec::maps_at(m@, n as int, x)
             == spec::maps_at(m@, n as int, pa) by {
-            proofs::lemma_fold(x, pa, base, mask, field, m.maxphyaddr);
+            proofs::lemma_fold(x, pa, base, mask, field);
             proofs::lemma_in_block((x - period) as u64, start, mm, top);
         }
     }
@@ -539,6 +546,9 @@ pub fn run_at(m: &MtrrValues, region: &Region, start: u64) -> (r: Run)
                 }
             }
         }
+    }
+    proof {
+        lemma_frames_between(start, next);
     }
     Run { start, pages: (next - start) / 0x1000, memtype: t }
 }

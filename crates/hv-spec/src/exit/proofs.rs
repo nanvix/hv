@@ -6,11 +6,11 @@ use vstd::prelude::*;
 use hv_abi_verus::hypercall::status;
 use hv_hwspec::lapic::access::{Apic, write_allows};
 use hv_hwspec::lapic::local::error_allows;
-use hv_hwspec::lapic::regs::x2apic_reg;
+use hv_hwspec::lapic::regs::{x2apic_reg, xapic_reg};
 
 use super::flush::*;
 use super::*;
-use crate::abi::apic::{VERSION, apic_of, base, deadline, irr, pending, vlapic_events};
+use crate::abi::apic::{VERSION, apic_of, base, count, deadline, irr, pending, vlapic_events};
 use crate::invariant::*;
 use crate::state::proofs::*;
 
@@ -303,6 +303,7 @@ pub proof fn lemma_written_irr(events: Set<Event>, a: Apic, v: VpRef)
 pub proof fn lemma_eoi_events(
     vp: Vp,
     v: VpRef,
+    now: nat,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
@@ -313,6 +314,8 @@ pub proof fn lemma_eoi_events(
             apic_of(vp),
             base(vp.regs),
             deadline(vp.regs),
+            count(vp.regs),
+            now,
             maxphyaddr,
             access,
             operand,
@@ -329,6 +332,19 @@ pub proof fn lemma_eoi_events(
             let r = x2apic_reg(VERSION, msr as u32)->0;
             let mid = choose|mid: Apic| #[trigger]
                 write_allows(a, mid, r, true, operand, result->effect) && error_allows(
+                    a.ints.errors,
+                    mid,
+                    b,
+                );
+            assert(r is Eoi);
+            assert(hv_hwspec::lapic::eoi(a.ints).0.irr == a.ints.irr);
+            assert(b == mid);
+            assert(b.ints.irr == irr(vp.events));
+        },
+        ApicAccess::Page { index, .. } => {
+            let r = xapic_reg(VERSION, index as u64)->0;
+            let mid = choose|mid: Apic| #[trigger]
+                write_allows(a, mid, r, false, operand, result->effect) && error_allows(
                     a.ints.errors,
                     mid,
                     b,
@@ -616,19 +632,28 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         | Exit::PortIo { .. }
         | Exit::Hlt
         | Exit::Deliverable
-        | Exit::Yield => {
+        | Exit::Yield
+        | Exit::EntryRefused => {
             lemma_to_root(pre, cpu, e, info);
         },
         Exit::StageBHlt { decision } => {
             lemma_stage_b_hlt(pre, cpu, decision, info);
         },
-        Exit::Apic { op: access, result } => {
+        Exit::Apic { op: access, result, .. } => {
             lemma_apic(pre, cpu, e, access, result, info);
         },
         Exit::Vmcall => {
             if v.partition == ROOT {
                 let policy = pre.partitions[v.partition].policy;
-                let regs = handled_effect(e, info, pre.vp(v).regs, cpuid_view(pre, v), policy);
+                let regs = handled_effect(
+                    e,
+                    info,
+                    pre.vp(v).regs,
+                    cpuid_view(pre, v),
+                    policy,
+                    pre.platform.backend,
+                    v.partition == ROOT,
+                );
                 lemma_vp_update(pre, v, Vp { regs, ..pre.vp(v) });
             } else {
                 lemma_to_root(pre, cpu, e, info);
@@ -641,7 +666,15 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
                 time::proofs::lemma_time_access(pre, v, msr, write, tsc, info);
             } else {
                 let policy = pre.partitions[v.partition].policy;
-                let regs = handled_effect(e, info, pre.vp(v).regs, cpuid_view(pre, v), policy);
+                let regs = handled_effect(
+                    e,
+                    info,
+                    pre.vp(v).regs,
+                    cpuid_view(pre, v),
+                    policy,
+                    pre.platform.backend,
+                    v.partition == ROOT,
+                );
                 lemma_vp_update(pre, v, Vp { regs, ..pre.vp(v) });
             }
         },
@@ -653,7 +686,15 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         },
         _ => {
             let policy = pre.partitions[v.partition].policy;
-            let regs = handled_effect(e, info, pre.vp(v).regs, cpuid_view(pre, v), policy);
+            let regs = handled_effect(
+                e,
+                info,
+                pre.vp(v).regs,
+                cpuid_view(pre, v),
+                policy,
+                pre.platform.backend,
+                v.partition == ROOT,
+            );
             lemma_vp_update(pre, v, Vp { regs, ..pre.vp(v) });
         },
     }
@@ -680,16 +721,31 @@ pub proof fn lemma_inject(pre: State, post: State, cpu: CpuId, e: Event)
     );
 }
 
+/// In stage A, every event but the PIC's that outranks one above the VP's CR8 is above it too: CR8
+/// holds fixed interrupts back by class, and a higher vector's class is no lower. So `inject`,
+/// whose `first` orders the events whatever CR8 says of them, never leaves an event above CR8
+/// waiting for one that CR8 holds back.
+pub proof fn lemma_outranks_above_cr8(regs: Regs, f: Event, e: Event)
+    requires
+        outranks(f, e),
+        !(f.source is Pic),
+        above_cr8(regs, e),
+    ensures
+        above_cr8(regs, f),
+{
+    reveal(above_cr8);
+}
+
 /// A stage B VP's timer expiry preserves the invariant: only the VP changes, and the events that it
 /// adds come from the VP itself.
-pub proof fn lemma_expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64)
+pub proof fn lemma_expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64, left: Count)
     requires
         inv(pre),
-        expire(pre, post, vp, apic, after),
+        expire(pre, post, vp, apic, after, left),
     ensures
         inv(post),
 {
-    let (x, y) = (pre.vp(vp), expired(pre.vp(vp), vp, apic, after));
+    let (x, y) = (pre.vp(vp), expired(pre.vp(vp), vp, apic, after, left));
     assert forall|ev: Event| #[trigger] y.events.contains(ev) implies pre.permitted_source(
         vp,
         ev.source,

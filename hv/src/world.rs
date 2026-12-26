@@ -14,10 +14,6 @@
 
 mod dispatch;
 pub mod fetch;
-#[cfg_attr(
-    not(feature = "svm-root"),
-    allow(dead_code, reason = "only the `svm-root` switch runs guests under SVM")
-)]
 pub(crate) mod svm;
 
 use core::cell::UnsafeCell;
@@ -32,6 +28,7 @@ use hv_hypercall::page::Page;
 use hv_intrinsics::cpu::{cpuid, read_tsc};
 use hv_paging::hv::DIRECT_BASE;
 use hv_paging::mem::DirectRam;
+use hv_partition::ports::Stores;
 use hv_virt::caps::{Intercepts, Native};
 use hv_vmx::block::Block;
 use hv_vmx::caps::{Caps, discover};
@@ -40,10 +37,10 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::slot::MAX_CPUS;
 use hv_vp::directory::{Directory, MAX_PARTITIONS, Records};
-use hv_vp::dispatch::CHILD_VP_TAG;
 use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
 use hv_vp::switch::{CHILD_XSTATE, ChildFilter};
+use hv_vp::tags::LAST_VP_TAG;
 use hv_vp::vps::Blocks;
 use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
@@ -52,7 +49,7 @@ pub use self::dispatch::dispatch_vp;
 pub(crate) use self::dispatch::{page_msr, park_shut};
 use crate::backend::{Backend, Svm, Vmx};
 use crate::log::error;
-use crate::{memory, mitigation, percpu, stop, tsc, vmx};
+use crate::{memory, mitigation, percpu, stop, vmx};
 
 /// The directory of the children's VPs, with backend `K`'s control blocks.
 pub type Vps<K> = Directory<Record<<K as Backend>::Block>, Frames<K>>;
@@ -79,6 +76,13 @@ impl<K: Backend> Records<Record<K::Block>> for Frames<K> {
 }
 
 impl<K: Backend> Blocks<K::Block> for Frames<K> {
+    fn child_filter() -> ChildFilter {
+        match children::<K>() {
+            Some(parts) => K::exits(parts),
+            None => stop::fatal(|| error!("world: a child's VP without {}", K::NAME)),
+        }
+    }
+
     unsafe fn fresh(region: u64) -> K::Block {
         let Some(parts) = children::<K>() else {
             stop::fatal(|| error!("world: a child's VP without {}", K::NAME));
@@ -118,38 +122,23 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
         }
     }
 
-    unsafe fn write_hypercall_page(page: u64) {
-        let instruction = if mitigation::amd() {
+    unsafe fn write_root_word(stores: &mut Stores, index: usize, value: u64) {
+        if index >= PAGE_BYTES / 8 {
+            stop::fatal(|| error!("world: a store to word {index} of a root page"));
+        }
+        let target = memory::virt(stores.page() << 12).cast::<u64>();
+        // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps, at a
+        // page-aligned address, and the word is in it. The child's VPs may read the page
+        // meanwhile, so the word is stored once, whole, in the order of the caller's stores, which
+        // x86's store order keeps.
+        unsafe { target.add(index).write_volatile(value) };
+    }
+
+    fn hypercall_instruction() -> [u8; 3] {
+        if mitigation::amd() {
             tlfs::VMMCALL
         } else {
             tlfs::VMCALL
-        };
-        let code = tlfs::hypercall_code(instruction);
-        let target = memory::virt(page << 12);
-        for i in 0..PAGE_BYTES {
-            let byte = code.get(i).copied().unwrap_or(tlfs::INT3);
-            // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps. The
-            // child's VPs may run the page meanwhile, so each byte is stored once.
-            unsafe { target.add(i).write_volatile(byte) };
-        }
-    }
-
-    unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64) {
-        // hv-abi's `tlfs::ReferenceTscPage`, whose layout hv-abi checks at compile time: the
-        // sequence and a reserved word in its first 8 bytes, the scale in the next 8, the offset in
-        // the next 8, and zeros to the end.
-        let target = memory::virt(page << 12).cast::<u64>();
-        let invalid = u64::from(tlfs::ReferenceTscPage::SEQUENCE_INVALID);
-        // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps, at a
-        // page-aligned address. The child's VPs may read the page meanwhile, so each word is stored
-        // once, the invalid sequence first and the new one last, which x86's store order keeps.
-        unsafe {
-            target.write_volatile(invalid);
-            target.add(1).write_volatile(scale);
-            for i in 2..PAGE_BYTES / 8 {
-                target.add(i).write_volatile(0);
-            }
-            target.write_volatile(u64::from(sequence));
         }
     }
 
@@ -170,10 +159,8 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
         read_tsc()
     }
 
-    fn tsc_frequency() -> u64 {
-        // The frequency that boot calibrated, which never changes afterwards, and which discovery's
-        // leaf 4000_0005h reports (`root::Facts::tsc_hz`).
-        tsc::hz()
+    fn kick_runner(cpu: usize) {
+        hv_shootdown::partition::Kick::kick(&crate::smp::VpKicks, cpu);
     }
 
     fn defer_tsc_rearms(words: &[u64], _: RearmCpus) {
@@ -421,7 +408,7 @@ pub fn start<K: Backend>(n: u64) -> (&'static Vps<K>, u64) {
     let vps: &'static Vps<K> = unsafe {
         *world.children.get() = children;
         *GLOBAL.xsave.get() = xsave;
-        (*world.directory.get()).insert(Directory::new(n, cpus, msr_rules::<K>()))
+        (*world.directory.get()).insert(Directory::new(n, cpus, msr_rules::<K>(), K::OWN_VP_TAGS))
     };
     GLOBAL.capacity.store(n, Ordering::Relaxed);
     GLOBAL.published.store(true, Ordering::Release);
@@ -554,15 +541,20 @@ pub(crate) const NO_NATIVE: Native = Native {
 /// and 8000_0008h's ECX, are zeros, as is 0Dh's EBX in subleaves 0 and 1, which follows XCR0 and
 /// IA32_XSS. RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS are clear where a child can't run
 /// them natively, and XSAVES and XRSTORS also where a CPU may lose the XMM registers in XSAVES
-/// (AMD's erratum 1386, `mitigation::xsaves_broken`). Leaf 7's IBRS_IBPB is clear where a CPU lacks
-/// the IBPB that hv takes (`mitigation::ibpb_missing`), since hv then refuses a child's IBPB. A
-/// leaf beyond the CPU's last is zeros, since CPUID would answer it with the last one's results.
+/// (AMD's erratum 1386, `mitigation::xsaves_broken`). RDSEED is clear where a CPU may report
+/// success for a number that isn't random (`mitigation::rdseed_broken`). Leaf 7's IBRS_IBPB and
+/// 8000_0008h's IBPB are clear where a CPU lacks the IBPB that hv takes
+/// (`mitigation::ibpb_missing`), since hv then refuses a child's IBPB (hv-vp's
+/// `exits::ibpb_announced`). A leaf beyond the CPU's last is zeros, since CPUID would answer it
+/// with the last one's results.
 fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
     const INVPCID: u32 = 1 << 10;
+    const RDSEED: u32 = 1 << 18;
     const RDPID: u32 = 1 << 22;
     const XSAVES: u32 = 1 << 3;
     const RDTSCP: u32 = 1 << 27;
     const IBRS_IBPB: u32 = 1 << 26;
+    const IBPB: u32 = 1 << 12;
     let last = cpuid(0, 0).eax;
     let last_extended = cpuid(0x8000_0000, 0).eax;
     let mut results = HOST_LEAVES.map(|(leaf, subleaf)| {
@@ -595,8 +587,12 @@ fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
     if !native.xsaves || mitigation::xsaves_broken() {
         d1[0] &= !XSAVES;
     }
+    if mitigation::rdseed_broken() {
+        seven[1] &= !RDSEED;
+    }
     if mitigation::ibpb_missing() {
         seven[3] &= !IBRS_IBPB;
+        ext8[1] &= !IBPB;
     }
     results
 }
@@ -604,7 +600,7 @@ fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
 /// VMX's `Backend::children`: what the children's control blocks share, with the children's
 /// filter `children`, from the bootstrap processor, which runs this, if it and the other CPUs run
 /// guests, allow the exits that a child needs beside the ones that they force
-/// (`hv_vp::vps::Blocks::forced`), and have the children's VP tag (`CHILD_VP_TAG`).
+/// (`hv_vp::vps::Blocks::forced`), and have every VP tag that a child's VP takes (`LAST_VP_TAG`).
 pub(crate) fn vmx_children(children: &ChildFilter) -> Option<Children> {
     let offer = vmx::shared()?;
     let forced = offer.forced;
@@ -617,8 +613,8 @@ pub(crate) fn vmx_children(children: &ChildFilter) -> Option<Children> {
         error!("world: children can't run: the CPUs don't allow the exits that a child needs");
         return None;
     }
-    if CHILD_VP_TAG > offer.max_vp_tag {
-        error!("world: children can't run: the CPUs don't have the children's VP tag");
+    if LAST_VP_TAG > offer.max_vp_tag {
+        error!("world: children can't run: the CPUs don't have the children's VP tags");
         return None;
     }
     let Ok(caps) = discover(&read_raw()) else {

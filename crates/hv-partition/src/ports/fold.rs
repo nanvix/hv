@@ -10,26 +10,32 @@
 //!
 //! hv-spec's stage B SetVpState splits the same way (`lemma_set_state`): the APIC side's write
 //! (`spec::apic_written`), then the record's registers over it. Only the side's writes name the
-//! IRR's words or drop the latched INIT and SIPI (`lemma_unlatched`), and the `APIC` state's
-//! registers are all names that the side folds (`lemma_state_folded`).
+//! IRR's words or the latched INIT and SIPI, and the `APIC` state's registers are all names that the
+//! side folds (`lemma_state_folded`).
 
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::state::state_regs;
 use hv_spec::abi::apic::{
-    APIC_BLOB, APIC_IRR0, APIC_ISR0, APIC_TMR0, apic_names, apic_of, base_effect, folded_name,
-    irr_word, kept, set_irr, stored,
+    APIC_IRR0, APIC_ISR0, APIC_TMR0, apic_names, apic_of, base_effect, folded_name, irr_word, kept,
+    set_irr, stored,
 };
 use hv_spec::abi::decode::le_u32;
 use hv_spec::abi::decode::le_u128;
-use hv_spec::abi::decode::vp::{apic_entry, folded};
-use hv_spec::abi::reg;
-use hv_spec::hypercall::vp::{own_regs, page_registers, tsc_register, unlatched};
+use hv_spec::abi::decode::vp::{apic_entry, folded, origin_takes};
+use hv_spec::abi::latched;
+use hv_spec::abi::registers::pending_external;
+use hv_spec::abi::registers::proofs::lemma_origin_valid;
+use hv_spec::abi::{reg, reg_value};
+use hv_spec::hypercall::vp::{own_regs, page_registers, tsc_register};
 use hv_spec::prim::{RegId, Regs};
-use hv_spec::state::{Activity, Event, Vp};
+use hv_spec::state::{Activity, Vp};
 
-use super::spec::{apic_fold, apic_held, apic_written, record_regs, record_valid, stage_b_name};
+use super::spec::{
+    apic_fold, apic_held, apic_written, origin_after, origins_valid, record_regs, record_valid,
+    stage_b_name,
+};
 
 verus! {
 
@@ -54,14 +60,13 @@ proof fn lemma_record_name(n: nat)
 {
 }
 
-/// The APIC side's fold writes only names that it folds (`abi::apic::folded_name`), never
-/// `APIC_BLOB`.
+/// The APIC side's fold writes only names that it folds (`abi::apic::folded_name`).
 pub proof fn lemma_apic_fold_names(v: Vp, entries: Seq<(u32, u128)>, k: nat)
     requires
         k <= entries.len(),
     ensures
         apic_fold(v, entries, k) matches Some((w, _)) ==> forall|id: RegId| #[trigger]
-            w.contains_key(id) ==> folded_name(id) && id != APIC_BLOB,
+            w.contains_key(id) ==> folded_name(id),
     decreases k,
 {
     if k > 0 {
@@ -72,8 +77,9 @@ pub proof fn lemma_apic_fold_names(v: Vp, entries: Seq<(u32, u128)>, k: nat)
             if apic_held(n as nat) && n == name::APIC_BASE.0 && 0 <= value
                 < 0x1_0000_0000_0000_0000 {
                 let effect = base_effect(cur, value as u64);
-                assert forall|id: RegId| #[trigger] effect.contains_key(id) implies folded_name(id)
-                    && id != APIC_BLOB by {
+                assert forall|id: RegId| #[trigger] effect.contains_key(id) implies folded_name(
+                    id,
+                ) by {
                     lemma_apic_names(id);
                 }
             }
@@ -96,6 +102,12 @@ pub proof fn lemma_record_regs(entries: Seq<(u32, u128)>, k: nat)
         let (n, value) = entries[j as int];
         if apic_held(n as nat) {
             assert(record_regs(entries, k) == record_regs(entries, j));
+        } else if n == name::PENDING_INTERRUPTION.0 {
+            lemma_record_name(n as nat);
+            assert(record_regs(entries, k) == record_regs(entries, j).insert(
+                n as nat,
+                value as int,
+            ).insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0));
         } else {
             lemma_record_name(n as nat);
             assert(record_regs(entries, k) == record_regs(entries, j).insert(
@@ -147,7 +159,7 @@ proof fn lemma_apic_of(x: Vp, y: Vp)
 proof fn lemma_entry(v: Vp, w: Regs, r: Regs, act: Activity, id: RegId, value: int)
     requires
         apic_held(id),
-        forall|n: RegId| #[trigger] w.contains_key(n) ==> folded_name(n) && n != APIC_BLOB,
+        forall|n: RegId| #[trigger] w.contains_key(n) ==> folded_name(n),
         forall|n: RegId| #[trigger] r.contains_key(n) ==> !folded_name(n),
     ensures
         apic_entry(
@@ -197,6 +209,13 @@ proof fn lemma_entry(v: Vp, w: Regs, r: Regs, act: Activity, id: RegId, value: i
     } else if id == reg(name::TSC_DEADLINE) {
         assert(stored(hv_spec::abi::apic::APIC_LVT_TIMER));
         assert(wr.insert(id, value) =~= w.insert(id, value).union_prefer_right(r));
+    } else if id == reg(name::INTERNAL_ACTIVITY_STATE) {
+        let l = reg(name::LATCHED_INIT_SIPI);
+        assert(folded_name(id) && folded_name(l));
+        assert(wr.insert(id, value).insert(l, 0) =~= w.insert(id, value).insert(
+            l,
+            0,
+        ).union_prefer_right(r));
     } else {
         assert(folded_name(id));
         assert(wr.insert(id, value) =~= w.insert(id, value).union_prefer_right(r));
@@ -239,7 +258,18 @@ pub proof fn lemma_folded(v: Vp, p: Seq<u8>, entries: Seq<(u32, u128)>, n: nat)
             le_u128(p, 16 + 32 * (k as int) + 16),
         ));
         assert(record_valid(v, entries, n) == (record_valid(v, entries, k) && (apic_held(id as nat)
-            || hv_spec::abi::value_valid(v, id as nat, value as int)))) by {
+            || id == name::PENDING_INTERRUPTION_ORIGIN.0 || hv_spec::abi::value_valid(
+            v,
+            id as nat,
+            value as int,
+        )) && (id == name::PENDING_INTERRUPTION_ORIGIN.0 ==> value == 0 || value == 1
+            && pending_external(
+            reg_value(
+                v.regs.union_prefer_right(record_regs(entries, k)),
+                reg(name::PENDING_INTERRUPTION),
+            ),
+        )))) by {
+            reveal(origins_valid);
             if record_valid(v, entries, n) {
                 assert(entries[k as int].0 == id);
             }
@@ -249,40 +279,95 @@ pub proof fn lemma_folded(v: Vp, p: Seq<u8>, entries: Seq<(u32, u128)>, n: nat)
                 let r = record_regs(entries, k);
                 if apic_held(id as nat) {
                     lemma_entry(v, w, r, act, id as nat, value as int);
+                } else if id == name::PENDING_INTERRUPTION.0 {
+                    let o = reg(name::PENDING_INTERRUPTION_ORIGIN);
+                    assert(r.insert(id as nat, value as int).insert(o, 0) == record_regs(
+                        entries,
+                        n,
+                    ));
+                    assert(w.union_prefer_right(r).insert(id as nat, value as int).insert(o, 0)
+                        =~= w.union_prefer_right(r.insert(id as nat, value as int).insert(o, 0)));
                 } else {
+                    if id == name::PENDING_INTERRUPTION_ORIGIN.0 {
+                        // The origin reads the pending interruption as the record's entries left
+                        // it: the side's writes don't name it.
+                        let pi = reg(name::PENDING_INTERRUPTION);
+                        let cur = Vp {
+                            regs: v.regs.union_prefer_right(w.union_prefer_right(r)),
+                            ..v
+                        };
+                        assert(!folded_name(pi) && !w.contains_key(pi));
+                        assert(reg_value(cur.regs, pi) == reg_value(
+                            v.regs.union_prefer_right(r),
+                            pi,
+                        ));
+                        lemma_origin_valid(v.cpuid, value as int);
+                        assert(origin_takes(cur, value as int) == (value == 0 || value == 1
+                            && pending_external(reg_value(cur.regs, pi)))) by {
+                            reveal(origin_takes);
+                        }
+                    }
                     assert(r.insert(id as nat, value as int) == record_regs(entries, n));
                     assert(w.union_prefer_right(r).insert(id as nat, value as int)
                         =~= w.union_prefer_right(r.insert(id as nat, value as int)));
                 }
             }
         }
+    } else {
+        reveal(origins_valid);
     }
 }
 
-/// hv-spec's `unlatched` drops the latched INIT and SIPI of `events` for registers `regs` as it
-/// does for `w`, when both or neither name the internal activity state, and likewise the `APIC`
-/// state (`abi::apic::APIC_BLOB`): only those writes drop them (`hypercall::vp::clears_latches`).
-/// A stage B write's record registers name neither, so it drops them with or without them.
-pub proof fn lemma_unlatched(events: Set<Event>, regs: Regs, w: Regs)
+/// The PIC origin that SetVpRegisters' first `k` entries leave (`spec::origin_after`), once VP
+/// `v`'s checks of them pass (`spec::origins_valid`), is 0, or 1 over an external interrupt from
+/// vector 16 in the pending interruption that the record's entries leave (`spec::record_regs`): no
+/// entry for the pending interruption follows the origin's.
+pub proof fn lemma_origin_after(v: Vp, entries: Seq<(u32, u128)>, k: nat)
     requires
-        regs.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) == w.contains_key(
-            reg(name::INTERNAL_ACTIVITY_STATE),
-        ),
-        regs.contains_key(APIC_BLOB) == w.contains_key(APIC_BLOB),
+        k <= entries.len(),
+        origins_valid(v, entries, k),
     ensures
-        unlatched(events, regs) == unlatched(events, w),
+        origin_after(entries, k) matches Some(value) ==> value == 0 || value == 1
+            && pending_external(
+            reg_value(
+                v.regs.union_prefer_right(record_regs(entries, k)),
+                reg(name::PENDING_INTERRUPTION),
+            ),
+        ),
+    decreases k,
 {
-    reveal(unlatched);
+    if k > 0 {
+        let j = (k - 1) as nat;
+        let pi = reg(name::PENDING_INTERRUPTION);
+        let (n, value) = entries[j as int];
+        assert(origins_valid(v, entries, j)) by {
+            reveal(origins_valid);
+        }
+        lemma_origin_after(v, entries, j);
+        if n != name::PENDING_INTERRUPTION.0 {
+            // An entry for another register keeps the pending interruption.
+            assert(reg_value(v.regs.union_prefer_right(record_regs(entries, k)), pi) == reg_value(
+                v.regs.union_prefer_right(record_regs(entries, j)),
+                pi,
+            ));
+            if n == name::PENDING_INTERRUPTION_ORIGIN.0 {
+                reveal(origins_valid);
+                assert(entries[j as int].0 == n);
+            }
+        }
+    }
 }
 
 /// The registers that SetVpState writes for `APIC` state `s` of VP `vp` (hv-spec's
 /// `abi::apic::state::state_regs`) are names that stage B's decoding folds
 /// (`abi::apic::folded_name`): it checks them itself, against the VP's APIC.
-pub proof fn lemma_state_folded(vp: Vp, s: Seq<u32>)
+pub proof fn lemma_state_folded(vp: Vp, s: Seq<u32>, tsc: u64)
     ensures
-        forall|n: RegId| #[trigger] state_regs(vp, s).contains_key(n) ==> folded_name(n),
+        forall|n: RegId| #[trigger] state_regs(vp, s, tsc).contains_key(n) ==> folded_name(n),
 {
-    assert forall|n: RegId| #[trigger] state_regs(vp, s).contains_key(n) implies folded_name(n) by {
+    assert forall|n: RegId| #[trigger] state_regs(vp, s, tsc).contains_key(n) implies folded_name(
+        n,
+    ) by {
         if APIC_IRR0 <= n < APIC_IRR0 + 8 {
             assert(irr_word(n));
         }
@@ -308,7 +393,7 @@ pub proof fn lemma_set_state(x: Vp, w: Regs, act: Activity, low: Regs, r: Regs)
             Vp {
                 regs: x.regs.union_prefer_right(own_regs(kept(regs)).remove(tsc_register())),
                 activity: act,
-                events: set_irr(unlatched(x.events, regs), regs),
+                events: set_irr(latched::write(x.events, regs), regs),
                 ..x
             } == Vp {
                 regs: y.regs.union_prefer_right(
@@ -332,13 +417,14 @@ pub proof fn lemma_set_state(x: Vp, w: Regs, act: Activity, low: Regs, r: Regs)
         =~= y.regs.union_prefer_right(
         low.union_prefer_right(r).remove(tsc_register()).remove_keys(page_registers()),
     ));
-    // The internal activity state, the `APIC` state, and the IRR's words are folded names, which
-    // only `w` holds.
-    assert(folded_name(reg(name::INTERNAL_ACTIVITY_STATE)) && folded_name(APIC_BLOB));
-    lemma_unlatched(x.events, regs, w);
+    // The internal activity state, the latches, and the IRR's words are folded names, which only
+    // `w` holds.
+    assert(folded_name(reg(name::INTERNAL_ACTIVITY_STATE)));
+    assert(folded_name(reg(name::LATCHED_INIT_SIPI)));
+    latched::proofs::lemma_same_write(x.events, regs, w);
     assert forall|k: RegId| irr_word(k) implies #[trigger] regs.contains_key(k) == w.contains_key(k)
         && (w.contains_key(k) ==> regs[k] == w[k]) by {}
-    assert(set_irr(unlatched(x.events, w), regs) =~= set_irr(unlatched(x.events, w), w));
+    assert(set_irr(latched::write(x.events, w), regs) =~= set_irr(latched::write(x.events, w), w));
 }
 
 } // verus!

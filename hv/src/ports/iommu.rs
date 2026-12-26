@@ -49,18 +49,27 @@ const HT: Range<u64> = HT_START..HT_END;
 /// AMD-Vi's IOMMUs (`AmdVi`).
 pub struct RootDomain<D> {
     driver: D,
-    /// The first frame past those that the domain maps: the identity domain's bound (`vtd::bound`,
-    /// or AMD-Vi's, both hv-mm's `FrameTable::domain_bound`), the lowest of the frame table's
+    /// The first frame past those that the domain maps: the bound that the driver's bring-up
+    /// built the identity domain with and kept (hv-iommu's `Iommu::bound`, `AmdVi::bound`), from
+    /// `vtd::bound` or AMD-Vi's, both hv-mm's `FrameTable::domain_bound`: the lowest of the frame table's
     /// limit, the widest addresses that the IOMMUs and the domain's tables translate, and the end
     /// of the memory that the platform describes. The domain translates no frame past it, so no
     /// device reaches one, and hiding or revealing one changes nothing.
     bound: u64,
 }
 
-impl<D> RootDomain<D> {
-    /// The domain of `driver`, which maps the root's frames below `bound`, the bound that its
-    /// bring-up gave it.
-    pub fn new(driver: D, bound: u64) -> Self {
+impl VtdDomain {
+    /// The domain of `driver`, which maps the root's frames below the bound that it keeps.
+    pub fn new(driver: Vtd) -> Self {
+        let bound = driver.bound();
+        RootDomain { driver, bound }
+    }
+}
+
+impl AmdViDomain {
+    /// The domain of `driver`, which maps the root's frames below the bound that it keeps.
+    pub fn new(driver: AmdVi) -> Self {
+        let bound = driver.bound();
         RootDomain { driver, bound }
     }
 }

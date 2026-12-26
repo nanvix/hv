@@ -51,6 +51,10 @@ if (($(cat "$huge") < 4)); then
     exit 1
 fi
 "$dir/hvdrv-test"
+# The partitions' core-scheduling cookies, on a root with SMT siblings online.
+if [[ $(</sys/devices/system/cpu/smt/active) == 1 ]]; then
+    "$dir/hvdrv-test" cookies --fake
+fi
 # The run loop under signals, migrations, timer interrupts, and CPU hotplug.
 "$dir/hvdrv-test" stress --fake "${HVDRV_STRESS_SECONDS:-10}"
 # Root without CAP_SYS_ADMIN can't open it.

@@ -2,13 +2,15 @@
 # Licensed under the MIT License.
 
 # vmx-root-payloads under SVM (docs/architecture/svm-backend.md, "Scenarios and CI", stage 4): the
-# root test payloads (tests/payloads) run as hv's root partition under SVM, through the `svm-root`
-# switch alone, hv's production build there, with hv's expectations on AMD's processors, and make
+# root test payloads (tests/payloads) run as hv's root partition under SVM, in hv's default build,
+# which picks SVM on AMD's processors, with hv's expectations on them, and make
 # their hypercalls with VMMCALL. hv loads the payloads' flat image as the root kernel and starts it
 # in the root's NPT and VMCB. Beyond vmx-root-payloads' markers, the world case's last checks must
 # pass: through DispatchVp, the root runs a child's VP over hv-svm, and gets its own state back; a
 # fetch from a page without the execute right reaches the VMM; the VP's own SYSCALL MSRs read back,
-# SFMASK's and a STAR with bits 31:0 set among them; and the VP runs on two CPUs in turn.
+# SFMASK's and a STAR with bits 31:0 set among them, which SetVpRegisters sets too; and the VP runs
+# on two CPUs in turn. Before them, DispatchVp refuses a VP with RFLAGS.TF and a single step pending
+# in an interrupt shadow, which Intel's VM entry takes.
 #
 # It runs under WHPX on an AMD host: TCG has neither XSAVEC nor XSAVES, without which hv runs no
 # children, so the partition table would hold the root alone.
@@ -16,7 +18,6 @@ timeout-secs = 300
 debug-exit = 0x20
 svm = true
 smp = 4
-hv-features = ["svm-root"]
 
 [esp.files]
 'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv.toml"
@@ -47,11 +48,44 @@ com2 = [
     "PASS: memory: the root reaches a withdrawn page again",
     "PASS: dispatch: WithdrawMemory empties the pool again",
     "PASS: translate: WithdrawMemory gives the root its pages back",
+    "PASS: translate_long: through a PML4E with bit 8 set, the walk ends with INVALID_PAGE_TABLE_FLAGS: AMD's and Hygon's processors reserve the bit",
+    "PASS: translate_long: WithdrawMemory gives the root its pages back",
+    "PASS: world: DispatchVp refuses a VP with RFLAGS.TF and a single step pending in an interrupt shadow, whose registers stay",
+    "PASS: world: once its VMM ends the shadow, the VP takes the pending #DB and then runs on",
     "PASS: world: GetVpRegisters reads the VP's last CR0, and IA32_EFER.LMA stays clear",
     "PASS: world: a VP's fetch from a page that it may read and write, but not execute, exits to the VMM with GPA_INTERCEPT",
     "PASS: world: GetVpRegisters reads back the SYSCALL MSRs and KERNEL_GS_BASE that the VP wrote, SFMASK included",
     "PASS: world: a VP that sets STAR's bits 31:0 itself runs again",
     "PASS: world: one VP runs on two CPUs in turn, each run going on where the last one stopped",
     "PASS: world: WithdrawMemory gives the root its pages back",
+    "PASS: held: hv injects the interrupt once the VP's MOV takes CR8 below its class, before the VP's next exit",
+    "PASS: held: the VP's next dispatch injects the interrupt, before the instruction after the HLT",
+    "PASS: held: with zeros written to the held events' registers, as a VMM's INIT does, the VP takes neither interrupt once it turns interrupts on",
+    "PASS: held: an NMI and two interrupts that the VMM read, dropped, and wrote back all go in, the NMI first and then the highest vector",
+    "PASS: held: WithdrawMemory gives back exactly the pages that the case deposited",
+    "PASS: stage_b: a VP that runs on another CPU takes another VP's fixed IPI in that run",
+    "PASS: stage_b: a VP that runs on another CPU takes AssertInterrupt's interrupt in that run",
+    "PASS: stage_b: a VP that runs on another CPU takes AssertVirtualInterrupt's (0303h) interrupt in that run, and the call leaves the VP out of its wake set",
+    "PASS: stage_b: a TSC offset set while a VP runs on another CPU, with its timer armed, ends that run INTERRUPTED, and the run page's deadline is then the guest's less the new offset",
+    "PASS: stage_b: a VP's remote TLB flush, which hv serves, ends the run of a VP that runs on another CPU INTERRUPTED",
+    "PASS: stage_b: an INIT to a VP that runs on another CPU ends that run INTERRUPTED, leaves the VP out of the sender's wake set, and waits for the VP's next dispatch",
+    "PASS: stage_b: an INIT to a VP that runs on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
+    "PASS: stage_b: an INIT to a VP that halted on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
+    "PASS: stage_b: two INITs in a row to a VP that runs on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
+    "PASS: stage_b: a second INIT to a VP that waits for a SIPI on another CPU: the sender's SIPI starts the VP there, in real mode at the SIPI's page",
+    "PASS: stage_b: the restored INIT and SIPI start the VP at its next dispatch, in real mode at the SIPI's page",
+    "PASS: stage_b: a one-shot count interrupts the halted VP at its end, and only once",
+    "PASS: stage_b: a periodic count interrupts the halted VP again and again, a whole number of periods apart",
+    "PASS: stage_b: SetVpState of the state that GetVpState gave 1 ms before has the count go on from what it had left",
+    "PASS: stage_b: an INIT stops a VP's count, and clears both counts and the divide configuration",
+    "PASS: stage_b: the root's NMI to a CPU that runs a VP ends that run INTERRUPTED, and the CPU takes it once",
+    "PASS: stage_b: the root's SIPI to a CPU that runs a VP ends that run INTERRUPTED, and the CPU, which waits for none, dispatches the VP again",
+    "PASS: stage_b: the root's INIT to a CPU that runs a VP stops the VP, and the CPU waits for a SIPI",
+    "PASS: stage_b: a SIPI then starts that CPU at its page",
+    "PASS: stage_b: the VP that the INIT stopped runs on, on the CPU that started again",
+    "PASS: stage_b: while another VP kicks a VP without end, the root's interrupts and its NMI reach the VP's CPU",
+    "PASS: stage_b: while two VPs kick each other without end, the root's interrupts and its NMI reach both CPUs",
+    "PASS: stage_b: while another VP kicks a VP without end, the root's INIT resets the VP's CPU, which a SIPI then starts again",
+    "PASS: stage_b: WithdrawMemory gives back exactly the pages that the case deposited",
     "payloads: passed",
 ]

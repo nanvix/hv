@@ -15,6 +15,12 @@ fn words(nmi: bool, vectors: &[u8]) -> [u64; WORDS] {
     w
 }
 
+/// Asserts vector `v` in `e`, as the VP port does.
+fn set(e: &EventWords, v: u8) {
+    let (i, bits) = locate(v);
+    e.set(i, bits, Ghost::assume_new(), Tracked::assume_new());
+}
+
 #[test]
 fn the_interrupt_is_the_highest_asserted_vector() {
     assert_eq!(
@@ -30,19 +36,43 @@ fn the_interrupt_is_the_highest_asserted_vector() {
 
 #[test]
 fn a_snapshot_of_still_words_is_what_was_written() {
-    let e = EventWords::new();
-    assert_eq!(e.snapshot().0, [0; WORDS], "no event at first");
-    e.set(NMI, 1);
+    let (e, ..) = EventWords::new();
+    assert_eq!(
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
+        [0; WORDS],
+        "no event at first"
+    );
+    set(&e, 2);
     for v in [0x20, 0xff, 0x41, 0x00] {
-        let (i, bits) = locate(v);
-        e.set(i, bits);
+        set(&e, v);
     }
-    assert_eq!(e.snapshot().0, words(true, &[0x20, 0xff, 0x41, 0x00]));
-    e.unset(vector_word(0xff), 1 << (0xff % 64));
-    e.unset(NMI, 1);
-    assert_eq!(e.snapshot().0, words(false, &[0x20, 0x41, 0x00]));
-    e.clear();
-    assert_eq!(e.snapshot().0, [0; WORDS]);
+    assert_eq!(
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
+        words(true, &[0x20, 0xff, 0x41, 0x00])
+    );
+    e.unset(
+        vector_word(0xff),
+        1 << (0xff % 64),
+        Ghost::assume_new(),
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
+    e.unset(
+        NMI,
+        1,
+        Ghost::assume_new(),
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
+    assert_eq!(
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
+        words(false, &[0x20, 0x41, 0x00])
+    );
+    e.clear(Tracked::assume_new(), Tracked::assume_new());
+    assert_eq!(
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
+        [0; WORDS]
+    );
 }
 
 #[test]
@@ -51,10 +81,22 @@ fn vector_2_is_kept_in_the_nmi_word() {
     assert_eq!(locate(0x00), (vector_word(0x00), 1));
     assert_eq!(locate(0x41), (vector_word(0x41), 1 << 1));
     assert_eq!(locate(0xff), (vector_word(0xff), 1 << 63));
-    let e = EventWords::new();
-    let (i, bits) = locate(2);
-    e.set(i, bits);
-    assert_eq!(e.snapshot().0, words(true, &[]));
+    let (e, ..) = EventWords::new();
+    set(&e, 2);
+    assert_eq!(
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
+        words(true, &[])
+    );
+}
+
+#[test]
+fn a_second_look_reads_each_word() {
+    let (e, ..) = EventWords::new();
+    for v in [0x41, 2, 0xff] {
+        set(&e, v);
+    }
+    let (w, _) = e.reread(Tracked::assume_new(), Tracked::assume_new());
+    assert_eq!(w, words(true, &[0x41, 0xff]));
 }
 
 /// The words assert the vectors up to some vector, where `locate` keeps them: none while a lower
@@ -72,16 +114,15 @@ fn up_to_some_vector(w: &[u64; WORDS]) -> bool {
 /// which it read before they were set. The snapshot's second read rules that out.
 #[test]
 fn a_snapshot_finds_the_words_as_they_were_at_one_time() {
-    let e = EventWords::new();
+    let (e, ..) = EventWords::new();
     std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
             for v in 0..=255u8 {
-                let (i, bits) = locate(v);
-                e.set(i, bits);
+                set(&e, v);
             }
         });
         while !writer.is_finished() {
-            let (w, _) = e.snapshot();
+            let (w, _) = e.snapshot(Tracked::assume_new(), Tracked::assume_new());
             assert!(
                 up_to_some_vector(&w),
                 "the writer asserts the vectors from the lowest up: {w:x?}"
@@ -89,7 +130,7 @@ fn a_snapshot_finds_the_words_as_they_were_at_one_time() {
         }
     });
     assert_eq!(
-        e.snapshot().0,
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
         [1, !(1 << 2), u64::MAX, u64::MAX, u64::MAX],
         "vector 2 is the NMI"
     );

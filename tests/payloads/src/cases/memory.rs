@@ -14,6 +14,7 @@ use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::memory::{Access, GpaPagesHeader, LARGE_PAGE_PAGES, MAP_GPA_MAX_REPS};
 use hv_abi::partition::PartitionId;
 
+use crate::child::{fast, status};
 use crate::harness::Harness;
 use crate::hypercall::{self, Frames};
 
@@ -237,7 +238,7 @@ impl Case {
         );
         h.check(
             "DeletePartition fails with OBJECT_IN_USE while the child maps a page",
-            delete(child) == Status::OBJECT_IN_USE,
+            status(fast(CallCode::DELETE_PARTITION, child, 0)) == Status::OBJECT_IN_USE,
         );
         h.check(
             "UnmapGpaPages unmaps the page, which the root keeps",
@@ -369,7 +370,7 @@ impl Case {
     fn teardown(&self, h: &mut Harness, child: u64) {
         h.check(
             "DeletePartition deletes the child once it maps nothing",
-            delete(child) == Status::SUCCESS,
+            status(fast(CallCode::DELETE_PARTITION, child, 0)) == Status::SUCCESS,
         );
         let mut back = [false; DEPOSITS];
         let mut exact = true;
@@ -480,11 +481,4 @@ fn queried(partition: u64, first: u64, count: u16, expected: impl Fn(u64) -> u64
     )
     .0 == (Status::SUCCESS, count)
         && (0..count).all(|i| hypercall::output(usize::from(i)) == expected(u64::from(i)))
-}
-
-/// DeletePartition of `partition`.
-fn delete(partition: u64) -> Status {
-    let control = Control::fast(CallCode::DELETE_PARTITION);
-    // SAFETY: DeletePartition touches none of the root's memory.
-    hypercall::outcome(unsafe { hypercall::call(control, partition, 0) }).0
 }

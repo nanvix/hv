@@ -1,11 +1,15 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# The child-linux scenario's partition (tests/scenarios/child-linux.toml; docs/hvctl.md): the
-# minimal child (images/minimal, docs/linux-images.md), from hv's ESP, on one VP. It checks that
-# its CPU is online, prints its marker, and powers off, which ends OpenVMM. A panic resets it,
-# which ends OpenVMM too, with status 3. The driver writes its copy with hv's TSC rate in kHz in
-# place of @TSC_KHZ@.
+# The child-linux and svm-child-linux scenarios' partition (tests/scenarios/child-linux.toml;
+# docs/hvctl.md): the minimal child (images/minimal, docs/linux-images.md), from hv's ESP, on one VP.
+# It names no stage, so it runs in stage B, OpenVMM's default, where hv keeps its local APIC. Without
+# the HV#1 interface or interrupt remapping, Linux doesn't use x2APIC mode, so it reaches the APIC
+# through its xAPIC page, which hv serves (#2066), and it ticks on the APIC's TSC-deadline timer. The
+# child sleeps 5 s on that timer (`hv_minimal.hold`), and then checks that its CPU is online, that
+# the timer is its clockevent device, and that its APIC is in xAPIC mode (`hv_minimal.stageb`). It
+# prints its marker, and powers off, which ends OpenVMM. A panic resets it, which ends OpenVMM too,
+# with status 3. The driver writes its copy with hv's TSC rate in kHz in place of @TSC_KHZ@.
 name = "minimal"
 vmm = "openvmm"
 vcpus = 1
@@ -22,4 +26,4 @@ initrd = "/run/hv-esp/child/initramfs.img"
 # than calibrate the TSC against the PIT and the PM timer, and keeps time on it. Under nested
 # virtualization, each console byte and each read of a timer costs the child exits
 # (docs/linux-images.md).
-cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 hv_minimal.stageb hv_minimal.hold=5 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"

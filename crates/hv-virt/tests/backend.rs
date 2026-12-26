@@ -13,10 +13,12 @@ use hv_virt::event::{Injection, debug_pending, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, CHILD_MCE, Owned, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{RFLAGS_RF, Recorded, Reflection, reflection};
+
+use vstd::prelude::Tracked;
 
 use mock::{Block, Cpu, Filter, IF, Run};
 
@@ -70,7 +72,7 @@ fn caps(halt_state: bool) -> Caps {
 }
 
 /// A child's block: physical interrupts and NMIs end its runs (§4.4), #DB, #AC, RDPMC, CR8
-/// accesses, and HLT exit, and hv owns the child's bits of CR0 and CR4.
+/// accesses, and HLT exit, and hv owns the child's bits of CR0 and CR4, with MCE set.
 fn child(id: u64) -> Block {
     let mut block = Block::for_child(id, caps(true).forced.for_child());
     block.set_cr_ownership(
@@ -79,10 +81,11 @@ fn child(id: u64) -> Block {
             shadow: 0,
         },
         Owned {
-            mask: CHILD_CR4,
+            mask: CHILD_CR4 | CHILD_MCE,
             shadow: 0,
         },
     );
+    block.set_reg(Reg::Cr4, CHILD_MCE);
     block
 }
 
@@ -164,7 +167,7 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
         if !cpu.check(block) {
             return Stop::Invalid;
         }
-        let info = cpu.enter(block);
+        let info = cpu.enter(block, Tracked::assume_new(), &mut Tracked::assume_new());
         match fresh {
             Some(Injection::Interrupt { vector }) => {
                 pending.interrupts.remove(&vector);
@@ -430,6 +433,8 @@ fn an_nmi_that_an_exit_cut_short_goes_again_and_then_blocks_nmis() {
                 execute: false,
             },
             linear: None,
+            final_translation: true,
+            reserved: false,
         },
         0,
     );
@@ -467,6 +472,8 @@ fn an_interrupted_delivery_is_injected_again() {
                 execute: false,
             },
             linear: None,
+            final_translation: true,
+            reserved: false,
         },
         0,
     );
@@ -625,13 +632,22 @@ fn flushes_drop_the_tags_they_name() {
         cpu.script([Run::exit(Exit::Hlt, 1)]);
         run(&mut cpu, vp, &mut Pending::default(), false);
     }
-    assert_eq!(cpu.cached, [0xa000, 0xb000]);
+    assert_eq!(
+        (&cpu.cached[..], &cpu.linear[..]),
+        (&[0xa000, 0xb000][..], &[1, 2][..])
+    );
     cpu.flush(Flush::Vp(1));
-    assert_eq!(cpu.cached, [0xa000, 0xb000]);
-    cpu.flush(Flush::Partition(0xa000));
-    assert_eq!(cpu.cached, [0xb000]);
+    assert_eq!(
+        (&cpu.cached[..], &cpu.linear[..]),
+        (&[0xa000, 0xb000][..], &[2][..])
+    );
+    cpu.flush(Flush::Partition(0xb000));
+    assert_eq!(
+        (&cpu.cached[..], &cpu.linear[..]),
+        (&[0xa000][..], &[2][..])
+    );
     cpu.flush(Flush::All);
-    assert!(cpu.cached.is_empty());
+    assert!(cpu.cached.is_empty() && cpu.linear.is_empty());
 }
 
 #[test]

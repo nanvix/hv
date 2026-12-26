@@ -10,15 +10,15 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK};
-use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
+use hv_hwspec::lapic::timer::{count_power_up, deadline_after, timer_mode};
 use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
 use hv_spec::abi::U64_RANGE;
 use hv_spec::abi::apic::{
-    APIC_DFR, APIC_LVT_TIMER, APIC_SVR, APIC_TPR, base_change, nmi_pending, stored, value_of,
-    value_or, written_regs,
+    APIC_CLOCK_RATE, APIC_DFR, APIC_LVT_TIMER, APIC_SVR, APIC_TPR, base_change, count, count_name,
+    nmi_pending, stored, value_of, value_or, with_count, written_regs,
 };
-use hv_spec::abi::reg;
+use hv_spec::abi::{latched, reg};
 use hv_spec::exit::{is_init, is_sipi};
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, IrqSource};
@@ -28,13 +28,22 @@ use crate::apic::history::LocalView;
 verus! {
 
 /// Register `n` is one that a stage B VP's APIC side holds: IA32_APIC_BASE, `InitialApicId`,
-/// IA32_TSC_DEADLINE, CR8, or the internal activity state.
+/// IA32_TSC_DEADLINE, CR8, the latched INIT and SIPI, or the internal activity state.
 pub open spec fn held(n: nat) -> bool {
     ||| n == name::APIC_BASE.0
     ||| n == name::INITIAL_APIC_ID.0
     ||| n == name::TSC_DEADLINE.0
     ||| n == name::CR8.0
+    ||| n == name::LATCHED_INIT_SIPI.0
     ||| n == name::INTERNAL_ACTIVITY_STATE.0
+}
+
+/// The SIPI's vector that an APIC side's `sipi` field holds, as hv-spec's `abi::latched` numbers it.
+pub open spec fn vector_of(sipi: Option<u8>) -> Option<nat> {
+    match sipi {
+        Some(vector) => Some(vector as nat),
+        None => None,
+    }
 }
 
 /// The internal activity state of a VP whose activity is `a` (hv-spec's `abi::apic::derived`):
@@ -50,8 +59,9 @@ pub open spec fn activity_state(a: Activity) -> int {
 
 /// Register `n` of APIC side `l`, one that the side holds, as GetVpRegisters reads it:
 /// IA32_APIC_BASE; the x2APIC ID as `InitialApicId`; the deadline as IA32_TSC_DEADLINE in
-/// TSC-deadline mode, and 0 in the other modes; the TPR's class as CR8; and the internal activity
-/// state (`activity_state`).
+/// TSC-deadline mode, and 0 in the other modes; the TPR's class as CR8; the latched INIT and SIPI,
+/// from its events (hv-spec's `abi::latched::read`); and the internal activity state
+/// (`activity_state`).
 pub open spec fn read(l: LocalView, n: nat) -> int {
     if n == name::APIC_BASE.0 {
         l.base as int
@@ -65,6 +75,8 @@ pub open spec fn read(l: LocalView, n: nat) -> int {
         }
     } else if n == name::CR8.0 {
         cr8_from_tpr(l.apic.ints.tpr) as int
+    } else if n == name::LATCHED_INIT_SIPI.0 {
+        latched::read(l.events)
     } else {
         activity_state(l.activity)
     }
@@ -103,10 +115,16 @@ pub open spec fn reset_events(events: Set<Event>) -> Set<Event> {
 
 /// Pending events `events` without the latched INIT and SIPI (hv-spec's `exit::is_init` and
 /// `exit::is_sipi`), as a write of the internal activity state leaves them (hv-spec's
-/// `hypercall::vp::unlatched`): a tied side's latches, which its `init` and `sipi` fields hold
+/// `abi::latched::write` of 0): a tied side's latches, which its `init` and `sipi` fields hold
 /// (`apic::tied`).
 pub open spec fn unlatched(events: Set<Event>) -> Set<Event> {
     events.filter(|e: Event| !(is_init(e) || is_sipi(e)))
+}
+
+/// Pending events `events` with the latches of their register's value `value` (hv-spec's
+/// `abi::latched::events`) in place of theirs, as a write of `value` leaves them (`write`).
+pub open spec fn relatched(events: Set<Event>, value: int) -> Set<Event> {
+    unlatched(events).union(latched::events(value))
 }
 
 /// What SetVpRegisters' entry of `value` for register `n` does to APIC side `l`, on a VP whose
@@ -114,11 +132,14 @@ pub open spec fn unlatched(events: Set<Event>) -> Set<Event> {
 /// after it, or `None` if the side refuses the value. An entry for a register that the side
 /// doesn't hold leaves it as it is.
 /// - IA32_APIC_BASE takes a value that the guest's WRMSR takes, and changes the vLAPIC as that
-///   WRMSR does (`abi::apic::base_change`), with the events and the deadline that it leaves.
+///   WRMSR does (`abi::apic::base_change`), with the events and the deadline that it leaves. A
+///   change to or from the disabled state stops the timer's count.
 /// - `InitialApicId` takes a 32-bit ID but FFFF_FFFFh, the x2APIC broadcast: the x2APIC ID, and
 ///   its bits 7:0 the xAPIC ID.
 /// - The internal activity state takes 0 (active), 1 (waiting for a SIPI), or 2 (halted), and
 ///   drops the latched INIT and SIPI (`unlatched`), whatever the activity was.
+/// - The latched INIT and SIPI take a value that hv-spec's `abi::latched::valid` allows, whose
+///   latches replace the side's (`relatched`).
 /// - IA32_TSC_DEADLINE takes a 64-bit deadline, which only TSC-deadline mode keeps.
 /// - CR8 sets the TPR's class, with the sub-class clear.
 pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<LocalView> {
@@ -136,6 +157,16 @@ pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<L
                     apic,
                     base: value as u64,
                     deadline: deadline_after(l.apic, apic, l.deadline),
+                    count: if resets(l.base, value as u64) {
+                        count_power_up()
+                    } else {
+                        l.count
+                    },
+                    held: if resets(l.base, value as u64) {
+                        0
+                    } else {
+                        l.held
+                    },
                     events: if resets(l.base, value as u64) {
                         reset_events(l.events)
                     } else {
@@ -166,6 +197,12 @@ pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<L
             Some(LocalView { activity: Activity::WaitForSipi, events, ..l })
         } else if value == 2 {
             Some(LocalView { activity: Activity::Halted, events, ..l })
+        } else {
+            None
+        }
+    } else if n == name::LATCHED_INIT_SIPI.0 {
+        if latched::valid(value) {
+            Some(LocalView { events: relatched(l.events, value), ..l })
         } else {
             None
         }
@@ -214,16 +251,16 @@ pub open spec fn written(l: LocalView, width: u64, entries: Seq<(u32, u128)>, k:
     }
 }
 
-/// SetVpRegisters' `entries` write the internal activity state, so they drop the VP's latched
-/// INIT and SIPI (hv-spec's `hypercall::vp::clears_latches`).
-pub open spec fn clears(entries: Seq<(u32, u128)>) -> bool {
+/// SetVpRegisters' `entries` write the internal activity state.
+pub open spec fn sets_activity(entries: Seq<(u32, u128)>) -> bool {
     exists|k: int|
         0 <= k < entries.len() && #[trigger] entries[k].0 == name::INTERNAL_ACTIVITY_STATE.0
 }
 
 /// Registers `regs` hold APIC side `l`'s, as a stage B VP's model does (`Record::view_b`): the
 /// vLAPIC's stored registers (hv-spec's `abi::apic::stored`), as `abi::apic::regs_of` writes them,
-/// IA32_APIC_BASE, the x2APIC ID as `InitialApicId`, and IA32_TSC_DEADLINE as the vLAPIC keeps it.
+/// IA32_APIC_BASE, the x2APIC ID as `InitialApicId`, IA32_TSC_DEADLINE as the vLAPIC keeps it, the
+/// timer's count, as `abi::apic::with_count` writes it, and its clock's rate (`APIC_CLOCK_RATE`).
 pub open spec fn holds_side(regs: Regs, l: LocalView) -> bool {
     &&& forall|id: RegId| #[trigger]
         stored(id) ==> regs.contains_key(id) && regs[id] == value_of(l.apic, false, id)
@@ -232,26 +269,32 @@ pub open spec fn holds_side(regs: Regs, l: LocalView) -> bool {
         == l.apic.x2apic_id as int
     &&& regs.contains_key(reg(name::TSC_DEADLINE)) && regs[reg(name::TSC_DEADLINE)]
         == l.deadline as int
+    &&& forall|id: RegId| #[trigger]
+        count_name(id) ==> regs.contains_key(id) && regs[id] == with_count(regs, l.count)[id]
+    &&& regs.contains_key(APIC_CLOCK_RATE) && regs[APIC_CLOCK_RATE] == l.rate as int
 }
 
-/// Registers `regs` with APIC side `l`'s in place of the APIC's names, as a stage B VP's model
-/// has them (`Record::view_b`): the vLAPIC's stored registers, IA32_APIC_BASE, and
-/// IA32_TSC_DEADLINE (hv-spec's `abi::apic::written_regs`), and the x2APIC ID as `InitialApicId`.
+/// Registers `regs` with APIC side `l`'s in place of the APIC's names, as a stage B VP's model has
+/// them (`Record::view_b`): the vLAPIC's stored registers, IA32_APIC_BASE, IA32_TSC_DEADLINE, and
+/// the timer's count (hv-spec's `abi::apic::written_regs`), and what no write changes: the x2APIC
+/// ID, as `InitialApicId`, and the rate of the timer's clock.
 pub open spec fn side_regs(regs: Regs, l: LocalView) -> Regs {
-    written_regs(regs, l.apic, l.base, l.deadline).insert(
+    written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(
         reg(name::INITIAL_APIC_ID),
         l.apic.x2apic_id as int,
-    )
+    ).insert(APIC_CLOCK_RATE, l.rate as int)
 }
 
 /// Name `id` is one through which a stage B VP's registers hold its APIC side (`reads_side`): a
-/// stored APIC register (hv-spec's `abi::apic::stored`), IA32_APIC_BASE, `InitialApicId`, or
-/// IA32_TSC_DEADLINE.
+/// stored APIC register (hv-spec's `abi::apic::stored`), IA32_APIC_BASE, `InitialApicId`,
+/// IA32_TSC_DEADLINE, one of the timer's count (`abi::apic::count_name`), or its clock's rate.
 pub open spec fn side_name(id: RegId) -> bool {
     ||| stored(id)
     ||| id == reg(name::APIC_BASE)
     ||| id == reg(name::INITIAL_APIC_ID)
     ||| id == reg(name::TSC_DEADLINE)
+    ||| count_name(id)
+    ||| id == APIC_CLOCK_RATE
 }
 
 /// The value that hv-spec's model reads for stored APIC register `id` of a VP whose registers
@@ -271,18 +314,21 @@ pub open spec fn absent_value(id: RegId) -> int {
 
 /// Registers `regs` hold APIC side `l`'s as hv-spec's model reads them: each stored register as
 /// `l`'s vLAPIC holds it, where `regs` holds it, and at the value that the model reads otherwise
-/// (`absent_value`), which is the vLAPIC's; IA32_APIC_BASE and `InitialApicId`, which `regs`
-/// holds, as `l`'s; and IA32_TSC_DEADLINE as `l`'s deadline, which is 0 where `regs` doesn't hold
-/// it. A stage B VP in setup, whose registers hold only CreateVp's and those that its calls wrote,
-/// holds its side so (`vps::spec::side_view`); one whose view the port refreshed holds all of them
-/// (`holds_side`).
+/// (`absent_value`), which is the vLAPIC's; IA32_APIC_BASE, `InitialApicId` and the rate of the
+/// timer's clock, which `regs` holds, as `l`'s; IA32_TSC_DEADLINE as `l`'s deadline, which is 0
+/// where `regs` doesn't hold it; and the timer's count as `l`'s, which is stopped where `regs`
+/// doesn't hold it. A stage B VP in setup, whose registers hold only CreateVp's and those that its
+/// calls wrote, holds its side so (`vps::spec::side_view`); one whose view the port refreshed holds
+/// all of them (`holds_side`).
 pub open spec fn reads_side(regs: Regs, l: LocalView) -> bool {
     &&& forall|id: RegId| #[trigger]
         stored(id) ==> value_or(regs, id, absent_value(id)) == value_of(l.apic, false, id)
     &&& regs.contains_key(reg(name::APIC_BASE)) && regs[reg(name::APIC_BASE)] == l.base as int
     &&& regs.contains_key(reg(name::INITIAL_APIC_ID)) && regs[reg(name::INITIAL_APIC_ID)]
         == l.apic.x2apic_id as int
+    &&& regs.contains_key(APIC_CLOCK_RATE) && regs[APIC_CLOCK_RATE] == l.rate as int
     &&& value_or(regs, reg(name::TSC_DEADLINE), 0) == l.deadline as int
+    &&& count(regs) == l.count
 }
 
 } // verus!

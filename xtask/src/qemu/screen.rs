@@ -1,14 +1,13 @@
 //! A scenario's `[screen]` check: once `hv.log` holds the check's marker, xtask has QEMU dump the
-//! display through its monitor, which connects to xtask, and counts the dump's pixels of the
-//! check's color.
+//! display through its monitor, and counts the dump's pixels of the check's color.
 
 use std::fs;
-use std::io::{ErrorKind, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use super::monitor::{self, Monitor};
 use super::scenario::Screen;
 
 /// The dump, which QEMU writes in the run's directory, and which xtask leaves there.
@@ -19,8 +18,7 @@ pub struct Check<'a> {
     screen: &'a Screen,
     log: PathBuf,
     dump: PathBuf,
-    listener: TcpListener,
-    monitor: Option<TcpStream>,
+    monitor: Monitor,
     /// Whether xtask asked QEMU for the dump.
     asked: bool,
     /// The share of the dump's pixels that have the check's color, once QEMU wrote it.
@@ -39,45 +37,27 @@ impl<'a> Check<'a> {
             }
             _ => {}
         }
-        let listener =
-            TcpListener::bind("127.0.0.1:0").context("failed to listen for QEMU's monitor")?;
-        listener.set_nonblocking(true)?;
-        let port = listener.local_addr()?.port();
+        let (monitor, value) = Monitor::listen()?;
         let check = Self {
             screen,
             log: dir.join("hv.log"),
             dump,
-            listener,
-            monitor: None,
+            monitor,
             asked: false,
             share: None,
         };
-        Ok((check, format!("tcp:127.0.0.1:{port}")))
+        Ok((check, value))
     }
 
-    /// Moves the check on while QEMU runs: it takes the monitor's connection, asks for the dump
-    /// once `hv.log` holds the marker, and reads the dump once QEMU has written all of it.
+    /// Moves the check on while QEMU runs: it asks for the dump once `hv.log` holds the marker, and
+    /// reads the dump once QEMU has written all of it.
     pub fn poll(&mut self) -> Result<()> {
         if self.share.is_some() {
             return Ok(());
         }
-        if self.monitor.is_none() {
-            match self.listener.accept() {
-                // Platforms differ on whether the stream inherits the listener's non-blocking mode.
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false)?;
-                    self.monitor = Some(stream);
-                }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                Err(error) => return Err(error).context("QEMU's monitor failed to connect"),
-            }
-            return Ok(());
-        }
         if !self.asked {
-            if self.marked()
-                && let Some(monitor) = &mut self.monitor
-            {
-                writeln!(monitor, "screendump {FILE}").context("QEMU's monitor failed")?;
+            if self.marked() {
+                self.monitor.send(&format!("screendump {FILE}"))?;
                 self.asked = true;
             }
             return Ok(());
@@ -120,8 +100,7 @@ impl<'a> Check<'a> {
 
     /// Whether `hv.log` holds the check's marker.
     fn marked(&self) -> bool {
-        let log = fs::read(&self.log).unwrap_or_default();
-        String::from_utf8_lossy(&log).contains(&self.screen.after)
+        monitor::holds(&self.log, &self.screen.after)
     }
 }
 

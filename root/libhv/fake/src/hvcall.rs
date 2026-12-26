@@ -10,7 +10,7 @@ use std::ptr;
 use std::slice;
 
 use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
-use libhv::hv_abi::discovery::FastPaths;
+use libhv::hv_abi::discovery::{FastPaths, Features};
 use libhv::hv_abi::event::{InterruptControl, InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
@@ -18,15 +18,29 @@ use libhv::hv_abi::policy::{
     CpuidEntry, FAST_PATHS, FastPath, HANDLEABLE_MSRS, HYPERCALL_POLICY_MAX, MsrRange,
     TlfsCallCode, XSAVE_COMPONENTS, child_features, feature_bits,
 };
-use libhv::hv_abi::register::RegisterName;
+use libhv::hv_abi::register::{HeldEvents, LatchedInitSipi, PendingInterruption, RegisterName};
 use libhv::uapi;
 
-use crate::partition::{Partition, VirtualInterruptCall, hypervisor_msr};
+use crate::partition::{Partition, VirtualInterruptCall, fast_path_msr};
 use crate::registers::HOST_TSC;
 use crate::{State, fail};
 
 /// An input, whose little-endian fields the fake reads in order.
 struct Input<'a>(&'a [u8]);
+
+/// The pending interruption, and hv's own register that says whether a stage B VP's is the PIC's
+/// (docs/abi.md, "Stage B").
+const PENDING: RegisterName = RegisterName::PENDING_INTERRUPTION;
+const ORIGIN: RegisterName = RegisterName::PENDING_INTERRUPTION_ORIGIN;
+
+/// hv's own registers of the events that it holds for a stage A VP (docs/abi.md, "Registers"):
+/// vectors 0 to 127, and 128 to 255.
+const HELD: [RegisterName; 2] = [RegisterName::HELD_EVENTS0, RegisterName::HELD_EVENTS1];
+
+/// hv's own register of a stage B VP's latched INIT and SIPI, and the internal activity state,
+/// whose write clears it (docs/abi.md, "Stage B").
+const LATCHED: RegisterName = RegisterName::LATCHED_INIT_SIPI;
+const ACTIVITY: RegisterName = RegisterName::INTERNAL_ACTIVITY_STATE;
 
 /// CPUID.01H:ECX's TSC-deadline mode, which hv never offers through `GET_SUPPORTED_CPUID`, but
 /// which a stage B partition's VPs may report, since the timer is hv's vLAPIC's (docs/abi.md,
@@ -164,6 +178,94 @@ fn fast_paths(paths: FastPaths) -> impl Iterator<Item = &'static FastPath> + Clo
     all.iter().filter(move |path| paths.0 & path.bit.0 != 0)
 }
 
+/// Fails a register call that names one of hv's own registers that the VP doesn't have, with
+/// `UNKNOWN_REGISTER_NAME`, before it reads or writes anything: the PIC origin or the latched INIT
+/// and SIPI, which only a stage B VP has (`apic`), or a held events' register, which only a stage A
+/// VP has, the last two only on an hv whose `features` report them. The fake checks no other name.
+fn own_known(
+    status: &mut u16,
+    (apic, features): (bool, u32),
+    mut names: impl Iterator<Item = u32>,
+) -> io::Result<()> {
+    let reports = |feature: Features| features & feature.0 != 0;
+    let missing = |name| {
+        let events = HELD.iter().any(|event| event.0 == name);
+        events && (apic || !reports(Features::HELD_EVENTS))
+            || name == ORIGIN.0 && !apic
+            || name == LATCHED.0 && !(apic && reports(Features::LATCHED_INIT_SIPI))
+    };
+    if names.any(missing) {
+        let invalid = io::ErrorKind::InvalidInput;
+        return fail(status, invalid, Status::UNKNOWN_REGISTER_NAME);
+    }
+    Ok(())
+}
+
+/// Fails a `SET_VP_REGISTERS` with `INVALID_REGISTER_VALUE`, before it writes anything, if one of
+/// its `registers` sets a reserved bit of the first held events' register, or of the latched INIT
+/// and SIPI, whose vector is reserved without a SIPI.
+fn own_valid(status: &mut u16, registers: &[(u32, u128)]) -> io::Result<()> {
+    let vector = 0xff << LatchedInitSipi::VECTOR_SHIFT;
+    let latches = |value| match value & LatchedInitSipi::SIPI {
+        0 => LatchedInitSipi::INIT,
+        sipi => LatchedInitSipi::INIT | sipi | vector,
+    };
+    let reserved = |&(name, value)| {
+        name == HELD[0].0 && value & HeldEvents::RESERVED != 0
+            || name == LATCHED.0 && value & !latches(value) != 0
+    };
+    if registers.iter().any(reserved) {
+        let invalid = io::ErrorKind::InvalidInput;
+        return fail(status, invalid, Status::INVALID_REGISTER_VALUE);
+    }
+    Ok(())
+}
+
+/// Fails a `SET_VP_REGISTERS` with `INVALID_REGISTER_VALUE`, before it writes anything, unless each
+/// of its `registers` for the PIC origin sets it to 0, or to 1 while the pending interruption, as
+/// the earlier registers leave the VP's `pending`, is an external interrupt from vector 16. So a
+/// VMM restores the pending interruption first.
+fn origins_valid(status: &mut u16, mut pending: u128, registers: &[(u32, u128)]) -> io::Result<()> {
+    for &(name, value) in registers {
+        if name == PENDING.0 {
+            pending = value;
+        }
+        let interruption = PendingInterruption(pending as u64);
+        let external = interruption.is_pending()
+            && interruption.kind() == PendingInterruption::EXTERNAL_INTERRUPT
+            && interruption.vector() >= 16;
+        if name == ORIGIN.0 && value != 0 && (value != 1 || !external) {
+            let invalid = io::ErrorKind::InvalidInput;
+            return fail(status, invalid, Status::INVALID_REGISTER_VALUE);
+        }
+    }
+    Ok(())
+}
+
+/// Sets the frequency of the APIC timers of `partition`'s VPs, a stage B child without VPs, below
+/// the TSC's (docs/abi.md, "Stage B").
+fn set_apic_frequency(
+    status: &mut u16,
+    partition: &mut Partition,
+    value: u64,
+    tsc_frequency: u64,
+) -> io::Result<()> {
+    if !partition.apic {
+        let unsupported = io::ErrorKind::Unsupported;
+        return fail(status, unsupported, Status::FEATURE_UNAVAILABLE);
+    }
+    if !partition.vps.is_empty() {
+        let exists = io::ErrorKind::AlreadyExists;
+        return fail(status, exists, Status::OBJECT_IN_USE);
+    }
+    if value >= tsc_frequency {
+        let invalid = io::ErrorKind::InvalidInput;
+        return fail(status, invalid, Status::PROPERTY_VALUE_OUT_OF_RANGE);
+    }
+    partition.apic_frequency = value;
+    Ok(())
+}
+
 /// Whether a policy, which holds the `items` of fast path `path` that `held` says, takes the fast
 /// path whole or not at all, and not at all if it needs hv's own local APICs, which no child of the
 /// fake has (docs/abi.md, "Enlightenment fast paths").
@@ -190,50 +292,58 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
     let (mut input, status) = (Input(&page), &mut arg.status);
     match CallCode(arg.code) {
         CallCode::GET_PARTITION_PROPERTY => {
+            let timed = state.info.features & Features::APIC_FREQUENCY.0 != 0;
             let (partition, property) = (input.u64()?, Property(input.u32()?));
-            let value = match partition {
-                0 => 0,
-                _ => state.partition(partition)?.tsc_offset,
+            let (offset, frequency) = match partition {
+                0 => (0, 0),
+                _ => {
+                    let child = state.partition(partition)?;
+                    (child.tsc_offset, child.apic_frequency)
+                }
             };
-            if property != Property::TSC_OFFSET {
-                return fail(
-                    status,
-                    io::ErrorKind::InvalidInput,
-                    Status::UNKNOWN_PROPERTY,
-                );
-            }
+            let value = match property {
+                Property::TSC_OFFSET => offset,
+                Property::APIC_FREQUENCY if timed => frequency,
+                _ => {
+                    let invalid = io::ErrorKind::InvalidInput;
+                    return fail(status, invalid, Status::UNKNOWN_PROPERTY);
+                }
+            };
             output.copy_from_slice(&value.to_le_bytes());
         }
         CallCode::SET_PARTITION_PROPERTY => {
+            let (features, tsc_frequency) = (state.info.features, state.info.tsc_frequency);
             let partition = state.partition(input.u64()?)?;
             let (property, _, value) = (Property(input.u32()?), input.u32()?, input.u64()?);
             if partition.finalized {
                 let busy = io::ErrorKind::ResourceBusy;
                 return fail(status, busy, Status::INVALID_PARTITION_STATE);
             }
-            if property != Property::TSC_OFFSET {
-                return fail(
-                    status,
-                    io::ErrorKind::InvalidInput,
-                    Status::UNKNOWN_PROPERTY,
-                );
+            match property {
+                Property::TSC_OFFSET => partition.tsc_offset = value,
+                Property::APIC_FREQUENCY if features & Features::APIC_FREQUENCY.0 != 0 => {
+                    set_apic_frequency(status, partition, value, tsc_frequency)?;
+                }
+                _ => {
+                    let invalid = io::ErrorKind::InvalidInput;
+                    return fail(status, invalid, Status::UNKNOWN_PROPERTY);
+                }
             }
-            partition.tsc_offset = value;
         }
         CallCode::GET_VP_REGISTERS => {
+            let features = state.info.features;
             let (partition, vp) = input.target(state)?;
             let count = input.u32()?;
             let tsc = HOST_TSC.wrapping_add(partition.tsc_offset);
+            let apic = partition.apic;
             let vp = partition.vp(vp)?.idle()?;
+            let values = output.as_chunks_mut::<16>().0;
+            let names = values.iter().take(count as usize).map(|_| input.u32());
+            let names = names.collect::<io::Result<Vec<_>>>()?;
+            own_known(status, (apic, features), names.iter().copied())?;
             // SAFETY: The request is on the VP, which is idle.
             unsafe { vp.check_dirty(status) }?;
-            for value in output
-                .as_chunks_mut::<16>()
-                .0
-                .iter_mut()
-                .take(count as usize)
-            {
-                let name = input.u32()?;
+            for (value, name) in values.iter_mut().zip(names) {
                 let register = match name {
                     _ if name == RegisterName::TSC.0 => tsc.into(),
                     // SAFETY: As above.
@@ -243,6 +353,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             }
         }
         CallCode::SET_VP_REGISTERS => {
+            let features = state.info.features;
             let (partition, vp) = input.target(state)?;
             let mut registers = Vec::new();
             for _ in 0..input.u32()? {
@@ -250,9 +361,17 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 registers.push((name, value));
             }
             let missing = io::ErrorKind::NotFound;
+            let apic = partition.apic;
             let vp = partition.vps.get_mut(&vp).ok_or(missing)?.idle()?;
+            own_known(
+                status,
+                (apic, features),
+                registers.iter().map(|&(name, _)| name),
+            )?;
             // SAFETY: The request is on the VP, which is idle.
             unsafe { vp.check_dirty(status) }?;
+            origins_valid(status, vp.register(PENDING.0), &registers)?;
+            own_valid(status, &registers)?;
             // The call's values go over the dirty fields that it takes.
             // SAFETY: As above.
             unsafe { vp.take_dirty() };
@@ -262,6 +381,13 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                     partition.tsc_offset = (value as u64).wrapping_sub(HOST_TSC);
                 } else {
                     vp.set_register(name, value);
+                }
+                // A pending interruption that the VMM sets is the vLAPIC's, and an activity clears
+                // the latches.
+                if name == PENDING.0 {
+                    vp.set_register(ORIGIN.0, 0);
+                } else if name == ACTIVITY.0 {
+                    vp.set_register(LATCHED.0, 0);
                 }
             }
             // SAFETY: As above.
@@ -395,13 +521,12 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             }
             let paths = state.fast_paths;
             let partition = state.partition(partition)?;
-            // hv can handle v0's MSRs, outside the hypervisor range, and the synthetic MSRs of its
-            // fast paths.
+            // hv can handle v0's MSRs, which no fast path takes, and the MSRs of its fast paths.
             let plain = HANDLEABLE_MSRS
                 .into_iter()
-                .filter(|&msr| !hypervisor_msr(msr));
-            let synthetic = fast_paths(paths).flat_map(|path| path.msrs.iter().copied());
-            let handleable: Vec<_> = plain.chain(synthetic).collect();
+                .filter(|&msr| !fast_path_msr(msr));
+            let taken = fast_paths(paths).flat_map(|path| path.msrs.iter().copied());
+            let handleable: Vec<_> = plain.chain(taken).collect();
             // A range must be in order, and hold only MSRs that hv can handle.
             let valid = |range: &MsrRange| {
                 let msrs = range.first..=range.last;
@@ -461,6 +586,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
         CallCode::ASSERT_INTERRUPT => {
             // hvdrv doesn't claim the VP: an interrupt may be asserted while it runs.
             let (partition, vp) = input.target(state)?;
+            let apic = partition.apic;
             let vp = partition.vp(vp)?;
             let (kind, vector) = (InterruptType(input.u32()?), input.u32()?);
             let valid = match kind {
@@ -476,15 +602,22 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 );
             }
             vp.interrupts.push((kind, vector));
+            if !apic {
+                // hv holds the event for a stage A VP. The fake's runs inject none, so it stays
+                // held until the VMM drops it.
+                let held = if kind == InterruptType::NMI {
+                    2
+                } else {
+                    vector
+                };
+                let name = HELD[held as usize / 128].0;
+                vp.set_register(name, vp.register(name) | 1 << (held % 128));
+            }
         }
         CallCode::ASSERT_VIRTUAL_INTERRUPT => {
             let partition = state.partition(input.u64()?)?;
             let (control, destination, vector) = (input.u64()?, input.u64()?, input.u32()?);
             let [vtl, reserved @ ..] = input.take::<4>()?;
-            if !partition.apic {
-                let unsupported = io::ErrorKind::Unsupported;
-                return fail(status, unsupported, Status::FEATURE_UNAVAILABLE);
-            }
             let kind = InterruptType((control & InterruptControl::TYPE) as u32);
             let logical = control & InterruptControl::LOGICAL_DESTINATION != 0;
             let valid = control & InterruptControl::RESERVED == 0
@@ -504,6 +637,11 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                     io::ErrorKind::InvalidInput,
                     Status::INVALID_PARAMETER,
                 );
+            }
+            // hv checks the request before the partition's stage.
+            if !partition.apic {
+                let unsupported = io::ErrorKind::Unsupported;
+                return fail(status, unsupported, Status::FEATURE_UNAVAILABLE);
             }
             partition.virtual_interrupts.push(VirtualInterruptCall {
                 control: InterruptControl(control),

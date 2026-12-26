@@ -76,6 +76,8 @@ fn each_kind_counts_at_vmx_s_basic_reason_for_it() {
                 gpa: 0x1000,
                 access: rights,
                 linear: None,
+                final_translation: true,
+                reserved: false,
             },
             48,
         ),

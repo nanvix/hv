@@ -223,7 +223,7 @@ pub(crate) fn stress(options: &Options) -> Outcome {
 
 /// Makes the VPs spin: with the fake hv, through their RAX; with hv, on a `jmp $` at the reset
 /// vector, in a page that the returned memory backs.
-fn guest(
+pub(crate) fn guest(
     file: &File,
     partition: u64,
     pages: &[RunPage],
@@ -330,7 +330,7 @@ fn migrations(runs: &[Runs], stop: &AtomicBool, cpus: &[usize]) {
 
 /// The CPUs that the test may run on, in order: those of its affinity mask, which only holds
 /// online CPUs.
-fn affinity() -> io::Result<Vec<usize>> {
+pub(crate) fn affinity() -> io::Result<Vec<usize>> {
     let mut mask = [0u64; MASK_CPUS / 64];
     // SAFETY: The mask is as large as the size says.
     if unsafe { sched_getaffinity(0, size_of_val(&mask), mask.as_mut_ptr()) } != 0 {

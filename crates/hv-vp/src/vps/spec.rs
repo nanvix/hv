@@ -16,6 +16,7 @@ use super::xsave::spec::table_ok;
 use super::*;
 use crate::apic::regs::spec::{reads_side, tpr_class};
 use crate::apic::{activity_view, from_child, sourced, tied, view_of};
+use crate::directory::count::Writer;
 use crate::directory::protocol::Status;
 use crate::directory::slot::MAX_CPUS;
 use crate::directory::spec::key;
@@ -68,6 +69,14 @@ pub open spec fn side_wf(side: Option<Local>, apic: bool, p: nat) -> bool {
     &&& side matches Some(l) ==> tied(l) && sourced(l.events@, p)
 }
 
+/// The seal of an APIC side (`apic::history::LocalHistory::sealed`) that an entry keeps, `seal`, is
+/// there, and sealed. It's opaque, so that the port's proofs that keep an entry's seal don't
+/// unfold the token's value.
+#[verifier::opaque]
+pub open spec fn sealed(seal: Option<LocalHistory::sealed>) -> bool {
+    seal matches Some(t) && t.value()
+}
+
 /// The view of a stage B VP whose partition is in setup, with registers `regs` and activity
 /// `activity`, holds the APIC side that its record holds, `side`: its registers hold the side as
 /// hv-spec's model reads them (`apic::regs::spec::reads_side`), and its activity is the side's.
@@ -96,6 +105,17 @@ pub open spec fn agrees_side(vp: Vp, l: LocalView) -> bool {
 /// `msrs`, if its VMM set one.
 pub open spec fn keeps_of(msrs: Option<Set<nat>>) -> (bool, bool) {
     (keeps_page_of(msrs), keeps_tsc_page_of(msrs))
+}
+
+/// `M` deems a record parked under a slot's VP tag exactly when it's parkable and carries that tag
+/// (`Record::parked_under`), as `Children::new` requires. It's opaque, so that the port's
+/// invariant, whose entries each name a parked record, brings `parkable`'s idle, XSAVE, and area
+/// conditions only into the proofs that read or change a record's state, through
+/// `proofs::lemma_parked`, and not into every query of the module (#2487).
+#[verifier::opaque]
+pub open spec fn parks_parkable<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>() -> bool {
+    forall|k: nat, t: nat, r: Record<B>| #[trigger]
+        M::parked(k, t, r) == r.parked_under::<M>(M::caps(), k, t)
 }
 
 /// Entry `o` without its claim.
@@ -187,8 +207,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// pending events: every hold of the side marks it with the events that the view takes. It
     /// holds the side's activity too, which isn't halted if the view shows the VP shut down: the
     /// hold that refreshes the view of a VP that shut down leaves its side not halted
-    /// (`apic::shut::refresh`), and the port's later holds find the side clean, keeping the mark
-    /// (`apic::history::keeps`), or stop hv (`check_clean`).
+    /// (`apic::shut::refresh`). The side's seal (`apic::history::LocalHistory::sealed`) is the
+    /// setup claim's, and the entry's once the child is finalized, while the port holds the VP or
+    /// parked it shut. While the port holds a finalized stage B VP, or parked it shut with a view
+    /// that isn't stale, the side is sealed: the port's holds of the side seal it, and only the
+    /// slot's holder unseals it, which no dispatch is then. So the port's later holds find the side
+    /// clean (`apic::history::LocalHistory::sealed_clean`), keeping the mark
+    /// (`apic::history::keeps`). The entry's mark of its slot's event words has a stage A VP's
+    /// view's events, and the words are sealed, so they hold them, while the port owns the record,
+    /// or parked the VP shut with a view that isn't stale.
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -206,7 +233,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             } else {
                 Status::Held
             }
-            &&& M::parked(c.record())
+            &&& M::parked(e.slot.key(), e.slot.tag(), c.record())
             &&& agrees(vp, e.limits.features, c.record())
             &&& c.record().limits == e.limits
             &&& phase == directory::Phase::Setup ==> table_ok(vp.cpuid, c.record())
@@ -222,6 +249,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 == e.deadline as int
             &&& c.record().apic ==> tpr_class(vp.regs) == e.cr8 as int
             &&& c.record().apic == e.apic
+            &&& c.words() is Some
+            &&& if phase == directory::Phase::Setup {
+                c.sealed() is Some
+            } else {
+                c.sealed() is None && e.seal@ is Some
+            }
         })
         &&& limits_ok(vp.cpuid, e.limits)
         &&& distinct(e.frames)
@@ -234,7 +267,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& e.shut ==> phase == directory::Phase::Finalized && !self.holds_vp(p, i)
         &&& (e.token@ matches Some(t) ==> {
             &&& e.slot.redeems(t)
-            &&& M::parked(t.value().1)
+            &&& M::parked(e.slot.key(), e.slot.tag(), t.value().1)
             &&& !e.stale ==> agrees(vp, e.limits.features, t.value().1)
             &&& !e.stale && t.value().1.apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int
@@ -245,10 +278,19 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& phase == directory::Phase::Finalized && !self.holds_vp(p, i) && vp.activity is Shutdown
             ==> e.shut && !e.stale
         &&& e.mark@.instance_id() == e.slot.apic_id()
+        &&& e.seal@ matches Some(t) ==> t.instance_id() == e.slot.apic_id()
+        &&& e.shut ==> e.seal@ is Some
+        &&& e.words@.instance_id() == e.slot.events_id()
+        &&& !e.apic ==> {
+            &&& e.words@.value().events == vp.events
+            &&& e.claim matches Some(c) ==> c.words()->Some_0.value() is Shut
+            &&& e.token@ matches Some(t) ==> e.stale || t.words().value() is Shut
+        }
         &&& e.apic && phase == directory::Phase::Finalized && (e.claim is Some || (e.shut
             && !e.stale)) ==> {
             &&& e.mark@.value().events == vp.events
             &&& vp.activity is Shutdown ==> !(e.mark@.value().activity is Halted)
+            &&& sealed(e.seal@)
         }
     }
 
@@ -306,16 +348,45 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             )
     }
 
+    /// The port holds the right to write each partition slot's words in the directory, with no
+    /// write open (`Directory::set_words`).
+    pub(super) open spec fn writers_held(&self) -> bool {
+        forall|p: nat|
+            p < self.phases@.len() ==> #[trigger] self.writers@.contains_key(p)
+                && self.directory.writes(p, self.writers@[p])
+    }
+
+    /// Partition slot `p`'s words, as the port keeps them: its TSC offset and its synthetic MSRs.
+    pub(super) open spec fn words(&self, p: nat) -> Writer {
+        Writer {
+            open: false,
+            tsc_offset: self.offsets@[p as int],
+            guest_os_id: self.pages@[p as int].guest_os_id,
+            hypercall_msr: self.pages@[p as int].hypercall,
+            reference_tsc: self.pages@[p as int].reference_tsc,
+        }
+    }
+
+    /// The port holds the right to write each partition slot's words in the directory, and the
+    /// words there are the port's own (`Directory::set_words`): the directory's whenever the
+    /// table's lock is free.
+    pub(super) open spec fn writers_wf(&self) -> bool {
+        &&& self.writers_held()
+        &&& forall|p: nat|
+            p < self.phases@.len() ==> #[trigger] self.writers@[p].value() == self.words(p)
+    }
+
     /// The port's invariant.
     pub(super) open spec fn inv(&self) -> bool {
         &&& self.directory.wf()
         &&& self.directory.cpus() <= MAX_CPUS
+        &&& self.directory.rules().star_low_reserved == abi::star_low_reserved()
         &&& self.phases@.len() <= self.directory.len()
         &&& self.phases@.len() < 0x1_0000
         &&& self.offsets@.len() == self.phases@.len()
         &&& self.pages@.len() == self.phases@.len()
         &&& self.entries@.len() == self.phases@.len() * MAX_VPS
-        &&& forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps())
+        &&& parks_parkable::<B, M>()
         &&& forall|p: nat| #[trigger] self.part_wf(p)
         &&& self.held_wf()
         &&& self.bounds_wf()

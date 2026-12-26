@@ -18,6 +18,7 @@ use super::config::Config;
 use super::message::Delivery;
 use super::msix::Msix;
 use crate::root::cpus::RootCpus;
+use hv_abi_verus::hvctl::BAR0_SIZE;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -78,6 +79,16 @@ impl Device {
             lemma_reset_settled(msix@, gates_open(config@));
         }
         Device { config, msix, ecam, window }
+    }
+
+    /// Whether `addr` lies in the device's ECAM range or its register window: an address whose
+    /// accesses hv routes here.
+    pub fn contains(&self, addr: u64) -> (r: bool)
+        ensures
+            r == (in_ecam(self@, addr) || in_window(self@, addr)),
+    {
+        (addr >= self.ecam && addr - self.ecam < ECAM_BYTES) || (addr >= self.window && addr
+            - self.window < BAR0_SIZE)
     }
 
     /// The root's read of `size` bytes at `addr`, in the ECAM range or the register window: what

@@ -74,6 +74,44 @@ impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
         assert(new.history().subrange(0, self.history().len() as int) =~= self.history());
     }
 
+    /// The memory after none of the writes that took this domain's tables to `new`'s holds this
+    /// domain's tables, and after all of them, `new`'s: the history ends with the tables' memory.
+    pub(crate) proof fn lemma_written_ends(&self, new: &Self)
+        requires
+            self.wf(),
+            new.wf(),
+            self.written(new),
+        ensures
+            self.after(new, 0) == self.contents(),
+            self.after(new, self.writes(new)) == new.contents(),
+    {
+        if self.writes(new) == 0 {
+            assert(new.history() =~= self.history());
+        }
+    }
+
+    /// The memory after `j` of the writes that took this domain's tables to `new`'s holds the
+    /// tables of a domain like this one, which maps only frames that this domain or `new` maps.
+    pub(crate) proof fn lemma_after(&self, new: &Self, j: nat) -> (d: Self)
+        requires
+            self.wf(),
+            self.written(new),
+            j <= self.writes(new),
+        ensures
+            self.like(&d),
+            d.mapped() <= self.mapped() + new.mapped(),
+            d.contents().submap_of(self.after(new, j)),
+    {
+        if j == 0 {
+            *self
+        } else {
+            let k = self.history().len() + j - 1;
+            assert(self.written_at(new, k));
+            let (d, e) = choose|d: Self, e: Self| #[trigger] self.write_by(new, k, d, e);
+            e
+        }
+    }
+
     /// Changes that hold this domain's tables in every memory but the last, which holds `new`'s
     /// (hv-paging's `steps`), are each accounted for: by this domain before and after each but
     /// the last, and by this domain and `new` for the last.

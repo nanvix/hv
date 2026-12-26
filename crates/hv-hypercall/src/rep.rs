@@ -90,6 +90,7 @@ pub fn run<H: MemoryCalls, C: Clock>(
     ensures
         final(h).refines(r.2@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         spec::ran(pre@, r.2@, call, input@, old(output)@, final(output)@, r.0, r.1, r.3@),
         spec::clocked(call.start as nat, r.0 as nat, call.count as nat, r.1, r.4@),
         r.1 is None ==> final(clock).passed(),
@@ -124,6 +125,7 @@ fn steps<H: MemoryCalls, C: Clock>(
     ensures
         final(h).refines_reps(r.2@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         inv(r.2@),
         spec::ran(pre@, r.2@, call, input@, old(output)@, final(output)@, r.0, r.1, r.3@),
         spec::clocked(call.start as nat, r.0 as nat, call.count as nat, r.1, r.4@),
@@ -149,6 +151,7 @@ fn steps<H: MemoryCalls, C: Clock>(
             inv(pre@),
             h.refines_reps(cur@),
             h.kept(&first),
+            h.copies() == first.copies(),
             first == *old(h),
             inv(cur@),
             start + outs.len() == i,
@@ -230,6 +233,7 @@ fn one<H: MemoryCalls>(h: &mut H, pre: Ghost<State>, reps: Reps, i: u16, input: 
     ensures
         final(h).refines_reps(r.1@),
         final(h).kept(old(h)),
+        final(h).copies() == old(h).copies(),
         ({
             let rep = spec::rep(reps, input@, i as nat);
             &&& spec::bounded(r.2@)

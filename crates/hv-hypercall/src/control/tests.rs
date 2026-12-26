@@ -64,7 +64,7 @@ fn rejects_malformed_control_words() {
         fails(rep(C::MAP_GPA_PAGES, 9, 5) | 1 << bit, P, 0, input, 5);
     }
     for code in [
-        0x0000, 0x0006, 0x0100, 0x0107, 0x0208, 0x0303, 0x0405, 0x0503, 0xffff,
+        0x0000, 0x0006, 0x0100, 0x0107, 0x0208, 0x0304, 0x0405, 0x0503, 0xffff,
     ] {
         assert_eq!(form(code), None);
         fails(
@@ -118,6 +118,7 @@ fn knows_every_call() {
         C::GET_VP_REGISTERS,
         C::GET_VP_STATE,
         C::TRANSLATE_GVA,
+        C::ASSERT_VIRTUAL_INTERRUPT,
         C::GET_SUPPORTED_CPUID,
         C::LOG_READ,
         C::STATS,

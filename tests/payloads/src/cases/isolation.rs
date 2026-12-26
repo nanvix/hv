@@ -19,12 +19,12 @@
 mod registers;
 
 use hv_abi::hypercall::{CallCode, Control, Status};
-use hv_abi::memory::{Access, WITHDRAW_MAX_REPS};
+use hv_abi::memory::Access;
 use hv_abi::register::RegisterName;
 
-use crate::catch::Exception;
+use crate::child::{self, status, unmap, withdraw_all};
 use crate::harness::Harness;
-use crate::hypercall::{self, Frames, Regs};
+use crate::hypercall::{self, Frames};
 
 /// The pages that the case deposits in hv's pool, for its children's metadata: their EPT tables,
 /// and their VPs' blocks.
@@ -89,7 +89,7 @@ pub fn run(h: &mut Harness) {
         && fast(CallCode::DELETE_PARTITION, second, 0) == Status::SUCCESS;
     h.check("DeletePartition deletes both children", deleted);
     fresh(h);
-    let (status, withdrawn, exact) = withdraw_all();
+    let (status, withdrawn, exact) = withdraw_all(&POOL);
     h.check(
         format_args!(
             "WithdrawMemory gives back exactly the pages that the case deposited ({withdrawn} of \
@@ -296,15 +296,6 @@ fn map(partition: u64, first: u64, frames: &[u64]) -> (Status, u16) {
     hypercall::outcome(unsafe { hypercall::paged(control, input) })
 }
 
-/// UnmapGpaPages of guest page `page` of `partition`.
-fn unmap(partition: u64, page: u64) -> Status {
-    let Some(control) = Control::rep(CallCode::UNMAP_GPA_PAGES, 1) else {
-        return hypercall::RAISED;
-    };
-    // SAFETY: UnmapGpaPages names none of the root's pages.
-    status(unsafe { hypercall::paged(control, [partition, page, 0]) })
-}
-
 /// QueryGpaPages of guest page `page` of `partition`: its mapping, or the status.
 fn query(partition: u64, page: u64) -> Result<u64, Status> {
     let Some(control) = Control::rep(CallCode::QUERY_GPA_PAGES, 1) else {
@@ -322,38 +313,7 @@ fn mapping(i: usize) -> u64 {
     PAGES.frame(i) << 12 | RW
 }
 
-/// The fast call `code` with `rdx` and `r8`.
+/// The status of the fast call `code` with `rdx` and `r8`.
 fn fast(code: CallCode, rdx: u64, r8: u64) -> Status {
-    // SAFETY: the case's fast calls name partitions and VPs, none of the root's memory.
-    status(unsafe { hypercall::call(Control::fast(code), rdx, r8) })
-}
-
-/// A call's status, or [`hypercall::RAISED`].
-fn status(regs: Result<Regs, Exception>) -> Status {
-    hypercall::outcome(regs).0
-}
-
-/// Withdraws hv's pool until it's empty: the status that ended it, NO_RESOURCES unless a call
-/// failed otherwise, how many pages came back, and whether they're exactly [`POOL`]'s pages, each
-/// once, the last call's included.
-fn withdraw_all() -> (Status, usize, bool) {
-    let mut back = [false; POOL_PAGES];
-    let mut exact = true;
-    let mut withdrawn = 0;
-    // The pool holds the case's pages, in calls of up to 512.
-    for _ in 0..=POOL_PAGES / usize::from(WITHDRAW_MAX_REPS) + 1 {
-        let (status, reps) = hypercall::withdraw(WITHDRAW_MAX_REPS);
-        for i in 0..usize::from(reps) {
-            let frame = hypercall::output(i);
-            match (0..POOL_PAGES).find(|&k| POOL.frame(k) == frame) {
-                Some(k) if !back[k] => back[k] = true,
-                _ => exact = false,
-            }
-        }
-        withdrawn += usize::from(reps);
-        if status != Status::SUCCESS {
-            return (status, withdrawn, exact && back.iter().all(|&back| back));
-        }
-    }
-    (Status::SUCCESS, withdrawn, false)
+    status(child::fast(code, rdx, r8))
 }

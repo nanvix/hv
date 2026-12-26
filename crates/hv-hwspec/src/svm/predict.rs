@@ -143,8 +143,9 @@
 //! for processes at CPL 0 in guest mode, which hv doesn't rely on; SNP-active guests, which hv
 //! doesn't run; ERAPS's virtualization controls, which `svm::vmrun` keeps clear; TSA across SMT
 //! threads, at idle states, and from kernel to user, and §3.2's view that TSA-SQ is unlikely from
-//! host to guest, which the model doesn't credit; and other threads, so STIBP too: SMT is off, and
-//! hv parks sibling threads for good.
+//! host to guest, which the model doesn't credit; and other threads, so STIBP too: with SMT off,
+//! hv's default, hv parks sibling threads for good, and with SMT on, the model says nothing of a
+//! thread's sibling.
 
 use vstd::prelude::*;
 

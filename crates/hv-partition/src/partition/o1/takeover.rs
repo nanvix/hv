@@ -36,7 +36,10 @@ verus! {
 pub open spec fn window<I: Iommu>(w: UnitTrace<I>, d: I) -> bool {
     &&& (w.doms)(0) == d
     &&& forall|j: int|
-        0 <= j < w.len ==> !(#[trigger] (w.steps)(j) is Change) && !((w.steps)(j) is Drain)
+        0 <= j < w.len ==> {
+            let step = #[trigger] (w.steps)(j);
+            step is Fill || step is Evict || step is Write
+        }
 }
 
 /// Through its window, IOMMU `i` stays in domain `d`, and its caches stay ready for the last
@@ -51,13 +54,15 @@ pub proof fn lemma_unit_window<I: Iommu>(w: UnitTrace<I>, d: I, i: nat, j: int)
         0 <= j <= w.len,
     ensures
         (w.doms)(j) == d,
+        (w.mid)(j) is None,
         I::Model::ready(d.unit_caps(i), d.memory(), (w.caches)(j)),
     decreases j,
 {
     if j > 0 {
         lemma_unit_window(w, d, i, j - 1);
         assert(w.step(i, j - 1));
-        assert(!((w.steps)(j - 1) is Change) && !((w.steps)(j - 1) is Drain));
+        let step = (w.steps)(j - 1);
+        assert(step is Fill || step is Evict || step is Write);
         if !((w.steps)(j - 1) is Write) {
             d.lemma_ready_step(i, (w.pm)(j - 1), (w.caches)(j - 1), (w.caches)(j));
         }

@@ -2,19 +2,21 @@
 // Licensed under the MIT License.
 
 //! What the platform's locks mean: the configuration address of a host-bridge register, when a
-//! register's value closes its lock, and the range that SMRR protects.
+//! register's value closes its lock, and the range that SMRR protects; and when a processor has a
+//! feature with which it writes memory by itself, and has it on.
 
 use vstd::prelude::*;
 
 use super::table::BASE_BITS;
+use super::writers::Writer;
 use super::{Lock, SMRR_MASK, SMRR_VALID};
 
 verus! {
 
-/// The CONFIG_ADDRESS value that reads the doubleword at `offset` of the host bridge's
-/// configuration space.
-pub open spec fn config_address(offset: u8) -> u32 {
-    0x8000_0000u32 | (offset as u32 & 0xfc)
+/// The CONFIG_ADDRESS value that reads the doubleword at `offset` of the configuration space of
+/// `function`, on bus 0.
+pub open spec fn config_address(function: u8, offset: u8) -> u32 {
+    0x8000_0000u32 | (function as u32) << 8 | (offset as u32 & 0xfc)
 }
 
 /// Whether `value`, `lock`'s register, closes `lock`. A register that hv couldn't read (`None`)
@@ -82,6 +84,25 @@ pub open spec fn smrr_covers_tseg(
         ),
         _ => false,
     }
+}
+
+/// Whether the processor may have `writer`'s feature: its highest basic CPUID leaf, `max`, reaches
+/// `writer`'s, whose EAX, EBX, ECX, and EDX are `leaf`, and the bit that the feature needs is set
+/// there.
+pub open spec fn may_have(writer: Writer, max: u32, leaf: Seq<u32>) -> bool {
+    &&& writer.leaf <= max
+    &&& {
+        ||| leaf[0] & writer.needs[0] != 0
+        ||| leaf[1] & writer.needs[1] != 0
+        ||| leaf[2] & writer.needs[2] != 0
+        ||| leaf[3] & writer.needs[3] != 0
+    }
+}
+
+/// Whether `value`, what `writer`'s MSR reads, has the feature on. Nothing turns it on where the CPU
+/// doesn't have the feature or the MSR (`None`).
+pub open spec fn on(writer: Writer, value: Option<u64>) -> bool {
+    value matches Some(v) && v & writer.on != 0
 }
 
 } // verus!

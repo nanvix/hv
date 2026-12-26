@@ -2,10 +2,10 @@
 // Licensed under the MIT License.
 
 //! Finds the uses of restricted names: the names of instructions that a review fact confines to a
-//! few files, and of the wrappers that execute them. Only the files that docs/TRUSTED.md's
-//! "Restricted names" table lists may use one. It finds the privileged instructions that code
-//! executes the same way, which only the files that its "Privileged instructions" table lists may
-//! execute.
+//! few files, of the wrappers that execute them, of a load, and of a ghost value's maker. Only the
+//! files that docs/TRUSTED.md's "Restricted names" table lists may use one. It finds the privileged
+//! instructions that code executes the same way, which only the files that its "Privileged
+//! instructions" table lists may execute.
 
 use std::str::FromStr;
 
@@ -16,15 +16,62 @@ use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
 
 /// The restricted names, each with the theorem whose review fact confines it. T8's is that only
 /// hv-vmx's checked path executes VMWRITE, VMLAUNCH, and VMRESUME: hv-intrinsics' wrappers of the
-/// same names execute them, VMLAUNCH and VMRESUME in the entry trampoline, `vm_enter`. A function
-/// in a listed file that executes or calls one of these, directly or not, is restricted too, and
-/// belongs here, unless it's private to the file and runs only on the listed paths, or it's the
-/// checked path's entry (docs/TRUSTED.md, "Policy").
-const RESTRICTED: [(&str, &str); 4] = [
+/// same names execute them, VMLAUNCH and VMRESUME in the entry trampoline, `vm_enter`, and that
+/// path reaches VMWRITE through hv-vmx's `write_fields`, and the latter two through its functions
+/// named `enter_checked`. And that path makes no other VMCS current in between, so its files don't
+/// name `vmptrld`. Under SVM, T8's is that only hv-svm's `Block::run_raw` executes VMRUN:
+/// hv-intrinsics' wrapper `vmrun_guest` calls its trampoline, `svm_enter`, which executes it. A
+/// function in a listed file that executes or calls one of these, directly or not, is restricted
+/// too, and belongs here, unless it's private to the file and runs only on the listed paths, or
+/// it's one of the exceptions that docs/TRUSTED.md's "Policy" names, such as the checked path's
+/// entry. T6's is that while hv runs guests, only the switch between them writes a register that hv
+/// must switch in software: hv-intrinsics' wrappers `write_cr2`, `write_dr`, and `write_dr6` write
+/// those, and so does its `general_detect_write_dr0`, which hv's test-db hook calls. T1's is that
+/// TranslateGva's walk loads a word of RAM only where the child's address space maps it: `load_ram`
+/// is hv-paging's load for that walk, and hv-partition's port to it. T4's is that each CPU has one
+/// slot for its checks before an entry (hv-virt's `CheckSlot`), so that a check's token is of the
+/// CPU's latest one: `check_slot` is the one function that makes a slot, and only hv-svm's run
+/// takes a check back from a loan of one (`callers_check`), for its first VMRUN.
+const RESTRICTED: [(&str, &str); 16] = [
+    ("callers_check", "T4"),
+    ("check_slot", "T4"),
+    ("enter_checked", "T8"),
+    ("general_detect_write_dr0", "T6"),
+    ("load_ram", "T1"),
+    ("svm_enter", "T8"),
     ("vm_enter", "T8"),
     ("vmlaunch", "T8"),
+    ("vmptrld", "T8"),
     ("vmresume", "T8"),
+    ("vmrun_guest", "T8"),
     ("vmwrite", "T8"),
+    ("write_fields", "T8"),
+    ("write_cr2", "T6"),
+    ("write_dr", "T6"),
+    ("write_dr6", "T6"),
+];
+
+/// The names that are restricted in assembly alone, since Rust code may give them to its own items:
+/// VMRUN's, which is also a module's of hv-hwspec, and those of the registers that T6's wrappers
+/// write, the debug ones under both names that the assembler takes. While CR4.DE is clear, DR4 and
+/// DR5 are other names of DR6 and DR7 (SDM Vol. 3B §20.2.2): hv needs neither.
+const IN_ASSEMBLY: [(&str, &str); 16] = [
+    ("cr2", "T6"),
+    ("db0", "T6"),
+    ("db1", "T6"),
+    ("db2", "T6"),
+    ("db3", "T6"),
+    ("db4", "T6"),
+    ("db5", "T6"),
+    ("db6", "T6"),
+    ("dr0", "T6"),
+    ("dr1", "T6"),
+    ("dr2", "T6"),
+    ("dr3", "T6"),
+    ("dr4", "T6"),
+    ("dr5", "T6"),
+    ("dr6", "T6"),
+    ("vmrun", "T8"),
 ];
 
 /// The privileged instructions, by mnemonic, which only the files that docs/TRUSTED.md's
@@ -296,15 +343,16 @@ pub struct Found {
 
 /// The theorem whose review fact confines `name`, a restricted name.
 pub fn theorem(name: &str) -> &'static str {
-    (RESTRICTED.iter())
+    (RESTRICTED.iter().chain(&IN_ASSEMBLY))
         .find(|(restricted, _)| *restricted == name)
         .map_or("", |(_, theorem)| theorem)
 }
 
 /// What `source`, a Rust file, holds outside tests:
 /// - the uses of restricted names: each identifier that is one, raw or not, each word of the
-///   string literals that `asm!`, `global_asm!`, and `naked_asm!` are given that is one, in any
-///   case ([`words`]), and each name of a symbol that rustc doesn't mangle that is one, which a
+///   string literals that `asm!`, `global_asm!`, and `naked_asm!` are given that is one, or one of
+///   [`IN_ASSEMBLY`], in any case ([`words`]), and each name of a symbol that rustc doesn't mangle
+///   that is one, which a
 ///   `sym` operand pastes into assembly ([`symbol`]): a `no_mangle` item's ([`attributed`]), an
 ///   extern block's item's ([`declared`]), and what an `export_name` or a `link_name` gives,
 ///   wherever it's written, as in a macro's arguments ([`unmangled`]). Comments, doc comments among
@@ -541,7 +589,7 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     found
                         .unread
                         .push((line, format!("{} as {}", text(i - 1), text(i + 1))));
-                } else if let Some(name) = restricted(&name) {
+                } else if let Some(name) = named(&name, &RESTRICTED) {
                     found.uses.push(Reference {
                         line,
                         name,
@@ -753,11 +801,14 @@ fn is_group(tokens: &[TokenTree], j: usize, delimiter: Delimiter) -> bool {
 }
 
 /// The restricted names among the words of `text`, its runs of letters, digits, and underscores,
-/// in any case, and with or without an AT&T size suffix, `l` or `q`, as in `vmwriteq`.
+/// in any case, and with or without an AT&T size suffix, `l` or `q`, as in `vmwriteq`, and those
+/// that are restricted in assembly alone ([`IN_ASSEMBLY`]).
 fn words(text: &str) -> impl Iterator<Item = &'static str> + '_ {
     (text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter_map(|word| {
         let word = word.to_ascii_lowercase();
-        restricted(&word).or_else(|| restricted(word.strip_suffix(['l', 'q'])?))
+        named(&word, &RESTRICTED)
+            .or_else(|| named(word.strip_suffix(['l', 'q'])?, &RESTRICTED))
+            .or_else(|| named(&word, &IN_ASSEMBLY))
     })
 }
 
@@ -772,9 +823,9 @@ fn instructions(text: &str) -> impl Iterator<Item = &'static str> + '_ {
     })
 }
 
-/// The restricted name that `name` is, if any.
-fn restricted(name: &str) -> Option<&'static str> {
-    (RESTRICTED.iter())
+/// The name in `names` that `name` is, if any.
+fn named(name: &str, names: &[(&'static str, &str)]) -> Option<&'static str> {
+    (names.iter())
         .map(|&(restricted, _)| restricted)
         .find(|&restricted| restricted == name)
 }
@@ -896,7 +947,7 @@ fn pastes(text: &str, operands: bool) -> Vec<String> {
 /// [`pastes`] or [`includes`] reports, in any case and with any AT&T size suffix.
 fn could_paste(run: &str) -> bool {
     let run = run.to_ascii_lowercase();
-    let names = (RESTRICTED.iter().map(|&(name, _)| name))
+    let names = (RESTRICTED.iter().chain(&IN_ASSEMBLY).map(|&(name, _)| name))
         .chain(PRIVILEGED.iter().copied())
         .chain(INCLUDES)
         .chain(["altmacro", "mri"]);
@@ -1046,7 +1097,7 @@ fn declared(tokens: &[TokenTree], k: usize, found: &mut Found) {
 /// in it pastes a word together ([`pastes`]), such as `h\()lt` or `mri`.
 fn symbol(name: &str, line: usize, identifier: bool, found: &mut Found) {
     (found.privileged).extend(instructions(name).map(|instruction| (line, instruction)));
-    if !(identifier && restricted(name).is_some()) {
+    if !(identifier && named(name, &RESTRICTED).is_some()) {
         found.uses.extend(words(name).map(|name| Reference {
             line,
             name,

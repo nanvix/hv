@@ -22,7 +22,7 @@ fn drains_every_unit_after_a_hide() {
     let mut domain = Domain::new(host_mem(), HostFrames::new(16), 3, 1 << 48).unwrap();
     assert_eq!(domain.map(0, 0x8_0000), Ok(()));
     let tables = domain.context_tables(host_mem(), u64::MAX).unwrap();
-    let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
+    let mut iommu = Iommu::new(tables, domain, Ghost::assume_new(), 0x8_0000);
     for (sim, word) in sims.iter().zip(&words) {
         let frame = queues.alloc().unwrap();
         let mut queue = host_mem();
@@ -55,7 +55,7 @@ fn reports_each_units_faults_in_turn() {
     let mut queues = HostFrames::new(2);
     let mut domain = Domain::new(host_mem(), HostFrames::new(3), 3, 1 << 48).unwrap();
     let tables = domain.context_tables(host_mem(), u64::MAX).unwrap();
-    let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
+    let mut iommu = Iommu::new(tables, domain, Ghost::assume_new(), 0x8_0000);
     for (sim, word) in sims.iter().zip(&words) {
         let frame = queues.alloc().unwrap();
         let mut queue = host_mem();
@@ -111,7 +111,7 @@ fn reports_a_unit_that_doesnt_drain() {
     let mut queues = HostFrames::new(1);
     let mut domain = Domain::new(host_mem(), HostFrames::new(3), 3, 1 << 48).unwrap();
     let tables = domain.context_tables(host_mem(), u64::MAX).unwrap();
-    let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
+    let mut iommu = Iommu::new(tables, domain, Ghost::assume_new(), 0x8_0000);
     let frame = queues.alloc().unwrap();
     let mut queue = host_mem();
     queue.adopt(frame);

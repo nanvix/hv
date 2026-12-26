@@ -87,7 +87,8 @@ pub proof fn lemma_lmsw_exits(actual: u64, shadow: u64, source: u16)
 
 /// A MOV to CR0 that hv applies leaves CR0 as VMX operation and the processor need it: NE and ET
 /// set, PE with PG, CD with NW, and bits 63:32 clear. IA32_EFER.LMA is LME ANDed with the new PG,
-/// and IA32_EFER keeps its other bits. PE and PG are what the root wrote.
+/// and IA32_EFER keeps its other bits. PE and PG are what the root wrote, and the root isn't in
+/// PAE paging after it: PG with CR4.PAE needs IA32_EFER.LME.
 pub proof fn lemma_cr0_write(s: CrState, value: u64)
     ensures
         cr0_write(s, value) matches Cr0Write::Write { cr0, efer } ==> {
@@ -101,6 +102,7 @@ pub proof fn lemma_cr0_write(s: CrState, value: u64)
             &&& bit(cr0, 0) == bit(value, 0) && bit(cr0, 31) == bit(value, 31)
             &&& bit(efer, 10) == (bit(s.efer, 8) && bit(cr0, 31))
             &&& efer & !0x400u64 == s.efer & !0x400u64
+            &&& bit(cr0, 31) && bit(s.cr4, 5) ==> bit(s.efer, 8)
         },
 {
     if cr0_write(s, value) is Write {

@@ -23,8 +23,9 @@
 //!   IA32_EFER.LMA becomes LME ANDed with PG. NW goes to CR0's read shadow only, with PE and PG,
 //!   where the root reads it back: the CPU never has it, since with CD it would stop the caches'
 //!   coherency (SDM Vol. 3A, table 12-5). It raises #GP where the processor does, and where it
-//!   would clear NE, which VMX operation fixes; a switch to PAE paging resets the platform, and a
-//!   write that toggles PG has hv flush the VP's translations. LMSW loads PE, MP, EM, and TS, but
+//!   would clear NE, which VMX operation fixes; a write that would leave the root in PAE paging,
+//!   switching to it or keeping it, resets the platform, and a write that toggles PG has hv flush
+//!   the VP's translations. LMSW loads PE, MP, EM, and TS, but
 //!   never clears PE;
 //! - a CR4 write that exits raises #GP, and any other control-register access that exits resets
 //!   the platform;
@@ -336,14 +337,33 @@ enum Call {
     In(u16, u32),
     Out(u16, u32, u32),
     Config(u16, u32, Option<u32>),
+    Smi(u16, u32, Option<u32>),
 }
 
 /// The CPU under the root VP: it answers as the step says, records what hv asks of it, and asserts
-/// `Platform`'s preconditions.
+/// `Platform`'s preconditions, for the root's `policy`.
 struct Cpu<'a> {
     step: &'a Step,
+    policy: &'a Policy,
     supported: u64,
     calls: Vec<Call>,
+}
+
+impl Cpu<'_> {
+    /// Asserts that the root's MSR policy answers its RDMSR (`value` is `None`) or WRMSR of `value`
+    /// with `outcome`.
+    fn msr_passes(&self, msr: u32, value: Option<u64>, outcome: msr::Outcome) {
+        let answer = msr::handle(msr, value, &self.policy.msr, &self.policy.msr_config);
+        assert_eq!(answer, outcome, "MSR {msr:#x}, {value:#x?}");
+    }
+
+    /// Asserts that the root's port policy answers its access of `size` bytes, which an instruction
+    /// has, with `outcome`: an IN if `write` is `None`, and an OUT of `write` otherwise.
+    fn port_passes(&self, port: u16, size: u32, write: Option<u32>, outcome: io::Outcome) {
+        assert!(matches!(size, 1 | 2 | 4), "{size} bytes at {port:#x}");
+        let answer = io::handle(port, size, write, false, &self.policy.io);
+        assert_eq!(answer, outcome, "{size} bytes at {port:#x}, {write:#x?}");
+    }
 }
 
 impl Platform for Cpu<'_> {
@@ -354,11 +374,13 @@ impl Platform for Cpu<'_> {
     }
 
     fn write_msr(&mut self, msr: u32, value: u64) -> bool {
+        self.msr_passes(msr, Some(value), msr::Outcome::WriteMsr(value));
         self.calls.push(Call::WriteMsr(msr, value));
         self.step.taken
     }
 
     fn read_msr(&mut self, msr: u32) -> Option<u64> {
+        self.msr_passes(msr, None, msr::Outcome::ReadMsr);
         self.calls.push(Call::ReadMsr(msr));
         self.step.taken.then(|| self.step.read())
     }
@@ -380,22 +402,25 @@ impl Platform for Cpu<'_> {
     }
 
     fn port_in(&mut self, port: u16, size: u32) -> u32 {
-        assert!(matches!(size, 1 | 2 | 4), "IN of {size} bytes");
+        self.port_passes(port, size, None, io::Outcome::Forward);
         self.calls.push(Call::In(port, size));
         self.step.input
     }
 
     fn port_out(&mut self, port: u16, size: u32, value: u32) {
-        assert!(matches!(size, 1 | 2 | 4), "OUT of {size} bytes");
+        self.port_passes(port, size, Some(value), io::Outcome::Forward);
         self.calls.push(Call::Out(port, size, value));
     }
 
     fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
-        assert!(
-            matches!(size, 1 | 2 | 4),
-            "configuration access of {size} bytes"
-        );
+        self.port_passes(port, size, write, io::Outcome::Config);
         self.calls.push(Call::Config(port, size, write));
+        self.step.input
+    }
+
+    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        self.port_passes(port, size, write, io::Outcome::Smi);
+        self.calls.push(Call::Smi(port, size, write));
         self.step.input
     }
 }
@@ -578,8 +603,9 @@ fn model(vp: &mut Vp, info: ExitInfo, p: &Policy, step: &Step) -> (Next, Vec<Cal
 /// (SDM Vol. 2B, MOV, and Vol. 3A, on IA-32e mode): #GP for a reserved bit, PG without PE, NW
 /// without CD, IA-32e mode activated without CR4.PAE, from 64-bit code, or with a 16-bit TSS, PG
 /// cleared in 64-bit mode or under CR4.PCIDE, or WP cleared under CR4.CET, and for NE cleared,
-/// since VMX operation fixes it. A switch to PAE paging resets the platform. Any other write
-/// completes, and hv flushes the VP's translations if it toggles PG.
+/// since VMX operation fixes it. A write that would leave the root in PAE paging, switching to it
+/// or keeping it, resets the platform. Any other write completes, and hv flushes the VP's
+/// translations if it toggles PG.
 fn mov_to_cr0(vp: &mut Vp, len: u8, gpr: u8) -> Next {
     let (cr0, cr4, efer) = (vp.reg(Reg::Cr0), vp.reg(Reg::Cr4), vp.reg(Reg::Efer));
     let cs_l = vp.reg(Reg::Attributes(Segment::Cs)) & CS_L != 0;
@@ -601,7 +627,7 @@ fn mov_to_cr0(vp: &mut Vp, len: u8, gpr: u8) -> Next {
     if gp {
         return vp.fault(13, true);
     }
-    if !paging && set(PG) && cr4 & PAE != 0 && efer & LME == 0 {
+    if set(PG) && cr4 & PAE != 0 && efer & LME == 0 {
         return Next::Reset;
     }
     vp.complete(len);
@@ -743,6 +769,13 @@ fn model_io(
             vp.complete(len);
             (ENTER, vec![Call::Config(port, size, value)])
         }
+        io::Outcome::Smi => {
+            if value.is_none() {
+                vp.set(Reg::Gpr(0), into(step.input));
+            }
+            vp.complete(len);
+            (ENTER, vec![Call::Smi(port, size, value)])
+        }
         io::Outcome::Value(v) => {
             vp.set(Reg::Gpr(0), into(v));
             vp.complete(len);
@@ -786,6 +819,7 @@ pub fn run(input: Input) {
         let (next, calls) = model(&mut vp, info, &policy, step);
         let mut cpu = Cpu {
             step,
+            policy: &policy,
             supported: input.policies.supported,
             calls: Vec::new(),
         };

@@ -69,7 +69,8 @@ pub const IRE: u32 = 1 << 25;
 /// FECTL_REG.IM: the unit's fault events are masked.
 pub const IM: u32 = 1 << 31;
 
-/// PMEN_REG.EPM and PRS: the protected memory regions are enabled, and the unit enforces them.
+/// PMEN_REG.EPM, which enables the protected memory regions, and PRS, which tells whether they're
+/// enabled.
 pub const EPM: u32 = 1 << 31;
 
 pub const PRS: u32 = 1 << 0;
@@ -96,7 +97,7 @@ pub trait Bus: sealed::Sealed {
     fn write64(&self, offset: usize, value: u64);
 }
 
-/// The state of a unit that hv's proofs track (§11.4.1 to §11.4.6).
+/// The state of a unit that hv's proofs track (§11.4.1 to §11.4.5, §11.4.8.1).
 pub struct Hw {
     /// VER_REG, CAP_REG, and ECAP_REG, which never change.
     pub ver: u32,
@@ -104,7 +105,7 @@ pub struct Hw {
     pub ecap: u64,
     /// The platform's host address width, HAW: the DMAR's Host Address Width field plus one. The
     /// unit reaches no memory at or above 2^HAW: it ignores those bits of RTADDR_REG and IQA_REG
-    /// (§11.4.6, §11.4.9.3), so hv keeps its root table, its queue, and its waits' status words
+    /// (§11.4.5, §11.4.9.3), so hv keeps its root table, its queue, and its waits' status words
     /// below.
     pub haw: u64,
     /// RTADDR_REG.
@@ -125,6 +126,10 @@ pub struct Hw {
     /// GCMD_REG.IRE as last written, and GSTS_REG.IRES, which follows it. hv never sets IRE.
     pub ire: bool,
     pub ires: bool,
+    /// PMEN_REG.EPM as last written, and PMEN_REG.PRS, which follows it: whether the unit's
+    /// protected memory regions are enabled, if it has any.
+    pub epm: bool,
+    pub prs: bool,
     /// IQA_REG's base: the frame of the invalidation queue.
     pub iqa: u64,
     /// IQT_REG: the slot after the last descriptor submitted.
@@ -136,6 +141,15 @@ pub struct Hw {
     pub completed: nat,
 }
 
+/// The faults that hv has read from a unit's fault-recording registers (§7.2.1, §11.4.7.6).
+pub struct Faults {
+    /// The records that hv has read with F set and not cleared, by offset, with their low and
+    /// high halves: the unit leaves a record alone while F is set.
+    pub held: Map<u64, (u64, u64)>,
+    /// The records that hv has cleared, in order: each one's offset and the halves that it held.
+    pub taken: Seq<(u64, u64, u64)>,
+}
+
 /// The registers of a unit, and the unit's state.
 pub struct Regs<B: Bus> {
     bus: B,
@@ -145,6 +159,8 @@ pub struct Regs<B: Bus> {
     // Only ghost code reads the model, and plain builds erase it.
     #[allow(dead_code)]
     hw: Ghost<Hw>,
+    #[allow(dead_code)]
+    faults: Ghost<Faults>,
 }
 
 impl<B: Bus> Regs<B> {
@@ -152,21 +168,28 @@ impl<B: Bus> Regs<B> {
         self.hw@
     }
 
+    pub closed spec fn faults(&self) -> Faults {
+        self.faults@
+    }
+
     /// Takes over the unit whose registers `bus` reaches, on a platform whose host address width
-    /// is `haw` bits. Firmware hands units over with no command in progress.
+    /// is `haw` bits. Firmware hands units over with no command of GCMD_REG in progress. It may
+    /// leave a write of PMEN_REG pending, which `pmr_status` shows.
     #[verifier::external_body]
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn new(bus: B, haw: u64) -> (regs: Self)
         requires
             12 <= haw <= 52,
         ensures
-            spec::idle(regs.hw()),
+            spec::gcmd_idle(regs.hw()),
             regs.hw().haw == haw,
             regs.hw().submitted.len() == 0,
             regs.hw().completed == 0,
+            regs.faults().held == Map::<u64, (u64, u64)>::empty(),
+            regs.faults().taken.len() == 0,
     {
         let enables = bus.read32(GSTS) & ENABLES;
-        Regs { bus, enables, hw: Ghost::assume_new() }
+        Regs { bus, enables, hw: Ghost::assume_new(), faults: Ghost::assume_new() }
     }
 
     #[verifier::external_body]
@@ -243,21 +266,29 @@ impl<B: Bus> Regs<B> {
         self.bus.write32(GCMD, self.enables)
     }
 
-    /// Reads FSTS_REG, which the unit sets as it records faults (§11.4.9).
+    /// Reads FSTS_REG, which the unit sets as it records faults (§11.4.7.1).
     #[verifier::external_body]
     pub fn fault_status(&self) -> u32 {
         self.bus.read32(FSTS)
     }
 
     /// Reads the 128-bit fault-recording register at `offset`: its low and high halves
-    /// (§11.4.14). It reads the high half, which holds F, first: the unit sets F once it has
+    /// (§11.4.7.6). It reads the high half, which holds F, first: the unit sets F once it has
     /// filled the record, and leaves a record alone while F is set, so the low half that follows
-    /// a set F is the same fault's.
+    /// a set F is the same fault's. A record that holds a fault joins the ones that hv holds.
     #[verifier::external_body]
-    pub fn fault_record(&self, offset: u64) -> (u64, u64)
+    pub fn fault_record(&mut self, offset: u64) -> (r: (u64, u64))
         requires
-            crate::fault::spec::record(self.hw().cap, offset),
+            crate::fault::spec::record(old(self).hw().cap, offset),
             offset + 16 <= WINDOW,
+        ensures
+            final(self).hw() == old(self).hw(),
+            old(self).faults().held.contains_key(offset) ==> r == old(self).faults().held[offset],
+            final(self).faults() == if r.1 & (1u64 << 63u64) != 0 {
+                Faults { held: old(self).faults().held.insert(offset, r), ..old(self).faults() }
+            } else {
+                old(self).faults()
+            },
     {
         let offset = offset as usize;
         let hi = self.bus.read64(offset + 8);
@@ -265,14 +296,22 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Clears the fault in the fault-recording register at `offset`: writes 1 to its F bit
-    /// (bit 127), which frees the register for the unit's next fault.
+    /// (bit 127), which frees the register for the unit's next fault. hv clears only a record
+    /// that it read with F set, and has then taken that record's fault.
     #[verifier::external_body]
     pub fn clear_fault(&mut self, offset: u64)
         requires
             crate::fault::spec::record(old(self).hw().cap, offset),
             offset + 16 <= WINDOW,
+            old(self).faults().held.contains_key(offset),
         ensures
             final(self).hw() == old(self).hw(),
+            final(self).faults() == (Faults {
+                held: old(self).faults().held.remove(offset),
+                taken: old(self).faults().taken.push(
+                    (offset, old(self).faults().held[offset].0, old(self).faults().held[offset].1),
+                ),
+            }),
     {
         self.bus.write32(offset as usize + 12, 1 << 31)
     }
@@ -282,35 +321,47 @@ impl<B: Bus> Regs<B> {
     pub fn clear_overflow(&mut self)
         ensures
             final(self).hw() == old(self).hw(),
+            final(self).faults() == old(self).faults(),
     {
         self.bus.write32(FSTS, PFO)
     }
 
     /// Masks the unit's fault events (FECTL_REG.IM), which firmware may have pointed anywhere:
-    /// hv polls the fault-recording registers instead.
+    /// hv polls the fault-recording registers instead. The write keeps the reserved bits as they
+    /// read (§11.2).
     #[verifier::external_body]
     pub fn mask_fault_events(&mut self)
         ensures
             final(self).hw() == old(self).hw(),
     {
-        self.bus.write32(FECTL, IM)
+        let fectl = self.bus.read32(FECTL);
+        self.bus.write32(FECTL, fectl | IM)
     }
 
     /// Turns off the protected memory regions that firmware may have enabled (PMEN_REG.EPM):
-    /// once translation is on, hv's tables protect its memory. PMEN_REG.PRS follows.
+    /// once translation is on, hv's tables protect its memory. PMEN_REG.PRS follows. The write is a
+    /// command, so no other one may be in progress (§6.9), and it keeps the reserved bits as they
+    /// read (§11.2).
     #[verifier::external_body]
     pub fn disable_pmr(&mut self)
         requires
             old(self).hw().tes,
+            spec::idle(old(self).hw()),
         ensures
-            final(self).hw() == old(self).hw(),
+            final(self).hw() == (Hw { epm: false, ..old(self).hw() }),
     {
-        self.bus.write32(PMEN, 0)
+        let pmen = self.bus.read32(PMEN);
+        self.bus.write32(PMEN, pmen & !EPM)
     }
 
-    /// Reads PMEN_REG, which has no side effects.
+    /// Reads PMEN_REG, which has no side effects, while PRS may follow EPM.
     #[verifier::external_body]
-    pub fn pmr_status(&self) -> u32 {
+    pub fn pmr_status(&mut self) -> (pmen: u32)
+        ensures
+            spec::progress(old(self).hw(), final(self).hw()),
+            (pmen & EPM != 0) == final(self).hw().epm,
+            (pmen & PRS != 0) == final(self).hw().prs,
+    {
         self.bus.read32(PMEN)
     }
 
@@ -394,8 +445,9 @@ impl<B: Bus> Regs<B> {
     /// Writes IQT_REG: hands the unit the descriptors that `queue` holds in the slots from the
     /// tail up to `tail`, each one that the model decodes. They must fit in the queue beside
     /// those it hasn't completed, and their waits must write status words below 2^HAW. A fence
-    /// first orders hv's earlier writes to memory, queue and tables alike, and their flushes,
-    /// before the write to IQT_REG.
+    /// first orders hv's earlier writes to memory, queue and tables alike, before the write to
+    /// IQT_REG, and on Intel's processors, their flushes too. On others, hv assumes that the units
+    /// don't need the flushes (docs/TRUSTED.md).
     ///
     /// # Safety
     ///
@@ -460,7 +512,7 @@ impl<B: Bus> Regs<B> {
     }
 }
 
-/// A 4-byte status word in hv's memory, which a unit's wait descriptors write (§6.5.2.8).
+/// A 4-byte status word in hv's memory, which a unit's wait descriptors write (§6.5.2.9).
 pub struct Status {
     va: usize,
     addr: u64,

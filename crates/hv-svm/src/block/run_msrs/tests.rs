@@ -123,11 +123,11 @@ fn an_exit_takes_back_the_clear_of_btf_that_a_db_made() {
     let mut s = switch();
     b.prepare_switch(&caps(), false, &mut s);
     // The trampoline read BTF back set: the guest took no #DB.
-    assert!(b.conclude_switch(&s));
+    assert!(b.conclude_switch(&s, s.debugctl));
     assert_eq!(b.reg(Reg::DebugCtl), 0x2);
     // It read BTF back clear: a #DB in the guest cleared it.
     s.guest_debugctl = 0;
-    assert!(b.conclude_switch(&s));
+    assert!(b.conclude_switch(&s, s.debugctl));
     assert_eq!(b.reg(Reg::DebugCtl), 0);
 }
 
@@ -139,14 +139,14 @@ fn an_exit_takes_no_other_bit_of_debugctl_from_the_msr() {
     let mut s = switch();
     b.prepare_switch(&caps(), false, &mut s);
     s.guest_debugctl = 0x1803;
-    assert!(b.conclude_switch(&s));
+    assert!(b.conclude_switch(&s, s.debugctl));
     assert_eq!(b.reg(Reg::DebugCtl), 0x2);
     // A VP whose value is 0 runs without the switch, and gains no bit whatever the switch holds.
     let (mut b, _) = block_on(false);
     let mut s = switch();
     b.prepare_switch(&caps(), false, &mut s);
     s.guest_debugctl = 0x3;
-    assert!(b.conclude_switch(&s));
+    assert!(b.conclude_switch(&s, s.debugctl));
     assert_eq!(b.reg(Reg::DebugCtl), 0);
 }
 
@@ -158,7 +158,13 @@ fn a_steps_run_takes_nothing_of_debugctl_back() {
     let mut s = switch();
     b.prepare_switch(&caps(), true, &mut s);
     assert!(!s.debugctl);
-    assert!(b.conclude_switch(&s));
+    let switched = s.debugctl;
+    assert!(b.conclude_switch(&s, switched));
+    assert_eq!(b.reg(Reg::DebugCtl), 0x2);
+    // The run path carries the flag that it set across the run: a switch that came back saying
+    // otherwise, with BTF read back clear, takes nothing back either.
+    (s.debugctl, s.guest_debugctl) = (true, 0);
+    assert!(b.conclude_switch(&s, switched));
     assert_eq!(b.reg(Reg::DebugCtl), 0x2);
 }
 
@@ -170,7 +176,7 @@ fn a_refused_exit_takes_nothing_of_debugctl_back() {
     let mut s = switch();
     b.prepare_switch(&caps(), false, &mut s);
     (s.guest_spec_ctrl, s.guest_debugctl) = (0x80, 0);
-    assert!(!b.conclude_switch(&s));
+    assert!(!b.conclude_switch(&s, s.debugctl));
     assert_eq!(b.reg(Reg::DebugCtl), 0x2);
 }
 
@@ -181,15 +187,15 @@ fn an_exit_gives_back_the_vps_spec_ctrl_within_the_blocks_bits() {
     b.set_spec_ctrl(1);
     let mut s = switch();
     s.guest_spec_ctrl = 6;
-    assert!(b.conclude_switch(&s));
+    assert!(b.conclude_switch(&s, s.debugctl));
     assert_eq!(b.spec_ctrl(), 6);
     // A value with another bit changes nothing.
     s.guest_spec_ctrl = 0x80;
-    assert!(!b.conclude_switch(&s));
+    assert!(!b.conclude_switch(&s, s.debugctl));
     assert_eq!(b.spec_ctrl(), 6);
     // Without the switch, nothing moved.
     s.spec_ctrl = false;
-    assert!(b.conclude_switch(&s));
+    assert!(b.conclude_switch(&s, s.debugctl));
     assert_eq!(b.spec_ctrl(), 6);
 }
 
@@ -200,11 +206,11 @@ fn an_exit_checks_the_vmcbs_spec_ctrl_where_the_processor_virtualizes_it() {
     // #VMEXIT saved the guest's value in the VMCB's SPEC_CTRL field.
     // SAFETY: the test owns the VMCB, which no processor uses.
     unsafe { (*page).save.spec_ctrl = 3 };
-    assert!(b.conclude_switch(&s));
+    assert!(b.conclude_switch(&s, s.debugctl));
     assert_eq!(b.spec_ctrl(), 3);
     // SAFETY: as above.
     unsafe { (*page).save.spec_ctrl = 0x400 };
-    assert!(!b.conclude_switch(&s));
+    assert!(!b.conclude_switch(&s, s.debugctl));
 }
 
 #[test]

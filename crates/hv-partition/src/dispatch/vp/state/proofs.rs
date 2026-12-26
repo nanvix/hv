@@ -12,7 +12,7 @@ use hv_abi_verus::vp::call_code::{GET_VP_STATE, SET_VP_STATE};
 use hv_abi_verus::vp::{VP_STATE_MAX_PAGES, state_type};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::page::spec::le_bytes;
-use hv_spec::abi::apic::state::{state_ids, state_regs, state_valid};
+use hv_spec::abi::apic::state::{state_ids, state_of, state_regs, state_valid};
 use hv_spec::abi::apic::{checked, folded_name};
 use hv_spec::abi::code;
 use hv_spec::abi::decode::vp::{
@@ -22,18 +22,20 @@ use hv_spec::abi::decode::vp::{
 use hv_spec::abi::decode::{
     self, Inputs, header_vp, invalid, le_u32, le_u64, malformed, root_ram, simple, value,
 };
+use hv_spec::abi::encode::{dwords, state_pages, xsave_state};
 use hv_spec::abi::reset_value;
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::env::{runs_settle, vps_run};
+use hv_spec::env::vps_run;
 use hv_spec::hypercall::vp::{idle_child_vp, set_state, values_valid};
 use hv_spec::hypercall::{Call, Hypercall, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, RegId, Regs};
 use hv_spec::state::{State, Vp};
+use hv_spec::system::lock::runs_settle;
 use vstd::prelude::*;
 
 use super::super::proofs as vp_proofs;
-use super::{StateRan, got, set_ran};
+use super::{StateRan, got, got_pages, set_ran};
 use crate::dispatch::spec::{idle_refused, result_status};
 use crate::partition::vp::spec::{hold_failed, refreshed, taken, valid_all};
 use crate::partition::{Error, Reason};
@@ -104,6 +106,17 @@ pub proof fn lemma_state_call(pre: State, s: State, i: Inputs)
     }
 }
 
+/// GET_VP_STATE from input page `input`, which failed with status `r.0` and wrote nothing into
+/// the pages, `r.7`, wrote the pages as `r` says (`got_pages`).
+pub proof fn lemma_got_no_pages(input: Seq<u8>, r: StateRan)
+    requires
+        r.0 != status::SUCCESS,
+        r.7@ == Seq::<u8>::empty(),
+    ensures
+        got_pages(input, r),
+{
+}
+
 /// GET_VP_STATE from input page `input`, whose header or pages fail their checks in `pre` with
 /// status `r.0` (`state_pages`), ran as `r` says (`got`): it changes nothing and writes no output.
 pub proof fn lemma_got_refused(pre: State, input: Seq<u8>, out_page: Seq<u8>, r: StateRan)
@@ -158,8 +171,9 @@ pub(super) proof fn lemma_state_decode(pre: State, lin: State, me: CpuId, input:
 
 /// GET_VP_STATE from input page `input`, which read the XSAVE state of VP `header_vp(input)` as
 /// the table's call does when it succeeds (`Partitions::get_vp_state`'s `Ok` arm), in `lin`, with
-/// register page `page` and output `regs`, and then wrote the state's size, `size`, at the start of
-/// the output buffer, from `before` to `out_page`, ran as `r` says (`got`).
+/// register page `page` and output `regs`, wrote the state into the first page as `r.7`, and then
+/// wrote the state's size, `size`, at the start of the output buffer, from `before` to `out_page`,
+/// ran as `r` says (`got`), and wrote the pages as it says (`got_pages`).
 pub proof fn lemma_got_read(
     pre: State,
     lin: State,
@@ -196,8 +210,10 @@ pub proof fn lemma_got_read(
         r.4@ == lin,
         r.5@ == lin,
         r.6@ == page,
+        r.7@ == xsave_state(lin.vp(header_vp(input)), regs),
     ensures
         got(input, out_page, r),
+        got_pages(input, r),
 {
     let v = header_vp(input);
     let call = Call::GetVpState { vp: v, ids: xsave_ids(lin.vp(v)), dirty: dirty(page) };
@@ -206,11 +222,11 @@ pub proof fn lemma_got_read(
     assert(lin.has_vp(v));
     assert(out_page.take(8) =~= le_bytes(size));
     assert forall|i: Inputs|
-        i.page == input && i.registers == r.6@ && i.state == r.7@ && code(i.rcx) == value(
-            GET_VP_STATE,
-        ) implies {
+        i.page == input && i.registers == r.6@ && code(i.rcx) == value(GET_VP_STATE) implies {
         &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
         &&& simple_wrote(r.4@, i, decode::vp::decode(r.4@, i), r.0, r.3@, out_page, r.1 as nat)
+        &&& decode::vp::decode(r.4@, i) is Simple
+        &&& r.7@ == state_pages(r.4@, i, decode::vp::decode(r.4@, i)->call, r.3@)
     } by {
         assert(decode::vp::decode(lin, i) == simple(call));
     }
@@ -529,11 +545,11 @@ pub open spec fn apic_call(s: State, i: Inputs) -> Hypercall {
         simple(Call::GetVpState { vp: v, ids: state_ids(), dirty: vp_dirty(s, i, v) })
     } else if !idle_child_vp(s, v) {
         simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
-    } else if state_valid(s.vp(v), words) {
+    } else if state_valid(s.vp(v), words, i.tsc) {
         simple(
             Call::SetVpState {
                 vp: v,
-                regs: merged(s.vp(v), vp_taken(s, i, v), state_regs(s.vp(v), words)),
+                regs: merged(s.vp(v), vp_taken(s, i, v), state_regs(s.vp(v), words, i.tsc)),
                 activity: s.vp(v).activity,
             },
         )
@@ -603,8 +619,9 @@ pub(super) proof fn lemma_apic_decode(pre: State, lin: State, me: CpuId, input: 
 
 /// GET_VP_STATE from input page `input`, which read the `APIC` state of VP `header_vp(input)` as
 /// the table's call does when it succeeds (`Partitions::get_vp_apic_state`'s `Ok` arm), in `lin`,
-/// with register page `page` and output `regs`, and then wrote the state's size, `size`, at the
-/// start of the output buffer, from `before` to `out_page`, ran as `r` says (`got`).
+/// with register page `page` and output `regs`, wrote the state into the first page as `r.7`, and
+/// then wrote the state's size, `size`, at the start of the output buffer, from `before` to
+/// `out_page`, ran as `r` says (`got`), and wrote the pages as it says (`got_pages`).
 pub(super) proof fn lemma_apic_got_read(
     lin: State,
     input: Seq<u8>,
@@ -639,8 +656,10 @@ pub(super) proof fn lemma_apic_got_read(
         r.4@ == lin,
         r.5@ == lin,
         r.6@ == page,
+        r.7@ == dwords(state_of(lin.vp(header_vp(input)), r.8@)),
     ensures
         got(input, out_page, r),
+        got_pages(input, r),
 {
     let v = header_vp(input);
     let call = Call::GetVpState { vp: v, ids: state_ids(), dirty: dirty(page) };
@@ -648,11 +667,11 @@ pub(super) proof fn lemma_apic_got_read(
     lemma_pool_moves_refl(lin);
     assert(out_page.take(8) =~= le_bytes(size));
     assert forall|i: Inputs|
-        i.page == input && i.registers == r.6@ && i.state == r.7@ && code(i.rcx) == value(
-            GET_VP_STATE,
-        ) implies {
+        i.page == input && i.registers == r.6@ && code(i.rcx) == value(GET_VP_STATE) implies {
         &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
         &&& simple_wrote(r.4@, i, decode::vp::decode(r.4@, i), r.0, r.3@, out_page, r.1 as nat)
+        &&& decode::vp::decode(r.4@, i) is Simple
+        &&& i.tsc == r.8@ ==> r.7@ == state_pages(r.4@, i, decode::vp::decode(r.4@, i)->call, r.3@)
     } by {
         assert(decode::vp::decode(lin, i) == simple(call));
     }
@@ -787,11 +806,11 @@ pub(super) proof fn lemma_apic_set_ok<V: Vps>(input: Seq<u8>, r: StateRan)
             let vp = lin.vp(v);
             let low = taken::<V>(dirty(r.6@), vp);
             let words = apic_words(r.7@);
-            let regs = low.union_prefer_right(state_regs(vp, words));
+            let regs = low.union_prefer_right(state_regs(vp, words, r.8@));
             let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
             &&& dirty_wf(r.6@)
             &&& le_u32(input, 16) * PAGE_SIZE >= apic_state_size()
-            &&& state_valid(vp, words)
+            &&& state_valid(vp, words, r.8@)
             &&& valid_all::<V>(vp.cpuid, low)
             &&& valid(lin, call)
             &&& output(lin, call, Output::None)
@@ -806,7 +825,7 @@ pub(super) proof fn lemma_apic_set_ok<V: Vps>(input: Seq<u8>, r: StateRan)
     let vp = r.4@.vp(v);
     let low = decode::vp::taken(r.6@, vp);
     assert(low == taken::<V>(dirty(r.6@), vp));
-    decode::vp::lemma_merged(vp, low, state_regs(vp, apic_words(r.7@)));
+    decode::vp::lemma_merged(vp, low, state_regs(vp, apic_words(r.7@), r.8@));
     lemma_pool_moves_refl(r.5@);
 }
 
@@ -832,7 +851,7 @@ pub(super) proof fn lemma_apic_set_value<V: Vps>(input: Seq<u8>, r: StateRan)
             &&& idle_child_vp(r.4@, v)
             &&& r.4@.partitions[v.partition].apic
             &&& le_u32(input, 16) * PAGE_SIZE >= apic_state_size()
-            &&& state_valid(vp, apic_words(r.7@))
+            &&& state_valid(vp, apic_words(r.7@), r.8@)
             &&& !valid_all::<V>(vp.cpuid, taken::<V>(dirty(r.6@), vp))
         }),
         r.0 == status::INVALID_REGISTER_VALUE,
@@ -845,10 +864,10 @@ pub(super) proof fn lemma_apic_set_value<V: Vps>(input: Seq<u8>, r: StateRan)
     let v = header_vp(input);
     let vp = lin.vp(v);
     let low = decode::vp::taken(r.6@, vp);
-    let w = state_regs(vp, apic_words(r.7@));
+    let w = state_regs(vp, apic_words(r.7@), r.8@);
     assert(low == taken::<V>(dirty(r.6@), vp));
     vp_proofs::lemma_page_unfolded(r.6@, vp);
-    lemma_state_folded(vp, apic_words(r.7@));
+    lemma_state_folded(vp, apic_words(r.7@), r.8@);
     let regs = merged(vp, low, w);
     assert(checked(true, regs) =~= low);
     let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
@@ -866,7 +885,7 @@ pub(super) proof fn lemma_apic_set_malformed(input: Seq<u8>, r: StateRan)
             ) == apic_call(r.4@, i),
         idle_child_vp(r.4@, header_vp(input)),
         le_u32(input, 16) * PAGE_SIZE >= apic_state_size(),
-        !dirty_wf(r.6@) || !state_valid(r.4@.vp(header_vp(input)), apic_words(r.7@)),
+        !dirty_wf(r.6@) || !state_valid(r.4@.vp(header_vp(input)), apic_words(r.7@), r.8@),
         r.0 == status::INVALID_PARAMETER,
         r.5@ == r.4@,
     ensures

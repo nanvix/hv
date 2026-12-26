@@ -3,15 +3,18 @@
 
 //! CPUID. Under hv, the root sees the processor's CPUID minus the features that hv keeps for itself
 //! or doesn't virtualize, VMX and the hypervisor bit among them, plus hv's discovery leaves
-//! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view). hv shows the x2APIC, which it
-//! switches the root's APICs to, and IA32_ARCH_CAPABILITIES, which presents that x2APIC as locked.
-//! When hv runs nested under a hypervisor that forces MWAIT and MONITOR exits, as WHPX's does, it
-//! hides MONITOR and MWAIT too (`nested`); under KVM's nesting, which forces neither, it leaves
-//! their leaf to the root (`nested=kvm`). The limits leaf reports the partition cap
-//! that hv.toml sets, which the command line repeats (`partitions=`).
+//! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view), whose features leaf reports
+//! stage B, hv's own local APICs for children, their timers' frequency, and the registers of the
+//! events that hv holds for a stage A VP and of a stage B VP's latched INIT and SIPI. hv shows the
+//! x2APIC, which it switches the root's APICs to, and IA32_ARCH_CAPABILITIES, which presents that
+//! x2APIC as locked. When hv runs nested under a hypervisor that forces MWAIT and MONITOR exits, as
+//! WHPX's does, it hides MONITOR and MWAIT too (`nested`); under KVM's nesting, which forces
+//! neither, it leaves their leaf to the root (`nested=kvm`). It hides RDSEED on the AMD models that
+//! may return a number that isn't random. The limits leaf reports the partition cap that hv.toml
+//! sets, which the command line repeats (`partitions=`).
 
 use hv_abi::boot::DEFAULT_PARTITIONS;
-use hv_abi::discovery::LEAF_LIMITS;
+use hv_abi::discovery::{Features, LEAF_FEATURES, LEAF_LIMITS};
 
 use crate::cmdline::{self, Env};
 use crate::harness::Harness;
@@ -24,8 +27,12 @@ const SHOWN: &[(u32, u32, Reg, u32, &str)] = &[
     (1, 0, Reg::Ecx, 1 << 21, "the x2APIC is shown"),
     (7, 0, Reg::Edx, 1 << 29, "IA32_ARCH_CAPABILITIES is shown"),
 ];
-/// CPUID.1:ECX's MONITOR, for MONITOR and MWAIT, and their leaf.
+/// CPUID.(EAX=7,ECX=0):EBX's RDSEED.
+const RDSEED: u32 = 1 << 18;
+/// CPUID.1:ECX's MONITOR, for MONITOR and MWAIT, CPUID.(EAX=7,ECX=1):EDX's MWAIT, for MWAIT even
+/// without it, and their leaf.
 const MONITOR: u32 = 1 << 3;
+const MWAIT: u32 = 1 << 23;
 const LEAF_MONITOR: u32 = 5;
 
 /// The features that hv hides: their CPUID leaves and subleaves, their bits in EAX, EBX, ECX, or
@@ -40,7 +47,7 @@ const HIDDEN: &[(u32, u32, Reg, u32, &str)] = &[
     (1, 0, Reg::Ecx, 1 << 11, "SDBG is hidden"),
     (1, 0, Reg::Ecx, 1 << 18, "DCA is hidden"),
     (1, 0, Reg::Edx, 1 << 21, "DS is hidden"),
-    (6, 0, Reg::Eax, 1 << 13 | 1 << 18 | 1 << 19 | 1 << 23, "HDC, fast HWP, HFI, and ITD are hidden"),
+    (6, 0, Reg::Eax, 1 << 13 | 1 << 18 | 1 << 19 | 1 << 23 | 1 << 25, "HDC, fast HWP, HFI, and ITD are hidden"),
     (6, 0, Reg::Ecx, 0xff << 8, "leaf 6's ECX[15:8], for Thread Director, is 0"),
     (6, 0, Reg::Edx, u32::MAX, "leaf 6's EDX, for HFI and Thread Director, is 0"),
     (7, 0, Reg::Ebx, 1 << 2, "SGX is hidden"),
@@ -80,10 +87,18 @@ const XCR0_COMPONENTS: u32 = 0x6_02e7;
 const XSS_COMPONENTS: u32 = 0x1_1800;
 /// hv's vendor leaf, the first of its discovery leaves (hv-abi's `discovery` module).
 const LEAF_VENDOR: u32 = 0x4000_0000;
-/// hv's fast-path leaf, its highest discovery leaf once it has a fast path, and the hypercall page's
-/// bit in the leaf's EAX (hv-abi's `discovery::FastPaths::HYPERCALL_PAGE`).
+/// hv's frequency leaf, whose EAX and EBX hold the TSC's frequency in Hz.
+const LEAF_FREQUENCY: u32 = 0x4000_0005;
+/// hv's fast-path leaf, its highest discovery leaf once it has a fast path, and the bits in the
+/// leaf's EAX of the fast paths that hv has: the hypercall page's, the remote flush's, the VP
+/// index's, reference time's where the TSC runs faster than 10 MHz, and the MTRRs' (hv-abi's
+/// `discovery::FastPaths`).
 const LEAF_FAST_PATHS: u32 = 0x4000_0006;
 const HYPERCALL_PAGE: u32 = 1 << 0;
+const REMOTE_FLUSH: u32 = 1 << 1;
+const VP_INDEX: u32 = 1 << 3;
+const REFERENCE_TIME: u32 = 1 << 4;
+const MTRRS: u32 = 1 << 5;
 /// The vendor leaf's EBX, ECX, and EDX: "Nanvix hv", padded with NULs.
 const SIGNATURE: [u32; 3] = [
     u32::from_le_bytes(*b"Nanv"),
@@ -116,8 +131,16 @@ pub fn run(h: &mut Harness) {
         let value = read(leaf, subleaf)[reg as usize];
         h.check_under_hv(what, || value & bits == bits);
     }
+    let rdseed = "RDSEED is hidden, since it may return a number that isn't random";
+    if rdseed_broken() {
+        h.check_under_hv(rdseed, || read(7, 0)[Reg::Ebx as usize] & RDSEED == 0);
+    } else {
+        h.skip(rdseed, "only on AMD's Zen 5 and on Zen 2's model 47h");
+    }
     let monitor = "MONITOR and MWAIT are hidden, and their leaf reads zeros";
-    let hidden = read(1, 0)[Reg::Ecx as usize] & MONITOR == 0 && read(LEAF_MONITOR, 0) == [0; 4];
+    let hidden = read(1, 0)[Reg::Ecx as usize] & MONITOR == 0
+        && read(7, 1)[Reg::Edx as usize] & MWAIT == 0
+        && read(LEAF_MONITOR, 0) == [0; 4];
     let cmdline = h.boot().cmdline;
     let kvm = cmdline::value(cmdline, b"nested").is_some_and(|value| value == b"kvm");
     match (h.env(), cmdline::has(cmdline, b"nested"), kvm) {
@@ -157,10 +180,27 @@ pub fn run(h: &mut Harness) {
         h.check("hv's discovery leaves are absent", !signed);
     }
     h.check_under_hv(
-        "hv's discovery leaves reach the fast-path leaf, which reports the hypercall page",
+        "hv's features leaf reports stage B, its own local APICs for children, their timers' \
+         frequency, the registers of the events that it holds for a stage A VP and of a stage B \
+         VP's latched INIT and SIPI, and nothing else",
+        || {
+            let stage_b = Features::APIC.0 | Features::APIC_FREQUENCY.0;
+            let own = Features::HELD_EVENTS.0 | Features::LATCHED_INIT_SIPI.0;
+            let features = x86::cpuid(LEAF_FEATURES, 0);
+            [features.eax, features.ebx, features.ecx, features.edx] == [stage_b | own, 0, 0, 0]
+        },
+    );
+    h.check_under_hv(
+        "hv's discovery leaves reach the fast-path leaf, which reports the hypercall page, the \
+         remote flush, the VP index, reference time where the TSC runs faster than 10 MHz, and the \
+         MTRRs",
         || {
             let fast = x86::cpuid(LEAF_FAST_PATHS, 0).eax;
-            vendor.eax == LEAF_FAST_PATHS && fast & HYPERCALL_PAGE != 0
+            let frequency = x86::cpuid(LEAF_FREQUENCY, 0);
+            let hz = u64::from(frequency.eax) | u64::from(frequency.ebx) << 32;
+            let time = if hz > 10_000_000 { REFERENCE_TIME } else { 0 };
+            vendor.eax == LEAF_FAST_PATHS
+                && fast == HYPERCALL_PAGE | REMOTE_FLUSH | VP_INDEX | time | MTRRS
         },
     );
     let cap = match cmdline::value(h.boot().cmdline, b"partitions") {
@@ -173,4 +213,14 @@ pub fn run(h: &mut Harness) {
         "hv's limits leaf reports hv.toml's partition cap, the root's included",
         || Some(x86::cpuid(LEAF_LIMITS, 0).ecx) == cap,
     );
+}
+
+/// Whether the processor is of an AMD model whose RDSEED may return a number that isn't random, by
+/// the lists of hv-vp's `Enumerated::rdseed_broken`: Zen 5, and Zen 2's model 47h.
+fn rdseed_broken() -> bool {
+    let signature = x86::cpuid(1, 0).eax;
+    let family = (signature >> 8 & 0xf) + (signature >> 20 & 0xff);
+    let model = signature >> 4 & 0xf | signature >> 12 & 0xf0;
+    let zen5 = matches!(model, 0x00..=0x2f | 0x40..=0x4f | 0x60..=0x7f | 0xd0..=0xd7);
+    x86::vmmcall() && (family == 0x1a && zen5 || family == 0x17 && model == 0x47)
 }

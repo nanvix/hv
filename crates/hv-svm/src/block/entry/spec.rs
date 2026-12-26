@@ -12,6 +12,7 @@ use hv_hwspec::svm::vmcb::{Control, Save, Segment, Vmcb};
 use hv_hwspec::svm::vmrun::{control_ok, pat_ok, save_ok, vmcb_modeled, vmrun_checks_pass};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+use hv_virt::event::spec::debug_pending;
 use hv_virt::guest::spec::GuestState;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
@@ -20,7 +21,7 @@ use crate::block::events::spec::{injected_rip, software, virtual_interrupt, wind
 use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
 use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::intercepts::spec::{flag, vectors};
-use crate::intercepts::{INVLPGB, VINTR, Vectors};
+use crate::intercepts::{INVLPGB, SMI, VINTR, Vectors};
 use crate::view::spec::{
     cr_intercepts, interrupt_state, normalized, reserved, segment_reg, vmcb_attributes,
 };
@@ -57,7 +58,12 @@ pub open spec fn eventinj(i: Option<Injection>) -> u64 {
 ///   among it;
 /// - the CR0 and CR4 intercepts that hv's ownership of their bits needs while the guest's CR0 and
 ///   CR4 hold what they hold (`view::spec::cr_intercepts`);
-/// - the intercepts of the windows that the plan asks for (`events::spec::window_intercepts`).
+/// - the intercepts of the windows that the plan asks for (`events::spec::window_intercepts`);
+/// - for a child, SMIs, which SMM then takes in hv's context, once hv sets GIF again, rather than in
+///   the child's. Not for the root: most of its port I/O runs natively, and of an SMI that an I/O
+///   instruction raised, the exit loses the processor's own (Table 15-14), while with another
+///   pending, "the effect of executing STGI in the hypervisor is undefined" (§15.22.3). A child's
+///   port I/O all exits (hv-vp's `lemma_ports_exit`).
 pub open spec fn entry_vectors(b: Block) -> Vectors {
     let g = b.guest();
     let x = vectors(g.intercepts, false);
@@ -67,7 +73,7 @@ pub open spec fn entry_vectors(b: Block) -> Vectors {
         cr: x.cr | o.0,
         dr: x.dr,
         exceptions: x.exceptions,
-        misc1: x.misc1 | o.1 | w.0,
+        misc1: x.misc1 | o.1 | w.0 | flag(b.placement().child, SMI),
         misc2: x.misc2 | 1 | w.1,
         misc3: x.misc3,
     }
@@ -359,13 +365,26 @@ pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
     &&& r(Reg::DebugCtl) & !DEBUGCTL_BTF == 0
 }
 
+/// Guest state `s` has a #DB pending that an entry delivers, a single step or a breakpoint that DR7
+/// enables (hv-virt's `event::debug_pending`), in an interrupt shadow. hv-svm delivers such a #DB
+/// itself (`Block::take_debug`), and can't tell when it comes: under blocking by MOV SS, VMX's entry
+/// holds it until after the next instruction, and keeps it over a software event's delivery, and
+/// under blocking by STI, it delivers the #DB at once, or discards it for that delivery (SDM Vol. 3C
+/// §29.7.3). The view's one shadow bit doesn't say which it is. No run leaves such a state: the
+/// block has nothing pending while the guest runs, and hv ends the shadow where it completes an
+/// instruction and owes the guest a single step for it.
+pub open spec fn debug_in_shadow(s: GuestState) -> bool {
+    s.shadow && debug_pending((s.reg)(Reg::PendingDebug), (s.reg)(Reg::Dr7))
+}
+
 /// The entry checks accept a guest in state `s` on a processor with capabilities `caps`, whatever
 /// hv's controls (hv-virt's `Processor::accepts`): VMRUN's checks on the guest state (`save_ok`)
-/// and on the guest's PAT (`vmrun::nested_ok`'s), and the refusals (`holds`).
+/// and on the guest's PAT (`vmrun::nested_ok`'s), and the refusals (`holds`, `debug_in_shadow`).
 pub open spec fn accepts(caps: SvmCaps, s: GuestState) -> bool {
     &&& save_ok(caps, save_of(s))
     &&& pat_ok((s.reg)(Reg::Pat))
     &&& holds(caps, s)
+    &&& !debug_in_shadow(s)
 }
 
 /// Nested paging's checks on controls `c`: `vmrun::nested_ok`'s, without the guest's PAT.
@@ -396,11 +415,13 @@ pub open spec fn controls_ok(caps: SvmCaps, b: Block) -> bool {
 
 /// An entry of block `b` on a processor with capabilities `caps` passes the entry checks (T8;
 /// hv-virt's `Processor::valid`): VMRUN's consistency checks on the VMCB that it enters with
-/// (`vmrun_checks_pass`), the refusals of view states that the VMCB can't hold (`holds`), and the
-/// bound on the VP's IA32_SPEC_CTRL (`spec_ctrl_ok`).
+/// (`vmrun_checks_pass`), the refusals of view states that the VMCB can't hold (`holds`) and of a #DB
+/// pending in an interrupt shadow (`debug_in_shadow`), and the bound on the VP's IA32_SPEC_CTRL
+/// (`spec_ctrl_ok`).
 pub open spec fn valid(caps: SvmCaps, b: Block) -> bool {
     &&& vmrun_checks_pass(caps, entered(caps, b))
     &&& holds(caps, b.guest().state())
+    &&& !debug_in_shadow(b.guest().state())
     &&& spec_ctrl_ok(b)
 }
 

@@ -8,58 +8,72 @@
 //! hv loads into the CPU itself with hv-vp's checks (`hv_vp::exits`). Around the run it switches
 //! the state that hv switches in software, XCR0, the XSAVE components that a child may use, and
 //! `switch::SWITCHED_MSRS`, from the root's to the child's and back, with IBPB both ways. The run's
-//! host serves the VP's asserted events from its slot, the windows from the run page, the EPT
-//! invalidation protocol, and hv's NMI handler, and completes the exits that hv handles in place
-//! with hv-vp's decisions. When the run ends, the glue rewrites the register page from the VP's
-//! record, writes the exit message, and returns the call's result.
+//! host serves the windows from the run page, the EPT invalidation protocol, and hv's NMI handler,
+//! and loads into the CPU what hv-vp's handling of the VP's exits sets; hv-vp's run reads and
+//! writes the VP's asserted events in its slot itself. When the run ends, the glue rewrites the
+//! register page from the VP's record, writes the exit message, and returns the call's result.
 
 use core::cell::UnsafeCell;
 use core::ptr::{addr_of, addr_of_mut};
 
+use hv_abi::boot::PAGE_SIZE;
 use hv_abi::hypercall::Status;
 use hv_abi::message::{
     AccessType, ApicEoi, ExecutionState, HypercallIntercept, InterceptHeader,
     InterruptionDeliverable, InvalidVpRegister, IoPortIntercept, MemoryIntercept, Message,
     MessageHeader, MessageType, MsrIntercept, PAYLOAD_SIZE,
 };
-use hv_abi::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_REFERENCE_TSC};
+use hv_abi::policy::{FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_REFERENCE_TSC};
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
 use hv_ept::child as ept;
+use hv_ept::mtrr::Kind;
+use hv_guest::memo::RawReader;
+use hv_guest::regs::Features;
+use hv_hwspec::vmx::exit_info::EXIT_INVALID_GUEST_STATE;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
+use hv_paging::nested::{MemType, Nested};
+use hv_partition::ports::NestedRoot;
+use hv_partition::root::msr::Vendor;
 use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::flush::{CheckSlot, Refreshed};
 use hv_virt::guest::{Activity, Reg};
+use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows};
-use hv_vp::directory::events::Entry;
-use hv_vp::directory::slot::{Claim, Observed, Slot};
+use hv_vp::child::calls::Calls;
+use hv_vp::child::fetch::Port;
+use hv_vp::child::{ApicBus, Host, Stop, Windows};
+use hv_vp::directory::slot::{Claim, Observed};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
-use hv_vp::exits::{self, IA32_PRED_CMD, PredCmd};
+use hv_vp::exits;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
-use hv_vp::root::complete;
+use hv_vp::switch::held::RootHeld;
+use hv_vp::switch::msrs::{self, CSTAR_SLOT, LSTAR_SLOT, Msrs, XSS_SLOT};
 use hv_vp::switch::{
     CHILD_XSTATE, ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_STAR,
     IA32_XSS, SWITCHED_MSRS,
 };
 use hv_vp::vps::policy;
-use hv_vp::vps::{page, regs};
+use hv_vp::vps::{Paging, page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
+use super::fetch::ChildPort;
 use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
 use crate::backend::{Backend, RootBackend};
 use crate::hypercall::PartitionTable;
 use crate::log::error;
-use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
-use crate::ports::space;
+use crate::ports::space::{self, ChildFormat};
+use crate::root::{self, frame_kind};
 use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, tsc, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
@@ -75,32 +89,35 @@ static BINDINGS: Bindings =
     Bindings([const { UnsafeCell::new(Binding { cpu: 0, last: None }) }; MAX_CPUS]);
 
 /// Runs DispatchVp of VP `vp` of child `partition` from the root vCPU of `cpu`, whose control
-/// block `root` is current on `processor`, in backend `K`'s operation, and returns the call's RAX
-/// and outputs: RDX holds the outcome of a dispatch that ran the VP. `root` is current again when
-/// it returns.
+/// block `root` is current on `processor`, in backend `K`'s operation, and returns the call's RAX,
+/// and, if it succeeds, its RDX, the outcome. `root` is current again when it returns.
+/// `checks` is the CPU's slot for its checks, the run loop's.
 pub fn dispatch_vp<K: RootBackend>(
     cpu: &'static PerCpu,
     processor: &mut K::Cpu,
     root: &mut K::Block,
     partition: u64,
     vp: u64,
-) -> (u64, Option<(u64, u64)>) {
-    match run::<K>(cpu, processor, partition, vp) {
+    checks: &mut CheckSlot,
+) -> (u64, Option<u64>) {
+    match run::<K>(cpu, processor, partition, vp, checks) {
         Ok(outcome) => {
             processor.load(root);
-            (result::value(Status::SUCCESS, 0), Some((outcome.0, 0)))
+            (result::value(Status::SUCCESS, 0), Some(outcome.0))
         }
         Err(status) => (result::value(status, 0), None),
     }
 }
 
-/// Dispatches VP `vp` of child `partition` on `cpu`, and returns the outcome, or why it didn't run
-/// the VP. Only an outcome leaves no block current on `processor`.
+/// Dispatches VP `vp` of child `partition` on `cpu`, and returns the outcome of the stop that the
+/// dispatch returns (hv-vp's `Stop::outcome`), or why it refused the VP. Only an outcome leaves no
+/// block current on `processor`.
 fn run<K: RootBackend>(
     cpu: &PerCpu,
     processor: &mut K::Cpu,
     partition: u64,
     vp: u64,
+    checks: &mut CheckSlot,
 ) -> Result<DispatchOutcome, Status> {
     let Some(vps) = directory::<K>() else {
         return Err(Status::INVALID_PARTITION_ID);
@@ -130,24 +147,24 @@ fn run<K: RootBackend>(
     if !mitigation::runs_children() || !xsave_same(xsave, index) {
         return Err(Status::FEATURE_UNAVAILABLE);
     }
-    let slot = vps.slot(partition, vp);
     // `xsave` is some only where the children's parts are (`world::start`).
     let Some(parts) = children::<K>() else {
         stop::fatal(|| error!("world: a child's dispatch without {}", K::NAME));
     };
     let mut host = Child::<K> {
         vps,
-        slot,
         partition: partition as u16,
         vp: vp as u32,
         cpu: index,
         xsave,
         policy: vps.msrs(partition),
+        calls: vps.calls(partition),
         exits: K::exits(parts),
         enabled: 0,
         run_page: [0; 2],
         armed: 0,
         nested_root: 0,
+        entered: None,
         mapped: false,
         windows: Windows {
             interrupt: false,
@@ -160,7 +177,6 @@ fn run<K: RootBackend>(
             msrs: [0; 7],
         },
         snapshot: Snapshot::ZERO,
-        outcome: DispatchOutcome::INTERRUPTED,
     };
     // SAFETY: only this CPU's run loop uses its binding, one dispatch at a time.
     let binding = unsafe { &mut *BINDINGS.0[index].get() };
@@ -168,26 +184,27 @@ fn run<K: RootBackend>(
     // The dispatch holds the slot that the bus names, and the VP's APIC side and IPIs go through
     // it. Its CPU is the binding's: this one. `vp` is below `MAX_VPS`, which a `u8` holds.
     const _: () = assert!(MAX_VPS <= 256);
-    let bus = ApicBus {
-        directory: vps,
-        partition,
-        vp: vp as u8,
-        cpu: binding.cpu,
-        kicks: &smp::VpKicks,
-    };
+    let bus = ApicBus::new(vps, partition, vp as u8, binding.cpu, &smp::VpKicks);
     // What the processor does by itself during the run, between the run loop's calls, is for the
     // child's partition until the dispatch ends (under SVM, its instruction fetch's memory and its
     // reentries' `shootdown::enter`), and then for the root's again.
     // SAFETY: the child's partition, for this dispatch of one of its VPs on this CPU, until the
     // root's goes back right after `dispatch` returns.
     unsafe { K::wire(processor, host.partition) };
-    let (outcome, shut) = dispatch(
+    let (ended, shut, _) = dispatch(
         processor,
         binding,
         &bus,
         &mut host,
         vps.msr_rules(),
         Ghost::assume_new(),
+        checks,
+        // The run's log, which starts empty.
+        &mut Tracked::assume_new(),
+        // What the CPU holds now in the registers that hv switches itself.
+        &mut Tracked::assume_new(),
+        // The host keeps nothing of the root's yet.
+        &mut Tracked::assume_new(),
     );
     // SAFETY: the root's partition.
     unsafe { K::wire(processor, hv_vp::shootdown::ROOT) };
@@ -197,9 +214,14 @@ fn run<K: RootBackend>(
     if let Some(claim) = shut {
         K::park_shut(partition, vp, claim);
     }
-    match outcome {
-        Ok(_) => Ok(host.outcome),
+    match ended {
+        Ok(stop) => match stop.outcome() {
+            Some(outcome) => Ok(outcome),
+            // `Child::end` stopped the machine for a stop that has none.
+            None => stop::fatal(|| error!("world: a child's run ended for {stop:?}")),
+        },
         Err(refusal) => Err(match refusal {
+            Refusal::Cpu => Status::FEATURE_UNAVAILABLE,
             Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
             Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
             Refusal::Slot(Observed::Running { .. } | Observed::Shutdown) | Refusal::Shutdown => {
@@ -276,8 +298,8 @@ fn page_msr_in<K: RootBackend, D: VendorDomain>(
 }
 
 // `Child::enter` and `leave` take `SWITCHED_MSRS`' first five as the SYSCALL MSRs and
-// KernelGsBase that a backend keeps in the VP's block (`Backend::SYSCALL_IN_BLOCK`), in the order
-// that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_view`).
+// KernelGsBase that a backend keeps in the VP's block (hv-virt's `ControlBlock::syscall_in_block`),
+// in the order that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_named`).
 const _: () = assert!(
     SWITCHED_MSRS[0] == IA32_STAR
         && SWITCHED_MSRS[1] == IA32_LSTAR
@@ -285,6 +307,37 @@ const _: () = assert!(
         && SWITCHED_MSRS[3] == IA32_FMASK
         && SWITCHED_MSRS[4] == IA32_KERNEL_GS_BASE
 );
+
+// hv-vp's `switch::msrs::leave` takes the record's IA32_XSS from place `XSS_SLOT`, which the
+// handling of a VP's accesses to it reads and writes (`Child::handle`), and `enter` and `leave`
+// always write LSTAR and CSTAR, at `LSTAR_SLOT` and `CSTAR_SLOT` (`switch::msrs::always_written`).
+const _: () = assert!(
+    SWITCHED_MSRS[XSS_SLOT] == IA32_XSS
+        && XSS_SLOT == 6
+        && SWITCHED_MSRS[LSTAR_SLOT] == IA32_LSTAR
+        && SWITCHED_MSRS[CSTAR_SLOT] == IA32_CSTAR
+);
+
+/// The CPU's `SWITCHED_MSRS`, which hv-vp's `switch::msrs` switches between the root's values and
+/// a VP's.
+struct CpuMsrs;
+
+impl Msrs for CpuMsrs {
+    fn read(&mut self, slot: usize) -> u64 {
+        // SAFETY: the CPU has these MSRs (`world::xsave` refuses children where it lacks
+        // IA32_TSC_AUX or XSAVES, and so IA32_XSS), and reading one changes nothing.
+        unsafe { msr::read(SWITCHED_MSRS[slot]) }
+    }
+
+    fn write(&mut self, slot: usize, value: u64) {
+        // SAFETY: the CPU has these MSRs, as in `read`, and takes the values that hv-vp's switch
+        // writes: the VP's, which hv-vp's `Host::enter` requires to be ones that the CPUs take
+        // with the rules that the dispatch checked them with (`exits::msr_values_ok`), the
+        // directory's (`Directory::msr_rules`), or the root's, the ones that the CPU had. hv uses
+        // none of them itself.
+        unsafe { msr::write(SWITCHED_MSRS[slot], value) };
+    }
+}
 
 /// The root's state that hv switches in software, while a child runs.
 struct Saved {
@@ -358,7 +411,6 @@ impl Snapshot {
 /// The host of one dispatch of a child's VP, with backend `K`.
 struct Child<'a, K: RootBackend> {
     vps: &'a Vps<K>,
-    slot: &'a Slot<Record<K::Block>, Frames<K>>,
     partition: u16,
     vp: u32,
     /// The CPU's index.
@@ -366,6 +418,9 @@ struct Child<'a, K: RootBackend> {
     xsave: &'static Xsave,
     /// The partition's MSR policy: bit `k` for hv-abi's `HANDLEABLE_MSRS[k]`.
     policy: u64,
+    /// The partition's hypercall policy: bit `f` for fast path `f`'s calls, as discovery reports
+    /// them.
+    calls: u64,
     /// The children's filter, as their bitmaps were filled from it: which MSRs' accesses exit.
     exits: ChildFilter,
     /// The XSAVE components that the VP's CPUID enables: its area's format.
@@ -375,6 +430,10 @@ struct Child<'a, K: RootBackend> {
     armed: u64,
     /// The root of the partition's EPT, which the VP's control block holds.
     nested_root: u64,
+    /// The nested root that `refresh` last published to the shootdown protocol for this CPU's
+    /// entry into the partition, at which the run's `RawReader` reads: none before `refresh` first
+    /// publishes one, or after it fails to.
+    entered: Option<u64>,
     /// The last EPT violation that wasn't spurious hit a page that the partition maps.
     mapped: bool,
     windows: Windows,
@@ -382,8 +441,6 @@ struct Child<'a, K: RootBackend> {
     bad: Status,
     root: Saved,
     snapshot: Snapshot,
-    /// DispatchVp's outcome of a run, which `ended` writes.
-    outcome: DispatchOutcome,
 }
 
 impl<K: RootBackend> Child<'_, K> {
@@ -400,12 +457,11 @@ impl<K: RootBackend> Child<'_, K> {
         self.xsave.host & CHILD_XSTATE
     }
 
-    /// Ends the dispatch that stopped for `stop`: writes the exit message, if the VMM gets one,
-    /// and returns the outcome.
-    fn end(&self, stop: Stop) -> DispatchOutcome {
+    /// Ends the dispatch that stopped for `stop`, while it still holds the VP: writes the exit
+    /// message, if the VMM gets one, or stops the machine.
+    fn end(&self, stop: Stop) {
         let message = match stop {
-            Stop::Interrupted => return DispatchOutcome::INTERRUPTED,
-            Stop::Halted => return DispatchOutcome::HALTED,
+            Stop::Interrupted | Stop::Halted => return,
             Stop::Reset => stop::fatal(|| error!("world: a child's nested tables are malformed")),
             Stop::MachineCheck => stop::fatal(|| {
                 error!(
@@ -426,10 +482,6 @@ impl<K: RootBackend> Child<'_, K> {
                     reserved: 0,
                 },
             ),
-            Stop::Idle => message(
-                MessageType::X64_HALT,
-                self.header(0, AccessType::READ, false),
-            ),
             Stop::ApicEoi { vector } => message(
                 MessageType::X64_APIC_EOI,
                 ApicEoi {
@@ -441,7 +493,6 @@ impl<K: RootBackend> Child<'_, K> {
         // SAFETY: the run page is root RAM, which the VP keeps while it exists, and the dispatch
         // still holds the VP (`Host::ended`).
         unsafe { addr_of_mut!((*self.control()).message).write_volatile(message) };
-        DispatchOutcome::EXIT
     }
 
     /// The message of exit `info`, which needs the VMM.
@@ -509,6 +560,7 @@ impl<K: RootBackend> Child<'_, K> {
                 gpa,
                 access: rights,
                 linear,
+                ..
             } => message(
                 // A mapped page whose rights deny the access, or none (docs/abi.md).
                 if self.mapped {
@@ -615,6 +667,30 @@ impl<K: RootBackend> Child<'_, K> {
     }
 }
 
+/// The partition's memory, at the nested root that `refresh` last published to the shootdown
+/// protocol for this CPU's entry into the partition, as `world::fetch` reads it: nothing before
+/// `refresh` first publishes one, whether or not the VP then enters. hv-vp reads it only from its
+/// handling of an exit, outside `spurious`' and `read_input`'s walks, so never inside another
+/// `shootdown::withheld`.
+impl<K: RootBackend> RawReader for Child<'_, K> {
+    fn read(&self, gpa: u64) -> Option<u64> {
+        let root = self.entered?;
+        // SAFETY: `refresh` published `root` to the shootdown protocol for this CPU's entry into
+        // the partition: the nested root of the VP's control block, which DispatchVp's glue gives
+        // the root of the partition's nested tables, in the backend's format, and the dispatch
+        // runs the VP on this CPU.
+        unsafe { ChildPort.read_u64::<K::Nested>(root, gpa) }
+    }
+}
+
+/// The same reads, on the CPU that runs the VP, which has no use for `cpu`: it names each read
+/// (`hv_vp::child::fetch::spec::word`).
+impl<K: RootBackend> Port for Child<'_, K> {
+    fn read_on<P: Processor>(&self, gpa: u64, _cpu: &P) -> Option<u64> {
+        self.read(gpa)
+    }
+}
+
 impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     type Memory = Frames<K>;
     type Kicks = smp::VpKicks;
@@ -622,10 +698,13 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     fn inputs(&mut self, rec: &Record<K::Block>) -> Option<Inputs> {
         // `run` checked the partition before the dispatch held the VP, so the partition may have
         // been deleted and its identifier reused meanwhile. Now the held VP keeps the partition, so
-        // its phase and MSR policy are read again.
+        // its phase and policies are read again.
         let partition = u64::from(self.partition);
         match self.vps.phase(partition) {
-            Phase::Finalized => self.policy = self.vps.msrs(partition),
+            Phase::Finalized => {
+                self.policy = self.vps.msrs(partition);
+                self.calls = self.vps.calls(partition);
+            }
             Phase::None => {
                 self.bad = Status::INVALID_PARTITION_ID;
                 return None;
@@ -676,12 +755,13 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         let mut inputs = unsafe { read_dirty(registers, dirty) };
         inputs.event = event;
         // The values must be ones that SetVpRegisters would take, which the port's verified check
-        // decides for the limits of the VP's CPUID table, which its record keeps (docs/abi.md,
-        // the register page).
+        // decides for the limits of the VP's CPUID table, which its record keeps, and for the
+        // directory's STAR rule, the backend's, which it keeps (docs/abi.md, the register page).
         let limits = rec.limits;
+        let star = self.vps.msr_rules().star_low_reserved;
         if !inputs.fields[..inputs.len]
             .iter()
-            .all(|&(name, value)| policy::check(&limits, name, value, Ghost::assume_new()))
+            .all(|&(name, value)| policy::check(&limits, name, value, star, Ghost::assume_new()))
         {
             self.bad = Status::INVALID_REGISTER_VALUE;
             return None;
@@ -699,7 +779,13 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         unsafe { addr_of_mut!((*self.registers()).dirty).write_volatile(0) };
     }
 
-    fn enter(&mut self, rec: &mut Record<K::Block>) {
+    fn enter(
+        &mut self,
+        rec: &mut Record<K::Block>,
+        _: Ghost<exits::MsrRules>,
+        _: &mut Tracked<Held>,
+        _: &mut Tracked<RootHeld>,
+    ) {
         mitigation::ibpb();
         let xcr0 = cpu::xgetbv();
         let all = xcr0 | self.switched();
@@ -717,50 +803,48 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             }
             cpu::xsavec(self.root_area(), all);
             cpu::xrstor(memory::virt(rec.xsave), self.switched());
-            cpu::xsetbv(rec.xcr0);
+            if rec.xcr0 != all {
+                cpu::xsetbv(rec.xcr0);
+            }
         }
         // Where the world switch loads the SYSCALL MSRs and KernelGsBase from the VP's block (SVM's
         // VMLOAD), the block takes the record's values, which hv-vp's dispatch checked as it
-        // checks the others, and the root's stay where the switch keeps them; hv switches the rest.
-        let first = if K::SYSCALL_IN_BLOCK {
+        // checks the others, and the root's stay where the switch keeps them; hv switches the rest,
+        // writing LSTAR and CSTAR always, so that a dispatch's duration doesn't depend on the
+        // root's kernel addresses, and the others only where their values differ
+        // (`switch::msrs::enter`).
+        if K::Block::syscall_in_block() {
             let m = &rec.msrs;
             K::set_syscall_msrs(&mut rec.block, [m[0], m[1], m[2], m[3], m[4]]);
-            5
-        } else {
-            0
-        };
-        for (i, &m) in SWITCHED_MSRS.iter().enumerate().skip(first) {
-            // SAFETY: the CPU has these MSRs, takes the VP's values, which hv-vp's dispatch
-            // checked with the directory's rules (`Directory::msr_rules`, `exits::msrs_loadable`),
-            // and hv uses none of them itself.
-            unsafe {
-                self.root.msrs[i] = msr::read(m);
-                msr::write(m, rec.msrs[i]);
-            }
         }
+        let first = msrs::first::<K::Block>();
+        msrs::enter(&mut CpuMsrs, first, &rec.msrs, &mut self.root.msrs);
     }
 
-    fn leave(&mut self, rec: &mut Record<K::Block>) {
+    fn leave(
+        &mut self,
+        rec: &mut Record<K::Block>,
+        _: &mut Tracked<Held>,
+        _: &mut Tracked<RootHeld>,
+    ) {
         // As in `enter`: where the world switch saved the SYSCALL MSRs and KernelGsBase in the VP's
-        // block, the record takes them from there.
-        let first = if K::SYSCALL_IN_BLOCK {
+        // block, the record takes them from there. hv switches the rest back, writing LSTAR and
+        // CSTAR always and the others only where their values differ, and takes the VP's IA32_XSS
+        // from the record rather than the CPU, which holds the same value: `enter` loaded it, and
+        // the VP's accesses to it exit to hv-vp's `child::own::handle`, which writes the record's
+        // and has `clear_xss` write the CPU's (`switch::msrs::leave`).
+        if K::Block::syscall_in_block() {
             rec.msrs[..5].copy_from_slice(&K::syscall_msrs(&rec.block));
-            5
-        } else {
-            0
-        };
-        for (i, &m) in SWITCHED_MSRS.iter().enumerate().skip(first) {
-            // SAFETY: as in `enter`; the root's values are the ones that the CPU had.
-            unsafe {
-                rec.msrs[i] = msr::read(m);
-                msr::write(m, self.root.msrs[i]);
-            }
         }
+        let first = msrs::first::<K::Block>();
+        msrs::leave(&mut CpuMsrs, first, &self.root.msrs, &mut rec.msrs);
         let all = self.root.xcr0 | self.switched();
         // SAFETY: as in `enter`: XSAVEC keeps the VP's area compacted for its components, which
         // it fits, and the root's area holds what `enter` saved.
         unsafe {
-            cpu::xsetbv(all);
+            if cpu::xgetbv() != all {
+                cpu::xsetbv(all);
+            }
             cpu::xsavec(memory::virt(rec.xsave), self.enabled);
             cpu::xrstor(self.root_area(), all);
             if all != self.root.xcr0 {
@@ -768,6 +852,10 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             }
         }
         mitigation::ibpb();
+        self.publish(rec);
+    }
+
+    fn publish(&mut self, rec: &Record<K::Block>) {
         self.snapshot = Snapshot::of::<K>(rec);
         // SAFETY: the VP's run page is the root's RAM: CreateVp checked it, and the partition
         // table keeps it the root's while the VP exists.
@@ -788,31 +876,34 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             addr_of_mut!((*self.control()).deadline).write_volatile(deadline);
             addr_of_mut!((*self.control()).wake).write_volatile(wake);
         }
-        self.outcome = self.end(stop);
-    }
-
-    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
-        self.slot.snapshot()
+        self.end(stop);
     }
 
     fn windows(&self) -> Windows {
         self.windows
     }
 
-    fn take(&mut self, e: Injection) {
-        self.slot.take(e);
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows
     }
 
-    fn assert(&mut self, e: Injection) {
-        match e {
-            Injection::Nmi => self.slot.assert_nmi(),
-            Injection::Interrupt { vector } => self.slot.assert_interrupt(vector),
-            _ => {}
-        }
-    }
-
-    fn refresh(&mut self) -> bool {
-        shootdown::enter(self.partition)
+    fn refresh<'a>(
+        &mut self,
+        p: u64,
+        root: u64,
+        _: Ghost<K::Block>,
+        _: Tracked<&NestedRoot>,
+        checks: &'a mut CheckSlot,
+        _: &mut Tracked<Calls>,
+    ) -> Option<Tracked<Refreshed<'a>>> {
+        // hv-vp's run hands its VP's partition, and the nested root of the VP's block, which it
+        // enters next. The partition fits: `run` found it below `capacity()`, which is at most
+        // `MAX_PARTITIONS`, 1_0000h. If it didn't, the VP wouldn't enter.
+        let check = u16::try_from(p)
+            .ok()
+            .and_then(|p| shootdown::enter(p, root, checks));
+        self.entered = check.is_some().then_some(root);
+        check
     }
 
     fn tsc_offset(&self) -> u64 {
@@ -829,23 +920,45 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         tsc::hz()
     }
 
+    fn nested(&self) -> bool {
+        // CPUID.01H:ECX[31], as boot read it before the root ran.
+        hypercall::nested()
+    }
+
     fn armed(&self) -> u64 {
         self.armed
     }
 
-    fn entering(&mut self) {
+    fn entering(&mut self, _: &mut Tracked<Calls>) {
         // Once another CPU has reported a fatal error, no CPU enters a partition again (`stop`).
         stop::park_if_stopping();
         watchdog::leave();
     }
 
-    fn exited(&mut self, info: &ExitInfo) {
+    fn exited(&mut self, info: &ExitInfo, _: &mut Tracked<Calls>) {
         watchdog::enter();
         watchdog::check();
-        stats::exit(false, K::stats_reason(info));
+        let counted = K::stats_reason(info);
+        stats::exit(false, counted);
+        if let Exit::Unsupported { reason } = info.exit {
+            // The run gives the VP up for it. Its VMM sees a triple fault, unless the exit was a
+            // machine check's, for which hv stops. An entry that the backend itself refused has no
+            // exit reason.
+            error!(
+                "world: partition {} VP {}: {} ({reason:#x}, exit reason {:#x})",
+                self.partition,
+                self.vp,
+                if info.reason != 0 && counted == Some(usize::from(EXIT_INVALID_GUEST_STATE)) {
+                    "the processor refused its entry, which passed hv's checks"
+                } else {
+                    "hv can't run it on"
+                },
+                info.reason,
+            );
+        }
     }
 
-    fn nmi(&mut self) {
+    fn nmi(&mut self, _: &mut Tracked<Calls>) {
         // SAFETY: the run calls it right after the NMI's exit. Where that exit consumed the NMI, as
         // VMX's does, nothing since has run an IRET, so NMIs are still blocked. hv's NMI handler,
         // which takes the NMI, stops the CPU for good right after it takes the kick if another CPU
@@ -853,17 +966,27 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         unsafe { K::take_nmi() };
     }
 
+    fn reopen(&mut self) -> bool {
+        root::reopen(&percpu::cpus()[self.cpu])
+    }
+
     fn covered(&self, msr: u32) -> bool {
         // The policy decides the accesses that exit, as the filter that the children's bitmaps
         // were filled from says (hv-vp's verified `ChildFilter::any_exits`): of the MSRs that a
         // policy can hold, IA32_XSS's, IA32_PRED_CMD's, IA32_DEBUGCTL's writes, IA32_SPEC_CTRL's
-        // where hv doesn't switch it, and the hypercall page's MSRs'
+        // where hv doesn't switch it, and the fast paths' MSRs', the synthetic ones and the MTRRs'
         // (`hv_vp::switch::proofs::lemma_policy_exits`). A child reaches the others natively.
         self.exits.any_exits(msr)
             && HANDLEABLE_MSRS
                 .iter()
                 .position(|&m| m == msr)
                 .is_some_and(|bit| self.policy & (1 << bit) != 0)
+    }
+
+    fn syscfg(&self) -> bool {
+        // The root's backend runs children on its own CPUs: SVM's on AMD's and Hygon's, which have
+        // SYSCFG, and VMX's on Intel's, which don't (`backend::pick`).
+        matches!(K::VENDOR, Vendor::Amd)
     }
 
     fn page_read(&self, msr: u32) -> u64 {
@@ -900,7 +1023,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             // rights the walk reads as that format has them: NPT's NX bit and U/S bit aren't EPT's
             // execute bit. One walk decides both whether the fault is spurious and whether the
             // page is mapped, so that the message says what the tables held at one moment.
-            ept::fault_in::<K::Nested, _>(&load, root, gpa, access)
+            ept::fault_in::<K::Nested, _>(&load, root, gpa, access).0
         });
         match fault {
             ept::Fault::Allowed => true,
@@ -915,86 +1038,117 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         }
     }
 
-    fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {
-        let len = info.insn_len;
-        let gp = Handled::Raise {
-            vector: 13,
-            error_code: Some(0),
-        };
-        let ud = Handled::Raise {
-            vector: 6,
-            error_code: None,
-        };
-        let reg = |rec: &Record<K::Block>, n: u8| rec.block.reg(Reg::Gpr(n));
-        let pair = |rec: &Record<K::Block>| (reg(rec, 2) << 32) | (reg(rec, 0) & 0xffff_ffff);
-        let done = |rec: &mut Record<K::Block>| {
-            complete(&mut rec.block, len);
-            Handled::Done
-        };
-        match info.exit {
-            Exit::Cpuid => {
-                let r = exits::cpuid::answer::<K::Block, Frames<K>>(
-                    rec,
-                    reg(rec, 0) as u32,
-                    reg(rec, 1) as u32,
-                );
-                for (n, value) in [(0, r[0]), (3, r[1]), (1, r[2]), (2, r[3])] {
-                    rec.block.set_reg(Reg::Gpr(n), u64::from(value));
-                }
-                done(rec)
+    fn malformed(&mut self, gpa: u64) -> bool {
+        // The message says that nothing maps the address, which the processor refuses.
+        self.mapped = false;
+        let root = self.nested_root;
+        shootdown::withheld(|| {
+            // SAFETY: the walk reads only the child's nested tables, within `withheld`, as
+            // `spurious`' does.
+            let load = unsafe { space::direct_load() };
+            K::Nested::malformed(&load, root, gpa)
+        })
+    }
+
+    // The partition's hypercall policy, which SetHypercallPolicy published in the directory and
+    // finalization fixed: the calls of its fast paths, which are the remote TLB flush's (fast path
+    // 1) or none.
+    fn fast_call(&self, code: u16) -> bool {
+        FAST_PATHS.iter().any(|path| {
+            self.calls & u64::from(path.bit.0) != 0 && path.hypercalls.iter().any(|c| c.0 == code)
+        })
+    }
+
+    fn xmm(&self) -> [u128; 6] {
+        // The CPU holds the VP's XMM registers between `enter` and `leave`, and hv uses no XSAVE
+        // state of its own, so XSAVEC of SSE's component (bit 1) saves them: their bytes at 160,
+        // or none, which leaves them zeros, SSE's initial configuration, where XSTATE_BV says so.
+        #[repr(C, align(64))]
+        struct Sse([u8; 576]);
+        const SSE: u64 = 1 << 1;
+        let mut area = Sse([0; 576]);
+        let xcr0 = cpu::xgetbv();
+        // SAFETY: XCR0 with SSE's component is one that XSETBV takes for a value that it took,
+        // whose x87 bit is set, and that the CPU supports (`world::xsave_areas` checks that the
+        // CPUs manage SSE through XSAVE); setting it back to the VP's XCR0 keeps the registers, as
+        // `enter`'s does after its XRSTOR. The area is 64-byte aligned, this CPU's own, and
+        // fits SSE's component in the compacted format: the legacy region and the header, 576
+        // bytes, since the RFBM holds no component from 2 up.
+        unsafe {
+            if xcr0 & SSE == 0 {
+                cpu::xsetbv(xcr0 | SSE);
             }
-            Exit::Xsetbv => {
-                match exits::xsetbv(reg(rec, 1) as u32, pair(rec), self.enabled, self.xsave.host) {
-                    Some(xcr0) => {
-                        rec.xcr0 = xcr0;
-                        // SAFETY: the CPU supports the value, which XSETBV takes, and the VP's
-                        // area holds every component that it enables.
-                        unsafe { cpu::xsetbv(xcr0) };
-                        done(rec)
-                    }
-                    None => gp,
-                }
+            cpu::xsavec(area.0.as_mut_ptr(), SSE);
+            if xcr0 & SSE == 0 {
+                cpu::xsetbv(xcr0);
             }
-            Exit::Msr {
-                msr: IA32_XSS,
-                write: false,
-            } => {
-                let xss = rec.msrs[6];
-                rec.block.set_reg(Reg::Gpr(0), xss & 0xffff_ffff);
-                rec.block.set_reg(Reg::Gpr(2), xss >> 32);
-                done(rec)
-            }
-            Exit::Msr {
-                msr: IA32_XSS,
-                write: true,
-            } => {
-                let value = pair(rec);
-                if !exits::write_xss(value) {
-                    return gp;
-                }
-                rec.msrs[6] = value;
-                // SAFETY: the CPU takes 0, the VP's IA32_XSS while it runs.
-                unsafe { msr::write(IA32_XSS, value) };
-                done(rec)
-            }
-            Exit::Msr {
-                msr: IA32_PRED_CMD,
-                write,
-            } => match exits::pred_cmd(write, pair(rec), mitigation::has_ibpb()) {
-                PredCmd::Ibpb => {
-                    mitigation::ibpb();
-                    done(rec)
-                }
-                PredCmd::Nothing => done(rec),
-                PredCmd::Gp => gp,
-            },
-            Exit::Rdpmc => gp,
-            Exit::Mwait | Exit::Monitor | Exit::Getsec | Exit::VirtInstruction => ud,
-            // The VP's memory is write-back and coherent, so the caches hold nothing to write
-            // back or drop for it: INVD and WBINVD complete as no-ops, as PAUSE does.
-            Exit::Invd | Exit::Wbinvd | Exit::Pause => done(rec),
-            _ => Handled::Vmm,
         }
+        core::array::from_fn(|k| {
+            u128::from_le_bytes(core::array::from_fn(|b| area.0[160 + 16 * k + b]))
+        })
+    }
+
+    fn read_input(&mut self, gpa: u64, len: u64, input: &mut [u8; 4096]) -> bool {
+        // hv-vp's `call::input_span` keeps the input within one page; a span that isn't reads
+        // nothing.
+        if len > PAGE_SIZE - gpa % PAGE_SIZE {
+            return false;
+        }
+        let root = self.nested_root;
+        // As `spurious`' walk, which this never runs within: the CPU holds its shootdown refresh
+        // back (`shootdown::withheld`), so the table and the frame that the walk finds stay the
+        // child's until the copy ends (`world::fetch`).
+        shootdown::withheld(|| {
+            // SAFETY: the walk reads only the child's nested tables, from their root, and it
+            // ends, with the copy, within `withheld`, before the CPU refreshes its shootdown
+            // generation.
+            let load = unsafe { space::direct_load() };
+            let Some((pa, attrs)) = ept::lookup_in::<K::Nested, _>(&load, root, gpa).0 else {
+                return false;
+            };
+            let write_back = matches!(K::Nested::memtype_of(attrs), Some(MemType::WriteBack));
+            if !K::Nested::rights_of(attrs).read
+                || !write_back
+                || frame_kind(pa / PAGE_SIZE) != Some(Kind::Ram)
+            {
+                return false;
+            }
+            let from = memory::virt(pa).cast_const();
+            for (k, byte) in input.iter_mut().take(len as usize).enumerate() {
+                // SAFETY: the input is within `gpa`'s page, as checked above, which a page maps at
+                // the same offset in `pa`'s frame: the root's RAM, which hv's direct map covers,
+                // as `world::fetch` reads it. The child or the root may write it meanwhile, so
+                // each byte is loaded once, volatile.
+                *byte = unsafe { from.add(k).read_volatile() };
+            }
+            true
+        })
+    }
+
+    fn features(&self) -> Features {
+        // The features of the CPUID leaves that the directory recorded, which every CPU shares.
+        *Paging::new::<K::Block, Frames<K>>().features()
+    }
+
+    fn xsetbv(&mut self, xcr0: u64, _: &mut Tracked<Held>) {
+        // SAFETY: XSETBV takes the value, which enables x87 and only the components that a child
+        // may use and that the CPU supports: CPUID.(0Dh, 0):EAX, which every CPU that runs children
+        // shares (`world::xsave_same`) and which `world::xsave_areas` checked enables x87 and SSE.
+        // The VP's area holds every component that it enables.
+        unsafe { cpu::xsetbv(xcr0) };
+    }
+
+    fn clear_xss(&mut self, _: &mut Tracked<Held>) {
+        // SAFETY: the CPU takes 0 in IA32_XSS, the VP's while it runs.
+        unsafe { msr::write(IA32_XSS, 0) };
+    }
+
+    fn has_ibpb(&self) -> bool {
+        mitigation::has_ibpb()
+    }
+
+    fn ibpb(&mut self, _: &mut Tracked<Calls>) {
+        mitigation::ibpb();
     }
 }
 

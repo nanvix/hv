@@ -47,13 +47,16 @@
 //! (`Enumerated::below_floor`): the root still runs there (`Enumerated::runs_children`).
 //!
 //! Some mitigations need what only the CPU's microcode gives, such as IBPB, or VERW that clears
-//! the buffers. Where a CPU lacks it, hv still runs children there, and warns of each gap that
-//! `Enumerated::gaps` finds: hv's isolation against these side channels assumes current microcode.
+//! the buffers. `Enumerated::gaps` finds what each CPU lacks. hv refuses to start where one is known
+//! to lack a fix that it needs, unless hv.toml's development-only override lets it, and warns of
+//! each other gap (`refusal`): where a CPU doesn't say whether it has the fix, hv's isolation
+//! against these side channels assumes current microcode.
 
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+pub mod refusal;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -93,6 +96,9 @@ pub const SPEC_CTRL_CONTROLS: u32 = 0x1f;
 /// CPUID.(EAX=7,ECX=2):EDX's MCDT_NO: MXCSR Configuration Dependent Timing doesn't affect the CPU,
 /// so no instruction's timing depends on MXCSR's configuration.
 pub const MCDT_NO: u32 = 1 << 5;
+
+/// CPUID.1:ECX's AVX.
+pub const AVX: u32 = 1 << 28;
 
 /// CPUID.1:ECX's bit 31, which processors leave clear and hypervisors set: the CPU runs under a
 /// hypervisor.
@@ -198,6 +204,12 @@ pub const FB_CLEAR: u64 = 1 << 17;
 /// IA32_ARCH_CAPABILITIES's BHI_NO.
 pub const BHI_NO: u64 = 1 << 20;
 
+/// IA32_ARCH_CAPABILITIES's GDS_CTRL: the microcode has the fix against Gather Data Sampling.
+pub const GDS_CTRL: u64 = 1 << 25;
+
+/// IA32_ARCH_CAPABILITIES's GDS_NO.
+pub const GDS_NO: u64 = 1 << 26;
+
 /// IA32_ARCH_CAPABILITIES's RFDS_NO.
 pub const RFDS_NO: u64 = 1 << 27;
 
@@ -242,19 +254,20 @@ pub const SPEC_CTRL_PSFD: u64 = 1 << 7;
 pub const SPEC_CTRL_DDPD_U: u64 = 1 << 8;
 
 /// What a CPU enumerates for its mitigations: CPUID.0's vendor, in EBX, EDX, and ECX;
-/// CPUID.1:EAX, whose family AMD's vulnerabilities go by, and CPUID.1:ECX, which says whether the
-/// CPU runs under a hypervisor; CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, and
-/// IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist, as Intel does; and
-/// CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls instead, and
-/// CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist. `sbpb` is what a
-/// probe found instead: whether IA32_PRED_CMD took SBPB, where hv probes it (`probes_sbpb`).
+/// CPUID.1:EAX, whose family AMD's vulnerabilities go by, and whose model Intel's Gather Data
+/// Sampling does, and CPUID.1:ECX, which says whether the CPU has AVX, and whether it runs under a
+/// hypervisor; CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, and IA32_ARCH_CAPABILITIES, which
+/// reads as 0 where it doesn't exist, as Intel does; and CPUID.80000008H:EBX, where AMD enumerates
+/// IBPB and IA32_SPEC_CTRL's controls instead, and CPUID.80000021H's EAX and ECX, which read as 0
+/// where the leaves don't exist. `sbpb` is what a probe found instead: whether IA32_PRED_CMD took
+/// SBPB, where hv probes it (`probes_sbpb`).
 /// `bp_spec_reduce_set` is another: whether BP_CFG's BpSpecReduce reads back set where hv set it,
 /// since an outer hypervisor may drop the write; `auto_ibrs_set` whether EFER's AIBRSE does; and
 /// `lfence_set` whether DE_CFG's LFENCE_SERIALIZE does.
-/// hv's glue sets every field from the CPU. `Default`, all zeros, is for the tools that decide only
-/// which CPUs run children (`runs_children`), such as the bare-metal probe, which set only the
-/// fields that it reads, and so don't break when a field is added.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// hv's glue sets every field from the CPU, and the tools that predict hv's decisions, such as the
+/// bare-metal probe, name every field too. There's no `Default`, so that a field added here stops
+/// their builds until they read it, where a prediction would otherwise take it for 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Enumerated {
     pub vendor: [u32; 3],
     pub leaf1_eax: u32,
@@ -272,9 +285,8 @@ pub struct Enumerated {
 }
 
 /// What a CPU lacks against the vulnerabilities that affect it, which hv can't make up for, since
-/// the CPU, or its microcode, doesn't have what the mitigation needs. hv still runs children on
-/// such a CPU, and warns, naming each (the rule for missing microcode, which assumes current
-/// microcode).
+/// the CPU, or its microcode, doesn't have what the mitigation needs. hv refuses to start on a CPU
+/// that's known to have one of these gaps, or warns of each (`refusal`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gaps {
     /// Nothing keeps a guest's branch training from steering hv's indirect branches: hv's
@@ -318,6 +330,10 @@ pub struct Gaps {
     /// The Intel CPU doesn't say that RFDS spares it (RFDS_NO), and its VERW doesn't clear the
     /// register files (RFDS_CLEAR). RFDS affects only some Atom cores, which hv can't tell apart.
     pub rfds: bool,
+    /// Gather Data Sampling affects the Intel CPU, whose microcode doesn't have the fix (GDS_CTRL),
+    /// which is on unless software turns it off. A child may then infer what another partition left
+    /// in the core's vector registers, which no VERW clears.
+    pub gds: bool,
 }
 
 /// How hv mitigates Branch History Injection.
@@ -430,11 +446,12 @@ impl Enumerated {
         }
     }
 
-    /// The CPU's model, from CPUID.1:EAX, as AMD encodes it: the base model, with the extended
-    /// model above it where the base family is 0Fh.
+    /// The CPU's model, from CPUID.1:EAX, as its vendor encodes it: the base model, with the
+    /// extended model above it where the base family is 0Fh, and on Intel's CPUs also where it's 6.
     pub open spec fn spec_model(self) -> u32 {
         let base = (self.leaf1_eax >> 4u32) & 0xfu32;
-        if (self.leaf1_eax >> 8u32) & 0xfu32 == 0xfu32 {
+        let family = (self.leaf1_eax >> 8u32) & 0xfu32;
+        if family == 0xfu32 || family == 6u32 && !self.amd() {
             (((self.leaf1_eax >> 16u32) & 0xfu32) << 4u32) | base
         } else {
             base
@@ -449,7 +466,8 @@ impl Enumerated {
     {
         let eax = self.leaf1_eax;
         let base = (eax >> 4u32) & 0xfu32;
-        if (eax >> 8u32) & 0xfu32 == 0xfu32 {
+        let family = (eax >> 8u32) & 0xfu32;
+        if family == 0xfu32 || family == 6u32 && !self.amd() {
             (((eax >> 16u32) & 0xfu32) << 4u32) | base
         } else {
             base
@@ -481,6 +499,19 @@ impl Enumerated {
         &&& self.amd()
         &&& self.family() == 0x19
         &&& (0x10 <= self.model() <= 0x1f || 0x60 <= self.model() <= 0xaf)
+    }
+
+    /// The CPU is an AMD Zen 5: family 1Ah, models 00h to 2Fh, 40h to 4Fh, 60h to 7Fh, and D0h to
+    /// D7h, as Linux lists them.
+    pub open spec fn zen5(self) -> bool {
+        &&& self.amd()
+        &&& self.family() == 0x1a
+        &&& {
+            ||| self.model() <= 0x2f
+            ||| 0x40 <= self.model() <= 0x4f
+            ||| 0x60 <= self.model() <= 0x7f
+            ||| 0xd0 <= self.model() <= 0xd7
+        }
     }
 
     /// The CPU is below v0's floor for AMD's CPUs, Zen 2: it's AMD's and of a family before 17h,
@@ -524,6 +555,24 @@ impl Enumerated {
         let zen2_low = (0x30..=0x4f).contains(&model) || (0x60..=0x7f).contains(&model);
         let zen2_high = (0x90..=0x91).contains(&model) || (0xa0..=0xaf).contains(&model);
         self.amd() && self.family() == 0x17 && (zen1 || zen2_low || zen2_high)
+    }
+
+    /// Whether RDSEED may report success on the CPU for a number that isn't random: on Zen 5, whose
+    /// 16-bit and 32-bit forms return 0 too often unless the microcode has AMD's fix (AMD-SB-7055),
+    /// and on Zen 2's model 47h, whose RDSEED always returns FFFF_FFFFh, by Linux's lists. Linux
+    /// hides RDSEED on Zen 5 only without the fix, and on model 47h only at stepping 0; hv has no
+    /// tables of microcode revisions or steppings, so it goes by the model alone. RDRAND works on
+    /// both, so the root's CPUID and the children's offer can hide RDSEED.
+    pub fn rdseed_broken(self) -> (r: bool)
+        ensures
+            r == (self.zen5() || self.zen2() && self.model() == 0x47),
+    {
+        let family = self.family();
+        let model = self.model();
+        let zen5_low = model <= 0x2f || (0x40..=0x4f).contains(&model);
+        let zen5_high = (0x60..=0x7f).contains(&model) || (0xd0..=0xd7).contains(&model);
+        let zen5 = family == 0x1a && (zen5_low || zen5_high);
+        self.amd() && (zen5 || family == 0x17 && model == 0x47)
     }
 
     /// The CPU runs under a hypervisor: CPUID.1:ECX's bit 31 is set.
@@ -663,6 +712,47 @@ impl Enumerated {
         } else {
             0
         }
+    }
+
+    /// Gather Data Sampling affects the CPU (CVE-2022-40982): a program that runs gather
+    /// instructions may infer what the core's vector registers held before. The CPU is Intel's, of
+    /// one of family 6's models that Linux lists: Skylake to Comet Lake (4EH, 55H, 5EH, 8EH, 9EH,
+    /// A5H, and A6H), Ice Lake (6AH, 6CH, and 7EH), Tiger Lake (8CH and 8DH), and Rocket Lake
+    /// (A7H). Those are Intel's own list and the older 4EH. The CPU has AVX, which gathers need, and
+    /// doesn't say that GDS spares it (GDS_NO).
+    pub open spec fn spec_gds(self) -> bool {
+        let model = self.model();
+        &&& !self.amd()
+        &&& self.family() == 6
+        &&& {
+            ||| model == 0x4e || model == 0x55 || model == 0x5e || model == 0x8e || model == 0x9e
+            ||| model == 0xa5 || model == 0xa6
+            ||| model == 0x6a || model == 0x6c || model == 0x7e
+            ||| model == 0x8c || model == 0x8d
+            ||| model == 0xa7
+        }
+        &&& self.leaf1_ecx & AVX != 0
+        &&& self.caps() & GDS_NO == 0
+    }
+
+    /// Whether Gather Data Sampling affects the CPU, as `spec_gds` says.
+    #[verifier::when_used_as_spec(spec_gds)]
+    pub fn gds(self) -> (r: bool)
+        ensures
+            r == self.gds(),
+    {
+        let model = self.model();
+        let skylake = model == 0x4e || model == 0x55 || model == 0x5e || model == 0x8e || model
+            == 0x9e || model == 0xa5 || model == 0xa6;
+        let ice_lake = model == 0x6a || model == 0x6c || model == 0x7e;
+        let later = model == 0x8c || model == 0x8d || model == 0xa7;
+        let caps = if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
+            self.arch_capabilities
+        } else {
+            0
+        };
+        !self.amd() && self.family() == 6 && (skylake || ice_lake || later) && self.leaf1_ecx & AVX
+            != 0 && caps & GDS_NO == 0
     }
 
     /// The CPU's buffers or register files can leak to a guest, and VERW clears them.
@@ -816,15 +906,22 @@ impl Enumerated {
         )
     }
 
-    /// Whether this CPU may run children, where `boot` is the bootstrap processor's record: it
-    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and the other facts
-    /// about speculation that a child's CPUID offers (`offered_facts`), so that what the child's
-    /// CPUID promises holds on every CPU that its VP moves to, and it isn't below v0's floor for
-    /// AMD's CPUs (`below_floor`).
+    /// This CPU may run children, where `boot` is the bootstrap processor's record: it enumerates
+    /// the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and the other facts about
+    /// speculation that a child's CPUID offers (`offered_facts`), so that what the child's CPUID
+    /// promises holds on every CPU that its VP moves to, and it isn't below v0's floor for AMD's
+    /// CPUs (`below_floor`).
+    pub open spec fn spec_runs_children(self, boot: Enumerated) -> bool {
+        &&& self.controls() == boot.controls()
+        &&& self.offered_facts() == boot.offered_facts()
+        &&& !self.below_floor()
+    }
+
+    /// Whether this CPU may run children, as `spec_runs_children` says.
+    #[verifier::when_used_as_spec(spec_runs_children)]
     pub fn runs_children(self, boot: Enumerated) -> (r: bool)
         ensures
-            r == (self.controls() == boot.controls() && self.offered_facts() == boot.offered_facts()
-                && !self.below_floor()),
+            r == self.runs_children(boot),
     {
         boot.same_controls(self) && self.leaf7_edx & MD_CLEAR == boot.leaf7_edx & MD_CLEAR
             && self.leaf7_2_edx & MCDT_NO == boot.leaf7_2_edx & MCDT_NO && self.leaf8000_0008_ebx
@@ -973,6 +1070,7 @@ impl Enumerated {
                 && !(self.leaf7_edx & MD_CLEAR != 0 && self.leaf7_edx & L1D_FLUSH != 0
                 && self.caps() & MDS_NO == 0),
             rfds: !self.amd() && self.caps() & RFDS_NO == 0 && self.caps() & RFDS_CLEAR == 0,
+            gds: self.gds() && self.caps() & GDS_CTRL == 0,
         }
     }
 
@@ -987,7 +1085,8 @@ impl Enumerated {
     /// Intel's, the L1D flush where L1TF affects the CPU, and VERW that clears the buffers against
     /// MDS and TAA, the fill buffers against MMIO stale data, where MD_CLEAR with L1D_FLUSH implies
     /// it on CPUs that MDS affects, as Linux decides, and the register files against RFDS, unless
-    /// the CPU says that RFDS spares it.
+    /// the CPU says that RFDS spares it; and the microcode against Gather Data Sampling, where it
+    /// affects the CPU.
     pub fn gaps(self, value: SpecCtrl) -> (g: Gaps)
         ensures
             g == self.gaps_of(value),
@@ -1034,20 +1133,28 @@ impl Enumerated {
             mds: !amd && !md_clear && (caps & MDS_NO == 0 || caps & TAA_NO == 0),
             mmio: !amd && caps & MMIO_NO != MMIO_NO && !fb_clear,
             rfds: !amd && caps & RFDS_NO == 0 && caps & RFDS_CLEAR == 0,
+            gds: self.gds() && caps & GDS_CTRL == 0,
         }
     }
 }
 
 impl Gaps {
-    /// Whether the CPU lacks anything.
+    /// The CPU lacks something.
+    pub open spec fn spec_any(self) -> bool {
+        self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
+            || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio || self.rfds
+            || self.gds
+    }
+
+    /// Whether the CPU lacks anything, as `spec_any` says.
+    #[verifier::when_used_as_spec(spec_any)]
     pub fn any(self) -> (r: bool)
         ensures
-            r == (self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
-                || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio
-                || self.rfds),
+            r == self.any(),
     {
         self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
             || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio || self.rfds
+            || self.gds
     }
 }
 
@@ -1101,6 +1208,14 @@ impl SpecCtrl {
             (exists|i: int| 0 <= i < cpus.len() && (#[trigger] cpus@[i]).has_spec_ctrl()) ==> s.msr,
             (forall|i: int| 0 <= i < cpus.len() ==> !(#[trigger] cpus@[i]).has_spec_ctrl())
                 ==> forall|i: int| 0 <= i < cpus.len() ==> s.fits(#[trigger] cpus@[i]),
+            // The value sets IBRS exactly where every CPU that has the MSR can hold it, and
+            // BHI_DIS_S exactly where each of them has BHI_CTRL.
+            s.msr ==> s.ibrs == forall|i: int|
+                0 <= i < cpus.len() && (#[trigger] cpus@[i]).has_spec_ctrl()
+                    ==> cpus@[i].ibrs_holds(),
+            s.msr ==> s.bhi_dis_s == forall|i: int|
+                0 <= i < cpus.len() && (#[trigger] cpus@[i]).has_spec_ctrl()
+                    ==> cpus@[i].leaf7_2_edx & BHI_CTRL != 0,
     {
         let mut any = false;
         let mut i: usize = 0;
@@ -1126,6 +1241,12 @@ impl SpecCtrl {
                     0 <= j < k && (!any || (#[trigger] cpus@[j]).has_spec_ctrl()) ==> s.admits(
                         cpus@[j],
                     ),
+                s.ibrs == forall|j: int|
+                    0 <= j < k && (!any || (#[trigger] cpus@[j]).has_spec_ctrl())
+                        ==> cpus@[j].ibrs_holds(),
+                s.bhi_dis_s == forall|j: int|
+                    0 <= j < k && (!any || (#[trigger] cpus@[j]).has_spec_ctrl())
+                        ==> cpus@[j].leaf7_2_edx & BHI_CTRL != 0,
             decreases cpus.len() - k,
         {
             let e = cpus[k];

@@ -3,13 +3,15 @@
 
 use hv_spec::hypercall::interrupt::delivered;
 use hv_spec::prim::PartitionId;
-use hv_spec::state::{Receipt, State};
+use hv_spec::state::{Partition, Receipt, State};
 use vstd::prelude::*;
 
 use crate::partition::Partitions;
 use crate::partition::vp::proofs::lemma_vps_changed;
 use crate::partition::vp::spec::only_vps;
 use crate::ports::interrupt::Receipts;
+use crate::ports::interrupt::finalized::{Scanned, refreshed};
+use crate::ports::interrupt::spec::framed;
 use crate::ports::spec::stage_b;
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 
@@ -77,6 +79,40 @@ pub(super) proof fn lemma_delivered<A: AddressSpace, S: Shootdown, E: RootEpt, I
                 Receipt::Dropped => {},
             }
         }
+    }
+    lemma_vps_changed(before, after, pre, p);
+}
+
+/// The port's finalized scan of child `p`, `s`, changed only the views of the VPs that it held: their
+/// registers and pending events, keeping them stage B (`ports::interrupt::finalized::refreshed`).
+/// So the table refines `pre` with the child's new views, and keeps itself.
+pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    pre: State,
+    p: PartitionId,
+    s: Scanned,
+)
+    requires
+        before.refines(pre),
+        pre.is_child(p),
+        pre.partitions[p].apic,
+        after == (Partitions { vps: after.vps, ..before }),
+        after.vps.wf(),
+        framed(&before.vps, &after.vps, p),
+        refreshed(before.vps.vps(p), after.vps.vps(p), p, s),
+    ensures
+        after.refines(
+            pre.with_partition(p, Partition { vps: after.vps.vps(p), ..pre.partitions[p] }),
+        ),
+        crate::partition::o1::call::kept(after, before),
+{
+    lemma_child(before, pre, p);
+    assert forall|i: nat| #[trigger] after.vps.vps(p).contains_key(i) implies {
+        &&& after.vps.vps(p)[i].run == before.vps.vps(p)[i].run
+        &&& stage_b(after.vps.vps(p)[i]) == stage_b(before.vps.vps(p)[i])
+    } by {
+        assert(stage_b(pre.partitions[p].vps[i]));
     }
     lemma_vps_changed(before, after, pre, p);
 }

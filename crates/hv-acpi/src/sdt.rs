@@ -73,6 +73,9 @@ pub fn checksum(bytes: &[u8]) -> (r: u8)
 {
     let mut sum: u8 = 0;
     let mut i = 0;
+    assert(spec::spec_checksum(bytes@.subrange(0, 0)) == 0) by {
+        reveal(spec::spec_checksum);
+    }
     while i < bytes.len()
         invariant
             i <= bytes.len(),

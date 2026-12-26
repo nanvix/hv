@@ -23,11 +23,13 @@
 //! until the vCPU can take it, and an NMI or external interrupt that a delivery going first
 //! displaces is owed again (`keep`, `first`).
 //!
-//! Each CPU has a gate, which keeps its entries from running the root vCPU while hv has work for
-//! it: an INIT or SIPI latched for the vCPU, or an NMI that the root is owed. Whoever brings the
-//! work closes the gate after it, and the run loop opens the gate, with a full fence, before it
-//! takes the work. The entry checks the gate last, in a window that hv's NMI handler restarts, so
-//! no work that arrives before the entry waits for the vCPU's next exit (`hv_vp::signal::window`).
+//! Each CPU has a gate, which keeps its entries from running a guest, the root vCPU or a child's
+//! VP, while hv has work for the vCPU: an INIT or SIPI latched for it, or an NMI that the root is
+//! owed. Whoever brings the work closes the gate after it, and the run loop opens the gate, with a
+//! full fence, before it takes the work. The entry checks the gate last, in a window that hv's NMI
+//! handler restarts, so no work that arrives before the entry waits for the vCPU's next exit
+//! (`hv_vp::signal::window`). The kicks for a child's VP close the gate too (`smp::VpKicks`), so
+//! the VP's run opens it itself, and leaves any work that it then finds to the loop (`reopen`).
 
 mod ept;
 pub mod fetch;
@@ -50,6 +52,7 @@ use hv_partition::root::cr::{CR0_NW, cr0_owned, cr0_shadow, cr4_owned};
 use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
 use hv_smp::lock::{TicketLock, Unconstrained};
+use hv_smp::startup::AllInHv;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{self, Injection};
@@ -65,17 +68,21 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::icr;
 use hv_vp::root::{self as exits, Next};
 use hv_vp::signal::{self, Pending, latch};
-use vstd::prelude::Ghost;
+use vstd::prelude::{Ghost, Tracked};
 
 pub use ept::{Hiding, RootSpace, ept_width};
 pub use ept::{frame_kind, tables_load, tables_root};
+pub use npt::npt_width;
 pub use policy::{Facts, io as io_policy};
 
 use crate::backend::{RootBackend, Vmx};
+#[cfg(not(feature = "test-root"))]
+use crate::hvctl;
 use crate::hypercall::PartitionTable;
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
+use crate::ports::space::ChildFormat;
 use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
 
 /// The root vCPUs' tag for their translations, which `Flush::Vp` names: VMX's VPID, and under SVM
@@ -126,8 +133,9 @@ impl<F> Shared<F> {
 /// The root table of the root's identity tables (`RootSpace`), the capabilities that the CPUs
 /// share, the root's intercept filter, an `F`, the platform's part of its policies, the MSR
 /// policy's configuration, from which the filter was built and with which each CPU's dispatcher
-/// answers the root's MSR accesses (`policy::new`), and whether the root's spins on PAUSE exit to
-/// hv (`pause_exits`, for `vmx_block` and `svm::block`).
+/// answers the root's MSR accesses (`policy::new`), whether the root's spins on PAUSE exit to
+/// hv (`pause_exits`, for `vmx_block` and `svm::block`), and that every processor runs hv (`all`),
+/// without which there's no record, and so no root.
 #[derive(Clone, Copy)]
 pub(crate) struct Record<F> {
     tables: u64,
@@ -136,6 +144,8 @@ pub(crate) struct Record<F> {
     facts: Facts,
     msr: msr::Config,
     pause_exits: bool,
+    #[allow(dead_code, reason = "it only has to exist for hv to run the root")]
+    all: AllInHv,
 }
 
 // SAFETY: only the call to `share` that claims the record writes it, before it publishes it, and
@@ -179,7 +189,9 @@ pub fn build_npt(
     regions: &[MapRegion],
     hiding: Hiding,
 ) -> Option<RootSpace<Npt>> {
-    let svm = match hv_svm::caps::discover(&hv_svm::cpu::read_raw()) {
+    // SAFETY: the bootstrap processor loaded hv's IDT before anything else.
+    let raw = unsafe { hv_svm::cpu::read_raw() };
+    let svm = match hv_svm::caps::discover(&raw) {
         Ok(svm) => svm,
         Err(missing) => {
             info!("root NPT: none, SVM lacks {missing:?}");
@@ -197,30 +209,31 @@ pub fn build_npt(
 /// Publishes what the root's vCPUs share under backend `K` once the APs are online, after the
 /// backend's `share`: the root's identity tables, whose root table is `tables`, the capabilities
 /// that the CPUs share, the intercept filter of the root's policies with the MSR policy's `Config`
-/// that built it, the platform's `facts`, and whether another hypervisor runs hv. Without the
-/// tables or the capabilities, it publishes that hv runs no root, and so it does where the
+/// that built it, the platform's `facts`, whether another hypervisor runs hv, and `all`. Without
+/// the tables, the capabilities, or `all`, it publishes that hv runs no root, and so it does where the
 /// processor forces external-interrupt exiting: the root takes its interrupts natively, and the
 /// loop has no way to hand it one that exits, which would exit again at each entry. Only the first
 /// call publishes.
-pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts) {
+pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts, all: Option<AllInHv>) {
     let shared = K::root_shared();
     if shared.claimed.swap(true, Ordering::AcqRel) {
         return;
     }
-    let record = match (tables, K::caps()) {
-        (Some(_), Some(caps)) if caps.forced.external_interrupt => {
+    let record = match (tables, K::caps(), all) {
+        (Some(_), Some(caps), _) if caps.forced.external_interrupt => {
             error!(
                 "no root to run: the processor forces external-interrupt exiting, and the root \
                  takes its interrupts natively"
             );
             None
         }
-        (Some(tables), Some(caps)) => {
+        (Some(tables), Some(caps), Some(all)) => {
             let nested = nested_workarounds();
             let msr = msr::Config {
                 spec_ctrl: mitigation::switches_spec_ctrl(),
                 forward_tpr: nested,
                 vendor: K::VENDOR,
+                debugctl: K::debugctl(),
             };
             // SAFETY: this call claimed the record, and it publishes the filter only afterwards.
             let filter = unsafe { K::root_filter(&Intercepted(facts.io, msr)) };
@@ -231,9 +244,15 @@ pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts) {
                 facts,
                 msr,
                 pause_exits: nested,
+                all,
             })
         }
-        _ => {
+        // Without the tables, the backend's discovery, or its pick, has logged why.
+        (None, ..) => {
+            info!("no root to run");
+            None
+        }
+        (Some(_), ..) => {
             info!("no root to run without {}", K::NAME);
             None
         }
@@ -271,10 +290,26 @@ fn shared<K: RootBackend>() -> Option<Record<K::Filter>> {
     unsafe { *shared.record.get() }
 }
 
-/// Closes `cpu`'s guest-entry gate. The root loop opens it before taking its pending work; a
-/// child dispatch on the same processor never opens it and returns interrupted at a gated entry.
+/// Closes `cpu`'s guest-entry gate, once what the CPU must not miss is in place. The root loop
+/// opens it before it takes its pending work, and a child's run before it plans an entry
+/// (`reopen`).
 pub fn recall(cpu: &PerCpu) {
     GATES[cpu.index as usize].store(1, Ordering::Release);
+}
+
+/// Opens the gate of `cpu`, which runs this in a child's dispatch, if it's closed, and returns
+/// whether the child's VP may then enter: hv owes the root's vCPU there neither an NMI nor an INIT
+/// or a SIPI. It takes none, so the run ends if there's one, and the root loop takes it. The swap
+/// opens the gate before this looks, so work that comes later closes the gate again. An open gate
+/// needs no look: whoever brings work closes the gate after it, and only this and the root loop
+/// open it, and look for work each time.
+pub fn reopen(cpu: &PerCpu) -> bool {
+    let index = cpu.index as usize;
+    if GATES[index].load(Ordering::SeqCst) == 0 {
+        return true;
+    }
+    GATES[index].swap(0, Ordering::SeqCst);
+    sipi::latch(cpu).is_empty() && !NMIS[index].load(Ordering::SeqCst)
 }
 
 /// Owes the root vCPU of `cpu`, which runs this, an NMI: one that hv took on the CPU and that no
@@ -430,6 +465,10 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
     let signature = hv_intrinsics::cpu::cpuid(1, 0).eax;
     let bsp = start.is_some();
     let mut local = Local { index, nmi: false };
+    // The CPU's slot for its checks before each entry (hv-virt's `CheckSlot`), the only one that hv
+    // makes for this CPU: only this loop runs guests on it, and it lends the slot to each check of
+    // its own, and to DispatchVp's.
+    let mut checks = hv_virt::flush::check_slot(Ghost::assume_new());
     let init = Pending {
         init: true,
         sipi: None,
@@ -480,6 +519,8 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         let pending = taker.take();
         if pending.init {
             info!("root vCPU {index}: INIT");
+            #[cfg(feature = "test-root")]
+            smoke::cache_mode(index);
             interrupted = None;
             // INIT invalidates the TLBs (SDM Vol. 3A §12.1).
             processor.flush(Flush::Vp(VPID));
@@ -535,16 +576,19 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             block.set_cr_ownership(cr0_owned(owned), cr4_owned(policy::hide_cet(K::VENDOR)));
         }
         // The CPU publishes the root before it checks the root's EPT generation, which an unmap
-        // bumps before it reads the CPUs' words (`shootdown`).
-        if !shootdown::enter(hv_vp::shootdown::ROOT) {
+        // bumps before it reads the CPUs' words (`shootdown`), and hands its dispatcher the nested
+        // root of this block, the one that the entry below runs.
+        let Some(check) =
+            shootdown::enter(hv_vp::shootdown::ROOT, block.nested_root(), &mut checks)
+        else {
             reset(index, "the root's partition identifier is closed");
-        }
+        };
         if !processor.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
         stop::park_if_stopping();
         watchdog::leave();
-        let info = processor.enter(&mut block);
+        let info = processor.enter(&mut block, check, &mut Tracked::assume_new());
         // Back in hv, even when the gate held the entry back: the watchdog times the work that
         // the gate left to the loop too, and this CPU checks the others.
         watchdog::enter();
@@ -563,7 +607,10 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             continue;
         }
         let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
-        if matches!(info.exit, Exit::CrAccess { cr: 0, .. }) && next != Next::Reset {
+        if K::COPIES_CACHE_DISABLE
+            && matches!(info.exit, Exit::CrAccess { cr: 0, .. })
+            && next != Next::Reset
+        {
             cache_disable(&block);
         }
         match next {
@@ -575,7 +622,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             Next::Flush => processor.flush(Flush::Vp(VPID)),
             Next::Hypercall => {
                 if let Some(fault) =
-                    hypercall::vmcall::<K>(cpu, processor, &mut block, info.insn_len)
+                    hypercall::vmcall::<K>(cpu, processor, &mut block, info.insn_len, &mut checks)
                 {
                     first(&mut interrupted, fault, &mut local, &mut held);
                 }
@@ -606,13 +653,44 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
                     exits::complete(&mut block, info.insn_len);
                 }
             }
-            // Of the root's CR0 accesses that exit, the dispatcher resets only on a switch to PAE
-            // paging, which hv doesn't run the root in.
+            // Of the root's CR0 accesses that exit, the dispatcher resets only on a write that would
+            // leave the root in PAE paging, which hv doesn't run it in. A nested fault is an access
+            // to hv's frames, which hv serves if it's one to the hv-ctl device, unless the exit
+            // interrupted an event's delivery, whose access isn't the instruction at RIP's.
             Next::Reset => match info.exit {
                 Exit::CrAccess { cr: 0, .. } => {
-                    reset(index, "its CR0 write would switch to PAE paging")
+                    reset(index, "its CR0 write would leave it in PAE paging")
                 }
-                exit => stop::fatal(|| error!("root vCPU {index}: exit {exit:?}: resetting")),
+                exit => {
+                    #[cfg(not(feature = "test-root"))]
+                    if info.interrupted.is_none()
+                        && let Some(Next::Enter { raise }) =
+                            hvctl::serve::<K>(&mut block, &exit, &root)
+                    {
+                        if let Some(fault) = raise {
+                            first(&mut interrupted, fault, &mut local, &mut held);
+                        }
+                        continue;
+                    }
+                    // root-smoke ends its hiding checks with such a root failure, once the root
+                    // has written a hidden function through the ports.
+                    #[cfg(feature = "test-root")]
+                    smoke::observe();
+                    stop::fatal(|| {
+                        error!("root vCPU {index}: exit {exit:?}: resetting");
+                        if let Exit::NestedFault {
+                            gpa,
+                            reserved: true,
+                            ..
+                        } = exit
+                        {
+                            log_reserved::<K>(gpa);
+                        }
+                        if matches!(exit, Exit::Unsupported { .. }) {
+                            K::log_unsupported(processor, &block, index);
+                        }
+                    })
+                }
             },
             Next::Other => {
                 if info.exit == Exit::Nmi {
@@ -621,6 +699,21 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
                 }
             }
         }
+    }
+}
+
+/// Logs whose fault the root's nested fault at `gpa` is, which the processor reported with a
+/// reserved bit: hv's own tables', or the address's, which the processor refuses.
+fn log_reserved<K: RootBackend>(gpa: u64) {
+    let Some(root) = tables_root() else {
+        return;
+    };
+    // SAFETY: the walk starts at the root table of the root's identity tables, which no CPU frees.
+    let load = unsafe { tables_load() };
+    if K::Nested::malformed(&load, root, gpa) {
+        error!("root: an entry of hv's own tables for {gpa:#x} sets a reserved bit");
+    } else {
+        error!("root: the processor refuses {gpa:#x}: hv's tables set no reserved bit for it");
     }
 }
 
@@ -677,7 +770,8 @@ pub(crate) fn vmx_block(index: usize, vmx: &mut Cpu, record: &Record<Filter>) ->
 const CR0_CD: u64 = 1 << 30;
 
 /// Gives this CPU's CR0 the cache-disable bit (CD) of the root vCPU's, after a CR0 write that
-/// exited, which the dispatcher applied to the vCPU's state only: VM entry and VM exit leave
+/// exited, which the dispatcher applied to the vCPU's state only, under backends whose transitions
+/// leave CR0.CD as it is (`RootBackend::COPIES_CACHE_DISABLE`), VMX's: VM entry and VM exit leave
 /// CR0.CD and CR0.NW as they are (SDM Vol. 3C, 27.3.2.1 and 28.5.1), so the CPU's are the ones
 /// that the root runs with, as after its own MOV to CR0. NW stays clear, as hv keeps it
 /// (`hv_partition::root::cr`): with CD, it stops the caches' coherency (SDM Vol. 3A, table 12-5),

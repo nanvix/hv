@@ -5,7 +5,24 @@
 //! (`Record::view_b`): the record's blocking, and the APIC side that the plan read
 //! (`apic::plan::plan_take`), with the PIC's vector in the VP's run page. They give hv-virt's
 //! `lemma_plan_injects_first_b` its premises (T5), and two VPs whose models are the same plan the
-//! same entry (T6).
+//! same entry (T6). The submodules map a stage B VP's holds to hv-spec's steps on that model, one
+//! module per step: the model's APIC (`side`), the timer's expiry (`expire`), the plan's take
+//! (`inject`), a run that ends before its entry (`early`), the VP's accesses to its vLAPIC
+//! (`access`), the take-backs of the deliveries that an exit's handling displaces (`untake`), the
+//! completion of its HLT (`hlt`), and the HLT's halt, which hv decides on (`halted`). DispatchVp's
+//! checks of the VP don't depend on its vLAPIC, so its timer's expiry can't change them (`valid`),
+//! and the PIC's vector that hv keeps for the VP stands for the model's one PIC event (`pic`).
+
+pub mod access;
+pub mod early;
+pub mod expire;
+pub mod halted;
+pub mod hlt;
+pub mod inject;
+pub mod pic;
+pub mod side;
+pub mod untake;
+pub mod valid;
 
 use vstd::prelude::*;
 
@@ -15,7 +32,7 @@ use hv_hwspec::lapic::mode::apic_wf;
 use hv_spec::abi::apic::proofs::lemma_word;
 use hv_spec::abi::apic::{
     APIC_ISR0, APIC_LVT_TIMER, APIC_TMR0, apic_names, apic_of, irr, lapic_of, nmi_pending,
-    vlapic_events, vlapic_names, written_regs,
+    vlapic_events, vlapic_names,
 };
 use hv_spec::abi::{reg, reg_value};
 use hv_spec::exit as model;
@@ -24,11 +41,12 @@ use hv_spec::state::{Event, IrqSource, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::spec::{agrees, debug_pending, interrupt_b, pic_alone};
 
-use super::alike::{blocking, debug_of, lemma_blocking_held, lemma_plan_inputs, redo_wf};
+use super::alike::{blocking, debug_of, lemma_blocking_held, lemma_plan_inputs};
 use super::inject::lemma_blocking_agrees;
 use super::view::lemma_held;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{accepts_pic, interrupt, tied_view};
+use crate::apic::regs::spec::side_regs;
 use crate::record::Record;
 
 verus! {
@@ -126,10 +144,7 @@ proof fn lemma_events_b(apic: LocalView, pic: Option<u8>, events: Set<Event>)
 proof fn lemma_ints_b(vp: Vp, regs: Regs, apic: LocalView)
     requires
         apic_wf(apic.apic),
-        vp.regs == written_regs(regs, apic.apic, apic.base, apic.deadline).insert(
-            reg(name::INITIAL_APIC_ID),
-            apic.apic.x2apic_id as int,
-        ),
+        vp.regs == side_regs(regs, apic),
     ensures
         lapic_of(vp) == (Lapic { irr: irr(vp.events), ..apic.apic.ints }),
 {
@@ -156,10 +171,7 @@ proof fn lemma_ints_b(vp: Vp, regs: Regs, apic: LocalView)
 /// and LINT0 entry.
 proof fn lemma_lint0_b(vp: Vp, regs: Regs, apic: LocalView)
     requires
-        vp.regs == written_regs(regs, apic.apic, apic.base, apic.deadline).insert(
-            reg(name::INITIAL_APIC_ID),
-            apic.apic.x2apic_id as int,
-        ),
+        vp.regs == side_regs(regs, apic),
     ensures
         model::accepts_pic(vp) == accepts_pic(apic),
 {
@@ -208,8 +220,8 @@ pub proof fn lemma_same_plan_b<B: ControlBlock>(
     pic2: Option<u8>,
 )
     requires
-        redo_wf(rec1.redo),
-        redo_wf(rec2.redo),
+        rec1.wf(),
+        rec2.wf(),
         tied_view(apic1),
         tied_view(apic2),
         apic_wf(apic1.apic),

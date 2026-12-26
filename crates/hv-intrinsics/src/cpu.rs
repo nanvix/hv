@@ -134,7 +134,7 @@ pub unsafe fn xsavec(area: *mut u8, rfbm: u64)
 
 /// Loads the XSAVE state components in `rfbm` that XCR0 enables from the area at `area`
 /// (`xrstor`, in the format that the area's XCOMP_BV says), and initializes those that the area
-/// holds none of.
+/// holds none of. Verified code can't call it, as [`xsetbv`].
 ///
 /// # Safety
 ///
@@ -142,6 +142,8 @@ pub unsafe fn xsavec(area: *mut u8, rfbm: u64)
 /// takes (SDM Vol. 1 §13.8), and the code that runs afterwards is sound with the state it loads.
 #[verifier::external_body]
 pub unsafe fn xrstor(area: *const u8, rfbm: u64)
+    requires
+        false,
     opens_invariants none
     no_unwind
 {
@@ -160,8 +162,11 @@ pub unsafe fn xrstor(area: *const u8, rfbm: u64)
 
 /// Writes the cache line that holds the linear address `address` back to memory, if it holds
 /// changes, and invalidates it in every cache of the coherence domain (SDM Vol. 2A, CLFLUSH).
-/// `clflush` is ordered with respect to writes, so the memory gets every earlier write to the
-/// line. It isn't `nomem`, so the compiler doesn't move memory accesses across it either.
+/// Intel's processors order `clflush` with every write before and after it, so the memory gets
+/// every earlier write to the line. AMD's with CLFLUSHOPT order it only with writes to the same
+/// line, and those without it, with none. Any other order takes a fence, and only MFENCE works on
+/// all of them (`msr::fence`; APM Vol. 3, CLFLUSH). `clflush` isn't `nomem`, so the compiler
+/// doesn't move memory accesses across it either.
 ///
 /// # Safety
 ///

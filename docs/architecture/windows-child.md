@@ -8,7 +8,8 @@ VMBus, with a NIC on VMBus, in a partition that `hvctl` starts. It asks more of 
 floor, more of Hyper-V's interface, MSRs that Linux leaves alone, frequent changes of its interrupt priority,
 reboots, and an image that something must install. This page maps those needs against what hv and the OpenVMM fork
 give a child today, names the gaps, and lays out how the image is made, where the child runs, and the order of the
-work. It's a design: no Windows child has run under hv yet.
+work. It's a design: no Windows child has run under hv yet. The install and the boot under hv are v2 work: on
+2026-12-18 the owner decided "Defer the Windows installation work to v2." (#2069).
 
 ## The child's machine
 
@@ -89,11 +90,12 @@ leaves both out for now.
 - **Stage A,** today: EOIs and the x2APIC MSRs exit to the VMM, each a round trip to the root
   ([interrupts](openvmm.md#interrupts)). Stage B moves them into hv's vLAPIC ([vLAPIC](vlapic.md)).
 - **x2APIC:** a UEFI child's APIC starts in x2APIC mode ([hvctl](../hvctl.md#the-vmms-command-lines)), which
-  Windows supports. Stage B serves only x2APIC mode until the xAPIC page comes
-  ([the assists](vlapic.md#the-assists-in-order)).
-- **The APIC timer:** stage A's has no TSC-deadline mode, and stage B's has only that mode, until its one-shot and
-  periodic modes come. Which timer Windows takes, the synthetic timers or the APIC's, decides whether stage B needs
-  them.
+  Windows supports. Stage B serves x2APIC mode, and in xAPIC mode only the aligned 4-byte MOVs to the xAPIC page,
+  whose other accesses go to the VMM ([the assists](vlapic.md#the-assists-in-order)).
+- **The APIC timer:** stage A's has no TSC-deadline mode. Stage B's has all three modes
+  ([#2803](https://github.com/nanvix/hv/issues/2803)), so it can serve Windows whichever timer Windows takes, the
+  synthetic timers or the APIC's. Until someone has run it there, `windows-server`'s manifest asks for stage A
+  (`--hypervisor hv:stage=a`, [#2052](https://github.com/nanvix/hv/issues/2052)).
 - **Halts:** in stage A, each halt of an idle VP is a round trip to the VMM ([performance](../perf.md#known-costs));
   in stage B, the VP waits in `hvdrv`.
 
@@ -115,7 +117,7 @@ disk's default loader, which Setup installs too.
 | Hyper-V's interface | Step 1: forwarded to `hv1` | None to boot; step 2's fast paths, for speed. Fast path 0, the hypercall page, needs the fork's fix of issue #1915 before a child opts in, since Windows writes the hypercall MSR at boot | `hyperv-enlightenments` |
 | MSRs outside the policy | #GP, unless the VMM handles them | Unknown: the inventory's list | `windows-child`, with `openvmm-virt-hv` for the VMM's answers |
 | CR8 | An exit to hv per access | A TPR shadow or virtual TPR | `vlapic-hv` |
-| The APIC timer | Stage B: TSC-deadline mode only | One-shot and periodic modes, if Windows uses the APIC timer | `vlapic-hv` |
+| The APIC timer | Stage B: TSC-deadline, one-shot and periodic modes | None known; Windows in stage B to try | `windows-child` |
 | Reboots | The partition's service fails | `hvctl` restarts the partition, where its manifest says `on_reset = "restart"`, up to 5 times an hour (decided 2026-12-06) | `hvdrv-module` (#1952) |
 | Children under SVM | After the root's run under SVM, in `svm-backend`'s order | A child's VP over SVM | `svm-backend` |
 
@@ -173,8 +175,8 @@ flowchart LR
 pinned release, headless with its console on COM1, both on WHP's own Hyper-V interface and APIC and on OpenVMM's,
 the rehearsal's mode. The firmware negotiated VMBus, opened storvsp, with a fixed VHD that OpenVMM created and, as a
 DVD, an ISO that Windows' image-mastering API built, and opened netvsp, with consomme. With nothing to boot, it shut
-down, and OpenVMM exited. QEMU reads the same VHD. **Not checked yet:** Setup itself, which needs the ISO; the
-answer to the DVD's prompt over COM1; and EMS on the installed system.
+down, and OpenVMM exited. QEMU reads the same VHD. **Not checked yet,** and deferred to v2 with the install (#2069):
+Setup itself, which needs the ISO; the answer to the DVD's prompt over COM1; and EMS on the installed system.
 
 ## Where it runs
 
@@ -182,7 +184,8 @@ answer to the DVD's prompt over COM1; and EMS on the installed system.
 - **The AMD development host,** under nested SVM, once children run under SVM, which follows the root's run under SVM
   in `svm-backend`'s order ([order and owners](svm-backend.md#order-and-owners)). The child runs at L2, beside the
   root, with hv at L1 in a QEMU/WHPX VM.
-- **Intel hardware, later:** the bare-metal test machine, or an Intel development host.
+- **Intel hardware, later:** the bare-metal test machine, whose runs are deferred to v2 with all physical validation
+  (#2053), or an Intel development host.
 - **Not in CI, for now:** QEMU's TCG can't run hv's children, since it lacks XSAVEC and XSAVES. The KVM lane
   ([CI](../ci.md#the-kvm-lane)) nests hv a level deeper, on hosted Intel runners, and runs Linux children there. A
   Windows child exits far more often, so whether it fits the lane's time is doubtful until measured runs say so.
@@ -196,6 +199,8 @@ image outside hv (above), Server Core, stage B, which keeps EOIs and timers in h
 and a virtual TPR.
 
 ## The order
+
+Steps 1 to 5 are v2 work, since the owner deferred the install and, with it, the boot under hv (2026-12-18, #2069).
 
 0. **Design and inventory:** this page.
 1. **The image:** the owner's ISO; the answer file and the install's driver; the image's pins, and where it's kept.
@@ -227,7 +232,7 @@ and a virtual TPR.
   ([OpenVMM on hv](openvmm.md#open-points); the owner, then `openvmm-virt-hv`).
 - The MSRs that Windows needs beyond a child's policy, in the VMM or in the policy (`windows-child`, with
   `openvmm-virt-hv` for the VMM's answers).
-- A virtual TPR for CR8, and the APIC timer's one-shot and periodic modes if Windows uses them (`vlapic-hv`).
+- A virtual TPR for CR8 (`vlapic-hv`).
 - The TLFS's guest crash MSRs: `virt_hv` neither offers nor handles them, so Windows doesn't write them, and a
   bugcheck's code shows only on EMS. Offering them, as OpenVMM's WHP and KVM backends do, would put it in the VMM's
   log (`openvmm-virt-hv`).

@@ -2,26 +2,30 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::register::register_name as name;
-use hv_spec::env::runs_settle;
-use hv_spec::exit::page_mapped;
-use hv_spec::exit::time::tsc_page_mapped;
+use hv_spec::exit::time::{tsc_page_gfn, tsc_page_mapped};
+use hv_spec::exit::{page_gfn, page_mapped};
 use hv_spec::hypercall::Call;
 use hv_spec::hypercall::vp::{
-    cpuid_allowed, kept_register, page_registers, read_regs, tsc_register,
+    cpuid_allowed_in, kept_register, page_registers, read_regs, tsc_register,
 };
 use hv_spec::prim::{CpuId, Frame, RegId, Regs, VpRef};
 use hv_spec::state::{Activity, CpuidKey, FrameState, Partition, Phase, State, Vp};
+use hv_spec::system::lock::{runs_lag, runs_settle};
 use vstd::prelude::*;
 
 use super::page::dirty_name;
 use crate::partition::Reason;
+use crate::partition::spec::mapped_writable;
 use crate::ports::Vps;
-use crate::ports::spec::{apic_fold, apic_held, record_regs, record_valid, root_page};
+use crate::ports::spec::{
+    apic_fold, apic_held, apic_name, origin_after, record_regs, record_valid, root_page,
+};
 use crate::ports::vps::{
     CpuidEntry, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS,
     REFERENCE_TSC, RIP, TSC,
 };
 use hv_spec::abi::apic::folded_name;
+use hv_spec::abi::{held, reg};
 
 verus! {
 
@@ -87,21 +91,22 @@ pub open spec fn create_vp_reason(
 }
 
 /// The reason that hv gives for a SetVpCpuid whose `entries`, from the `k`-th on, hold one that it
-/// refuses: CpuidXsave if the first such entry is for leaf 0Dh, and Cpuid otherwise. With none,
-/// it's CpuidXsave, for a merged table that wouldn't keep the VP's PKRU (hv-spec's `pkru_saved`).
-/// It depends only on the call's entries, in their order (T6).
-pub open spec fn cpuid_reason(entries: Seq<CpuidEntry>, k: nat) -> Reason
+/// refuses in a partition of stage `apic` (hv-spec's `cpuid_allowed_in`): CpuidXsave if the first
+/// such entry is for leaf 0Dh, and Cpuid otherwise. With none, it's CpuidXsave, for a merged table
+/// that wouldn't keep the VP's PKRU (hv-spec's `pkru_saved`). It depends only on the call's
+/// entries, in their order, and the partition's stage (T6).
+pub open spec fn cpuid_reason(apic: bool, entries: Seq<CpuidEntry>, k: nat) -> Reason
     decreases entries.len() - k,
 {
     if k < entries.len() {
-        if !cpuid_allowed(entries[k as int]@.0, entries[k as int]@.1) {
+        if !cpuid_allowed_in(apic, entries[k as int]@.0, entries[k as int]@.1) {
             if entries[k as int]@.0.leaf == 0xd {
                 Reason::CpuidXsave
             } else {
                 Reason::Cpuid
             }
         } else {
-            cpuid_reason(entries, k + 1)
+            cpuid_reason(apic, entries, k + 1)
         }
     } else {
         Reason::CpuidXsave
@@ -111,12 +116,15 @@ pub open spec fn cpuid_reason(entries: Seq<CpuidEntry>, k: nat) -> Reason
 /// A call that needs VP `v` idle found it running on a CPU other than `me`, the caller's: it takes
 /// effect in `lin`, `pre` once that CPU's dispatch ran the VP, where `v` is a child's VP that
 /// isn't idle. The lock holder's view stays `pre`, since dispatches are invisible from inside the
-/// lock.
+/// lock, and lags behind `lin` only in the VPs that other CPUs run (`runs_lag`), so other CPUs'
+/// runs also reach `pre` from `lin`, as T7's last step has them (hv-spec's
+/// `env::proofs::reverse::lemma_runs_lag`).
 pub open spec fn hold_failed(pre: State, lin: State, v: VpRef, me: CpuId) -> bool {
     &&& lin.is_child(v.partition)
     &&& lin.has_vp(v)
     &&& !(lin.vp(v).run is Idle)
     &&& runs_settle(pre, lin, me)
+    &&& runs_lag(pre, lin, me)
 }
 
 /// The register names in `names`.
@@ -131,15 +139,13 @@ pub open spec fn names_of(names: Seq<u32>) -> Set<RegId>
 }
 
 /// Name `n` names a register of the VPs of child `p` in `s` (hv-spec's `decode::vp::vp_register`):
-/// one of v0's; for a stage B child, IA32_APIC_BASE or `InitialApicId`; or one of the child's
+/// one of v0's; for a stage B child, one that only a stage B VP has (`ports::spec::apic_name`), and
+/// for any other partition, one of the held events' (hv-spec's `abi::held`); or one of the child's
 /// synthetic MSRs' while hv keeps their page (hv-spec's `vp::kept_register`).
 pub open spec fn named<V: Vps>(s: State, p: nat, n: nat) -> bool {
     ||| V::known(n)
-    ||| {
-        &&& n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0
-        &&& s.is_child(p)
-        &&& s.partitions[p].apic
-    }
+    ||| apic_name(n) && s.is_child(p) && s.partitions[p].apic
+    ||| held::names().contains(n) && !(s.is_child(p) && s.partitions[p].apic)
     ||| s.is_child(p) && kept_register(s.partitions[p], n)
 }
 
@@ -208,6 +214,58 @@ pub open spec fn targets_rooted(
 ) -> bool {
     &&& target matches Ok(Some(f)) ==> root_page(frames, f as nat)
     &&& tsc_target matches Ok(Some(f)) ==> root_page(frames, f as nat)
+}
+
+/// The pages' targets `target` and `tsc_target`, where a call's pairs put the hypercall page and
+/// the reference TSC page if they move them (`Ok(Some(_))`), are the frames that child `part` maps
+/// with write access at the guest pages that registers `regs` name in the hypercall MSR and the
+/// reference TSC MSR (`page_target`, `tsc_target`). Opaque, so that the calls from `set_hold` to
+/// `regs::write_page_regs` hand it on as one fact, outside their own queries (#2354).
+#[verifier::opaque]
+pub open spec fn targets_mapped(
+    part: Partition,
+    regs: Regs,
+    target: Result<Option<u64>, ()>,
+    tsc_target: Result<Option<u64>, ()>,
+) -> bool {
+    let (h, t) = (HYPERCALL as nat, REFERENCE_TSC as nat);
+    &&& target matches Ok(Some(f)) ==> regs.contains_key(h) && mapped_writable(
+        part,
+        page_gfn(regs[h] as nat),
+        f as nat,
+    )
+    &&& tsc_target matches Ok(Some(f)) ==> regs.contains_key(t) && mapped_writable(
+        part,
+        tsc_page_gfn(regs[t] as nat),
+        f as nat,
+    )
+}
+
+/// What `set_hold` finds of the pages' targets `target` and `tsc_target`, where SetVpRegisters'
+/// pairs, whose registers are `pr`, put child `part`'s hypercall page and reference TSC page: each
+/// is `Err` exactly when the child doesn't take the pairs' value of the page's MSR (hv-spec's
+/// `exit::page_mapped`, `tsc_target_of`), and `Ok(None)` if the pairs don't set the MSR to a 64-bit
+/// value; one that moves a page, `Ok(Some(f))`, is the frame that `targets_mapped` gives, a root
+/// page of `frames` (`ports::spec::root_page`). Opaque, so that the hold's other callers,
+/// SetVpState's, which pass no pairs, don't carry it (#2354): SetVpRegisters' callers reveal it.
+#[verifier::opaque]
+pub open spec fn targets_found(
+    frames: Map<Frame, FrameState>,
+    part: Partition,
+    pr: Regs,
+    target: Result<Option<u64>, ()>,
+    tsc_target: Result<Option<u64>, ()>,
+) -> bool {
+    let h = HYPERCALL as nat;
+    &&& if pr.contains_key(h) && pr[h] <= u64::MAX as int {
+        target is Ok == page_mapped(part, pr[h] as nat)
+    } else {
+        target matches Ok(None)
+    }
+    &&& target matches Ok(Some(f)) ==> root_page(frames, f as nat)
+    &&& tsc_target_of(part, pr, tsc_target)
+    &&& tsc_target matches Ok(Some(f)) ==> root_page(frames, f as nat)
+    &&& targets_mapped(part, pr, target, tsc_target)
 }
 
 /// The registers that `pairs` give, by name and value: a later pair for a name replaces an earlier
@@ -306,8 +364,8 @@ pub open spec fn set_registers<V: Vps>(s: State, v: VpRef, pairs: Regs, dirty: R
 }
 
 /// SetVpRegisters' input `pairs` for a stage B child name registers that the call sets: v0's, the
-/// hypercall page's, IA32_APIC_BASE, and `InitialApicId` (hv-spec's `decode::vp::vp_register`).
-/// The call takes the interrupt state that a dirty RIP clears.
+/// hypercall page's, and those that only a stage B VP has (`ports::spec::apic_name`) (hv-spec's
+/// `decode::vp::vp_register`). The call takes the interrupt state that a dirty RIP clears.
 pub open spec fn apic_lists<V: Vps>(pairs: Seq<(u32, u128)>) -> bool {
     &&& V::known(INTERRUPT_STATE as nat)
     &&& forall|k: int|
@@ -315,13 +373,13 @@ pub open spec fn apic_lists<V: Vps>(pairs: Seq<(u32, u128)>) -> bool {
         0 <= k < pairs.len() ==> {
             ||| V::known(pairs[k].0 as nat)
             ||| page_registers().contains(pairs[k].0 as nat)
-            ||| pairs[k].0 == name::APIC_BASE.0
-            ||| pairs[k].0 == name::INITIAL_APIC_ID.0
+            ||| apic_name(pairs[k].0 as nat)
         }
 }
 
 /// The input's `pairs` that name the record's registers rather than the APIC side's
-/// (`ports::spec::apic_held`), the first `k`'s, in their order: what the record's writes of a
+/// (`ports::spec::apic_held`), the first `k`'s, in their order, but those for the PIC origin,
+/// which the call writes after them (`ports::spec::origin_after`): what the record's writes of a
 /// stage B SetVpRegisters take.
 pub open spec fn record_entries(pairs: Seq<(u32, u128)>, k: nat) -> Seq<(u32, u128)>
     decreases k,
@@ -330,7 +388,8 @@ pub open spec fn record_entries(pairs: Seq<(u32, u128)>, k: nat) -> Seq<(u32, u1
         Seq::empty()
     } else {
         let rest = record_entries(pairs, (k - 1) as nat);
-        if apic_held(pairs[k - 1].0 as nat) {
+        if apic_held(pairs[k - 1].0 as nat) || pairs[k - 1].0
+            == name::PENDING_INTERRUPTION_ORIGIN.0 {
             rest
         } else {
             rest.push(pairs[k - 1])
@@ -340,17 +399,31 @@ pub open spec fn record_entries(pairs: Seq<(u32, u128)>, k: nat) -> Seq<(u32, u1
 
 /// The record's registers that a stage B SetVpRegisters' input `pairs` give
 /// (`ports::spec::record_regs`), as their record's pairs (`record_entries`) give them: the pairs'
-/// own for every name that the APIC side doesn't hold, and none that the side folds
-/// (`abi::apic::folded_name`). The table's calls hand such facts on as one, which a call's own
-/// query matches at little cost.
+/// own for every name that the APIC side doesn't hold, with the pending interruption's PIC origin
+/// cleared if they set the pending interruption (`ports::spec::origin_kept`), then set as the last
+/// pair for it sets it if no pair for the pending interruption follows
+/// (`ports::spec::origin_after`), and none that the side folds (`abi::apic::folded_name`). The
+/// table's calls hand such facts on as one, which a call's own query matches at little cost.
 pub open spec fn records_regs(pairs: Seq<(u32, u128)>) -> bool {
-    let (rr, pr) = (record_regs(pairs, pairs.len()), regs_of(pairs));
-    &&& regs_of(record_entries(pairs, pairs.len())) == rr
+    let (rr, pr, er) = (
+        record_regs(pairs, pairs.len()),
+        regs_of(pairs),
+        regs_of(record_entries(pairs, pairs.len())),
+    );
+    let kept = if er.contains_key(reg(name::PENDING_INTERRUPTION)) {
+        er.insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0)
+    } else {
+        er
+    };
+    &&& rr == match origin_after(pairs, pairs.len()) {
+        Some(value) => kept.insert(reg(name::PENDING_INTERRUPTION_ORIGIN), value as int),
+        None => kept,
+    }
     &&& forall|n: nat|
         #![trigger rr.contains_key(n)]
         #![trigger pr.contains_key(n)]
-        !apic_held(n) ==> rr.contains_key(n) == pr.contains_key(n) && (rr.contains_key(n) ==> rr[n]
-            == pr[n])
+        !apic_held(n) && n != reg(name::PENDING_INTERRUPTION_ORIGIN) ==> rr.contains_key(n)
+            == pr.contains_key(n) && (rr.contains_key(n) ==> rr[n] == pr[n])
     &&& forall|n: RegId| #[trigger] rr.contains_key(n) ==> !folded_name(n)
 }
 
@@ -440,7 +513,7 @@ pub open spec fn pairs_valid<V: Vps>(
 
 /// SetVpRegisters' lists: the input's `pairs` name registers that v0 knows, or the hypercall
 /// page's, and the register page's dirty fields `dirty` name distinct ones that v0 knows, but
-/// neither the TSC nor the interrupt state.
+/// neither the TSC, the interrupt state, nor the pending interruption, which the page doesn't hold.
 pub open spec fn lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>) -> bool {
     &&& V::known(INTERRUPT_STATE as nat)
     &&& forall|k: int|
@@ -449,10 +522,36 @@ pub open spec fn lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>)
     &&& forall|k: int|
         #![trigger dirty[k]]
         0 <= k < dirty.len() ==> V::known(dirty[k].0 as nat) && dirty[k].0 != TSC && dirty[k].0
-            != INTERRUPT_STATE
+            != INTERRUPT_STATE && dirty[k].0 != name::PENDING_INTERRUPTION.0
     &&& forall|j: int, k: int|
         #![trigger dirty[j], dirty[k]]
         0 <= j < k < dirty.len() ==> dirty[j].0 != dirty[k].0
+}
+
+/// What `lists` says, but the input's `pairs` may name the held events' registers too (hv-spec's
+/// `abi::held`), as SetVpRegisters of a stage A VP has them: the VP's slot keeps those events, not
+/// its record.
+pub open spec fn settable<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>) -> bool {
+    &&& V::known(INTERRUPT_STATE as nat)
+    &&& forall|k: int|
+        0 <= k < pairs.len() ==> V::known(#[trigger] pairs[k].0 as nat)
+            || page_registers().contains(pairs[k].0 as nat) || held::names().contains(
+            pairs[k].0 as nat,
+        )
+    &&& forall|k: int|
+        #![trigger dirty[k]]
+        0 <= k < dirty.len() ==> V::known(dirty[k].0 as nat) && dirty[k].0 != TSC && dirty[k].0
+            != INTERRUPT_STATE && dirty[k].0 != name::PENDING_INTERRUPTION.0
+    &&& forall|j: int, k: int|
+        #![trigger dirty[j], dirty[k]]
+        0 <= j < k < dirty.len() ==> dirty[j].0 != dirty[k].0
+}
+
+/// The registers of `regs` that a set call writes in a VP's record: all but the TSC, which sets the
+/// child's TSC offset, the hypercall page's, which the partition keeps, and, in stage A, the held
+/// events' (hv-spec's `abi::held`), which the VP's slot keeps.
+pub open spec fn recorded(regs: Regs) -> Regs {
+    regs.remove(TSC as nat).remove_keys(page_registers()).remove_keys(held::names())
 }
 
 /// VP `i` of child `p` is still: its child is in setup, or the lock holder holds it.

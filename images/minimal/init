@@ -7,6 +7,21 @@
 # on the console. Words on the kernel command line change that:
 #   hv_minimal.cpus=N    the marker needs N CPUs online; otherwise init prints
 #                        HV_MINIMAL_FAIL and the reason instead
+#   hv_minimal.hotplug   before the marker, init takes each CPU but CPU 0
+#                        offline and online again (hotplug below)
+#   hv_minimal.hv1       the child has the HV#1 interface: before the marker,
+#                        init reports what it sees of the interface's VP index
+#                        and clocks, and checks them (hv1 below)
+#   hv_minimal.stageb    the child runs in stage B, hv's own local APICs:
+#                        before the marker, init checks that its CPUs have the
+#                        TSC-deadline timer and, without hv1, tick on it, and
+#                        its APICs' mode (stageb below)
+#   hv_minimal.timer=M   with stageb, the kernel doesn't use TSC-deadline mode
+#                        (`lapic=notscdeadline`): its CPUs must tick on their
+#                        APICs' timers in mode M instead, oneshot or periodic
+#   hv_minimal.hold=S    wait S seconds before the marker, or the failure, so
+#                        that children started together all run at once, with a
+#                        line right before the wait and one right after
 #   hv_minimal.poweroff  power off after the marker, or the failure, instead
 #                        of running a shell, so that the VMM exits
 /bin/busybox --install -s /bin
@@ -17,21 +32,439 @@ online=$(cat /sys/devices/system/cpu/online)
 echo "hv-minimal: kernel $(uname -r), cpus $online"
 
 cpus=
+hotplug=
+hv1=
+stageb=
+timer=
+hold=
 poweroff=
 for word in $(cat /proc/cmdline); do
     case $word in
     hv_minimal.cpus=*) cpus=${word#*=} ;;
+    hv_minimal.hotplug) hotplug=1 ;;
+    hv_minimal.hv1) hv1=1 ;;
+    hv_minimal.stageb) stageb=1 ;;
+    hv_minimal.timer=*) timer=${word#*=} ;;
+    hv_minimal.hold=*) hold=${word#*=} ;;
     hv_minimal.poweroff) poweroff=1 ;;
     esac
 done
 
+# The local APIC's base MSR, whose bits 11 and 10 give its mode, that stageb
+# reads.
+APIC_BASE=0x1b
+# The HV#1 interface's MSRs that hv1 reads.
+VP_INDEX=0x40000002
+TIME_REF_COUNT=0x40000020
+TSC_FREQUENCY=0x40000022
+SCONTROL=0x40000080
+
+# msr <cpu> <msr>: the MSR's value on the CPU, in decimal, through the CPU's msr
+# device.
+msr() {
+    dd if="/dev/cpu/$1/msr" bs=8 count=1 iflag=skip_bytes skip=$(($2)) 2>/dev/null |
+        od -An -tu8 | tr -d ' '
+}
+
+# hundredths: the uptime, in hundredths of a second.
+hundredths() {
+    read -r up _ </proc/uptime
+    echo $((${up%.*} * 100 + 1${up#*.} - 100))
+}
+
+# now: the uptime, read between two reads of the reference counter, and the
+# counter at their midpoint, both in hundredths of a second, with the counter's
+# uncertainty: half of the time between its two reads, which can grow when a
+# loaded host delays the child.
+now() {
+    a=$(msr 0 $TIME_REF_COUNT)
+    u=$(hundredths)
+    b=$(msr 0 $TIME_REF_COUNT)
+    echo "$u $(((a + b) / 200000)) $(((b - a) / 200000 + 1))"
+}
+
+# timed <clocksource>: switches the kernel to the clocksource, sleeps 5 s on it,
+# and reports the sleep as the uptime measured it and as the reference counter
+# did, which must agree to within 2% and the counter's uncertainty. The kernel
+# takes any name and keeps its clocksource when it can't switch, so timed reads
+# the current one back before the sleep.
+timed() {
+    current=/sys/devices/system/clocksource/clocksource0/current_clocksource
+    echo "$1" >$current
+    [ "$(cat $current)" = "$1" ] ||
+        { echo "HV_MINIMAL_FAIL: hv1: the clocksource is $(cat $current), not $1"; return 1; }
+    read -r u0 r0 e0 <<EOF
+$(now)
+EOF
+    sleep 5
+    read -r u1 r1 e1 <<EOF
+$(now)
+EOF
+    up=$((u1 - u0))
+    ref=$((r1 - r0))
+    error=$((e0 + e1))
+    echo "hv-minimal: hv1: sleep 5 on $1: $up hundredths of a second of uptime," \
+        "$ref of reference time (within $error)"
+    off=$((up - ref))
+    [ "$off" -lt 0 ] && off=$((-off))
+    [ "$up" -ge 500 ] && [ $((off * 50)) -le $((ref + error * 50)) ] ||
+        { echo "HV_MINIMAL_FAIL: hv1: the sleep on $1"; return 1; }
+}
+
+# stimer: the synthetic timers' interrupts, on every CPU.
+stimer() {
+    # shellcheck disable=SC2046 # The line's fields.
+    set -- $(grep 'HVS:' /proc/interrupts)
+    n=0
+    [ $# -gt 0 ] && shift
+    while [ $# -gt 0 ] && [ "$1" -eq "$1" ] 2>/dev/null; do
+        n=$((n + $1))
+        shift
+    done
+    echo "$n"
+}
+
+# cost <msr>: what a read of the MSR on CPU 0 costs, in nanoseconds: 100 reads in
+# one read of the msr device. dd times them itself, in microseconds, so no
+# program's start counts. More reads would take minutes on the KVM lane's slowest
+# runners, where one read has taken up to 159 ms.
+cost() {
+    us=$(dd if=/dev/cpu/0/msr of=/dev/null bs=800 count=1 iflag=skip_bytes skip=$(($1)) 2>&1 |
+        sed -n 's/^800 bytes .* copied, \([0-9]*\)\.\([0-9]*\) seconds.*/\1\2/p' | sed 's/^0*\([0-9]\)/\1/')
+    echo $((${us:-0} * 10))
+}
+
+# hotplug: takes each CPU but CPU 0 offline and online again, so that it takes an
+# INIT and SIPIs after it ran, and the checks that follow see it then. Until its
+# INIT, an offline CPU halts with its interrupts off. It prints HV_MINIMAL_FAIL
+# and why at the first CPU that stays online, or that doesn't come back: Linux
+# gives a CPU 10 s to report that it's alive. It waits for the rest without a
+# limit, so if a CPU hangs there, init does too, and its last line names the step.
+# A child with one CPU fails: nothing would be tested.
+hotplug() {
+    [ -e /sys/devices/system/cpu/cpu1 ] ||
+        { echo "HV_MINIMAL_FAIL: hotplug: no CPU but CPU 0"; return 1; }
+    for dir in /sys/devices/system/cpu/cpu[1-9]*; do
+        cpu=${dir##*/}
+        echo "hv-minimal: hotplug: taking $cpu offline"
+        echo 0 >"$dir/online"
+        [ "$(cat "$dir/online")" = 0 ] ||
+            { echo "HV_MINIMAL_FAIL: hotplug: $cpu didn't go offline"; return 1; }
+        echo "hv-minimal: hotplug: $cpu is offline"
+        echo 1 >"$dir/online"
+        [ "$(cat "$dir/online")" = 1 ] ||
+            { echo "HV_MINIMAL_FAIL: hotplug: $cpu didn't come back online"; return 1; }
+        echo "hv-minimal: hotplug: $cpu is back online"
+    done
+}
+
+# hv1: what the child sees of the HV#1 interface: each CPU's VP index, which
+# must be its number, since the VMM creates its VPs in order and Linux numbers
+# them so; that the TSC's frequency isn't 0, never the frequency itself; the
+# clocksources; the clockevent device, which must be the synthetic timers'; a
+# sleep on the TSC and one on the reference TSC page, each as the reference
+# counter measures it too; the synthetic timers' interrupts meanwhile, which
+# mustn't be 0; what a read of the counter, of the VP index, and of SCONTROL,
+# which the VMM answers, costs, with the other CPUs then offline; the kernel's
+# lines about Hyper-V and its clocksource; and, over the whole run, no line
+# about an unstable or skewed clock. It prints HV_MINIMAL_FAIL and why at the
+# first check that fails.
+hv1() {
+    [ -e /dev/cpu/0/msr ] || { echo "HV_MINIMAL_FAIL: hv1: no /dev/cpu/0/msr"; return 1; }
+    indexes=
+    wrong=
+    for dir in /dev/cpu/[0-9]*; do
+        cpu=${dir##*/}
+        index=$(msr "$cpu" $VP_INDEX)
+        indexes="$indexes cpu$cpu $index"
+        [ "$index" = "$cpu" ] || wrong="cpu$cpu reads VP index ${index:-none}"
+    done
+    echo "hv-minimal: hv1: VP index:$indexes"
+    [ -z "$wrong" ] || { echo "HV_MINIMAL_FAIL: hv1: $wrong"; return 1; }
+    [ "$(msr 0 $TSC_FREQUENCY)" -gt 0 ] 2>/dev/null ||
+        { echo "HV_MINIMAL_FAIL: hv1: the TSC's frequency reads 0"; return 1; }
+    echo "hv-minimal: hv1: TSC frequency: nonzero"
+    sysfs=/sys/devices/system
+    echo "hv-minimal: hv1: clocksources: $(cat $sysfs/clocksource/clocksource0/available_clocksource)"
+    clockevent=$(cat $sysfs/clockevents/clockevent0/current_device)
+    echo "hv-minimal: hv1: clockevent: $clockevent"
+    [ "$clockevent" = "Hyper-V clockevent" ] ||
+        { echo "HV_MINIMAL_FAIL: hv1: the clockevent device isn't the synthetic timers'"; return 1; }
+    s0=$(stimer)
+    for clocksource in tsc hyperv_clocksource_tsc_page; do
+        timed $clocksource || return 1
+    done
+    interrupts=$(($(stimer) - s0))
+    echo "hv-minimal: hv1: synthetic timer interrupts during the sleeps: $interrupts"
+    [ "$interrupts" -gt 0 ] ||
+        { echo "HV_MINIMAL_FAIL: hv1: no synthetic timer interrupts during the sleeps"; return 1; }
+    # The reads below are of CPU 0's MSRs, by processes that then run on CPU 0 too:
+    # with the other CPUs offline, no read waits for an IPI.
+    for online in /sys/devices/system/cpu/cpu[1-9]*/online; do
+        echo 0 >"$online"
+    done
+    echo "hv-minimal: hv1: a read, in ns: TIME_REF_COUNT $(cost $TIME_REF_COUNT)," \
+        "VP_INDEX $(cost $VP_INDEX), SCONTROL $(cost $SCONTROL)"
+    # Never a line with a frequency, or a clocksource's cycles, which give one.
+    dmesg | grep -e Hyper-V -e 'Switched to clocksource' |
+        grep -v -i -e hz -e frequency -e cycles | sed 's/^/hv-minimal: hv1: kernel: /'
+    unstable=$(dmesg | grep -i -e unstable -e skew -e 'tsc warp' -e 'clocksource watchdog')
+    [ -z "$unstable" ] ||
+        { echo "HV_MINIMAL_FAIL: hv1: $(echo "$unstable" | head -n 1)"; return 1; }
+    echo "hv-minimal: hv1: no unstable or skewed clock"
+}
+
+# tick_mode <cpu>: how the CPU's tick device runs, by /proc/timer_list, which
+# gives each device's mode on the line before its CPU's.
+tick_mode() {
+    case $(sed -n -e '/^Tick Device: mode:/{s/.*: *//;h;}' \
+        -e "/^Per CPU device: $1\$/{x;p;}" /proc/timer_list) in
+    0) echo periodic ;;
+    1) echo oneshot ;;
+    *) echo unknown ;;
+    esac
+}
+
+# locs: each online CPU's count of its local timer's interrupts, LOC in
+# /proc/interrupts.
+locs() {
+    sed -n 's/^ *LOC:\([ 0-9]*\).*/\1/p' /proc/interrupts
+}
+
+# grew <before> <after>: how far each CPU's count went, by two outputs of locs.
+grew() {
+    before=$1
+    # shellcheck disable=SC2086 # One word for each CPU.
+    set -- $2
+    for old in $before; do
+        printf ' %s' $((${1:-0} - old))
+        [ $# = 0 ] || shift
+    done
+}
+
+# spin <hundredths>: keeps a CPU busy until the uptime gets there. It reads the
+# uptime itself: a command substitution forks, and the CPU can go idle meanwhile.
+spin() {
+    while read -r up _ </proc/uptime && [ $((${up%.*} * 100 + 1${up#*.} - 100)) -lt "$1" ]; do :; done
+}
+
+# sent: waits until the console has sent everything, which stty does before it
+# sets a mode of the terminal.
+sent() {
+    stty onlcr </dev/console
+}
+
+# ticking: that each CPU's own timer gives it its tick, 100 times a second
+# (kernel.config), and that it counts at 200 MHz, as the VMM's APICs do. With a
+# timer that never fires, Linux finds that out as it boots and ticks on the PIT,
+# whose ticks one CPU passes on to the others, while each CPU's clockevent device
+# can still be called lapic. So no CPU may take the PIT's ticks, by
+# /proc/timer_list's broadcast mask.
+#
+# Linux programs its ticks by its own measure of the timer's rate, so their number
+# can't show a wrong rate. The measure does, and with apic=verbose, Linux logs it:
+# how far the boot CPU's timer counted in a tick, and the TSC in the same time.
+# How long that took, it reads off the PM timer, which wraps after 4.7 s. On the
+# KVM lane's slowest runners, it can take longer (#3013), and both numbers are then
+# too high by the same factor. So the timer's true counts in a tick are its number
+# times the TSC's true cycles in a tick (tsc_early_khz), over the TSC's number.
+# They're 2,000,000 at 200 MHz, from two thirds of that to half as many again,
+# since the two aren't read at the same moment.
+#
+# While every CPU is busy for 2 s, its LOC must count the interrupts that Linux
+# programmed for that time: one for each hundredth of a second, or fewer by the
+# factor above, if its measure was too high:
+# - as few as a seventh, since a slow host merges ticks (#3013 has numbers from
+#   the KVM lane's Intel runners), but never none, even if Linux's measure was so
+#   far off that none is due;
+# - at least half of CPU 0's, for the others. That finds a wrong divide value on a
+#   CPU that came back from an INIT. More would be too much on the lane's slowest
+#   runners, where right timers gave 0.70 to 1.40 times CPU 0's in 58 boots: by
+#   that spread, one boot in 60 would miss two thirds;
+# - at most half as many again, for the same error as in the rate. This must stay
+#   below twice as many: where hv is nested, a periodic timer that's too fast gives
+#   200 a second at most, by hv's floor of 5 ms;
+# - and three times as many in one-shot mode, where a tick that comes early by
+#   such an error costs a second interrupt for the rest.
+#
+# With hv_minimal.hold, ticking also judges that sleep, in which the CPUs are idle
+# and only their timers wake them. In one-shot mode, it may take twice as long as
+# Linux programmed at most, by the child's own clock. In periodic mode, it may take
+# any time: on the lane's slowest runners, a tick can cost more than its period, and
+# leave the processes no time for many seconds. But a quarter of the ticks must come
+# meanwhile, where right timers gave at least half. So a timer that stops for 15 s
+# or more doesn't pass for a slow host.
+#
+# What these checks don't find: a timer of another CPU that's twice too slow, or 4
+# times in about half of the boots, or up to 8 times on a slow host, since Linux
+# then still gets many of its ticks in one-shot mode; and interrupts that come late
+# while the count is right, as long as a seventh of the ticks still come.
+ticking() {
+    # The bytes that init just printed would cost CPU 0 its timer's interrupts: it
+    # sends them with interrupts off, with an exit to the VMM for each, which left
+    # it a quarter of its ticks in the worst of 20 boots on a slow runner (#3013).
+    sent
+    start=$(hundredths)
+    before=$(locs)
+    for dir in /sys/devices/system/cpu/cpu[0-9]*; do
+        spin $((start + 200)) &
+    done
+    wait
+    after=$(locs)
+    spent=$(($(hundredths) - start))
+    # Linux's two numbers: of the timer's counts in a tick, and of the TSC's cycles,
+    # as MHz with four decimals, which is the same at 100 ticks a second. The second
+    # is the processor's clock, so init never prints it.
+    measured=$(dmesg | sed -n 's/.*\.\.\.\.\. calibration result: \([0-9]*\).*/\1/p')
+    cycles=$(dmesg | sed -n 's/.*\.\.\.\.\. CPU clock speed is \([0-9]*\)\.\([0-9]\{4\}\) MHz.*/\1\2/p')
+    khz=$(sed -n 's/.*tsc_early_khz=\([0-9]*\).*/\1/p' /proc/cmdline)
+    { [ "${measured:-0}" -gt 0 ] && [ "${cycles:-0}" -gt 0 ] && [ "${khz:-0}" -gt 0 ]; } ||
+        { echo "HV_MINIMAL_FAIL: stageb: Linux's log has no measure of the timer's rate"; return 1; }
+    counts=$((measured * khz * 10 / cycles))
+    due=$((spent * khz * 10 / cycles))
+    most=$((due * 3 / 2))
+    [ "$timer" = periodic ] || most=$((due * 3))
+    ticks=$(grew "$before" "$after")
+    first=
+    wrong=
+    for n in $ticks; do
+        first=${first:-$n}
+        { [ "$n" -gt 0 ] && [ $((n * 7)) -ge "$due" ] && [ "$n" -le "$most" ] && [ $((n * 2)) -ge "$first" ]; } ||
+            wrong="a CPU's timer gave $n interrupts of $due in $spent hundredths of a second, and CPU 0's $first"
+    done
+    if [ -n "$hold" ]; then
+        idle=$(grew "$idle_before" "$idle_after")
+        asleep=$((slept * khz * 10 / cycles))
+        echo "hv-minimal: stageb: the sleep of $hold s took $slept hundredths of a second by the child's" \
+            "clock, with timer interrupts:$idle, of $asleep if its CPUs tick while idle"
+        if [ "$timer" = periodic ]; then
+            for n in $idle; do
+                { [ "$n" -gt 0 ] && [ $((n * 4)) -ge "$asleep" ]; } ||
+                    wrong="an idle CPU's timer gave $n interrupts of $asleep in $slept hundredths of a second"
+            done
+        elif [ "$asleep" -gt $((hold * 200)) ]; then
+            wrong="the sleep of $hold s took $slept hundredths of a second by the child's clock"
+        fi
+    fi
+    broadcast=$(sed -n 's/^tick_broadcast_mask: *//p' /proc/timer_list)
+    echo "hv-minimal: stageb: timer interrupts in $spent hundredths of a second:$ticks, of $due," \
+        "counts in a tick: $counts (Linux took $measured), CPUs on the PIT's ticks: ${broadcast:-unknown}"
+    [ -n "$ticks" ] ||
+        { echo "HV_MINIMAL_FAIL: stageb: /proc/interrupts has no LOC"; return 1; }
+    [ -z "$wrong" ] ||
+        { echo "HV_MINIMAL_FAIL: stageb: $wrong"; return 1; }
+    case $broadcast in
+    "" | *[!0,]*) echo "HV_MINIMAL_FAIL: stageb: a CPU takes the PIT's ticks"; return 1 ;;
+    esac
+    { [ "$counts" -ge 1333333 ] && [ "$counts" -le 3000000 ]; } ||
+        { echo "HV_MINIMAL_FAIL: stageb: $counts counts in a tick, not about 2000000"; return 1; }
+}
+
+# stageb: that the child runs in stage B, where hv keeps its CPUs' local APICs.
+# OpenVMM's CPUID reports the TSC-deadline timer only to a stage B partition, so
+# each CPU must have the timer, and its clockevent device must be the local
+# APIC's in that mode, lapic-deadline. With the HV#1 interface, Linux ticks on
+# its synthetic timers instead (hv1 above), so then only the CPUID flag tells.
+# With hv_minimal.timer, the kernel hides the flag and leaves that mode alone:
+# no CPU may have the flag, and each clockevent device must be the local APIC's
+# in its other modes, lapic, tick in the mode that the word names, and give the
+# CPU its ticks at the right rate (ticking above).
+# Each APIC must also be in the mode that Linux picks: x2APIC with the HV#1
+# interface, which vouches for it without interrupt remapping, and xAPIC without
+# it. hv serves the first through MSRs and the second through the APIC's page, so
+# a child in the other mode would leave the path that it's there to test alone.
+# The checks take the online CPUs, as the flag's count does: an offline CPU's
+# clockevent is empty, and its MSRs can't be read.
+# It prints what it found, with the kernel's lines about the TSC-deadline timer,
+# and HV_MINIMAL_FAIL and why if a check fails.
+stageb() {
+    deadline=$(grep -c -w tsc_deadline_timer /proc/cpuinfo)
+    devices=
+    wrong=
+    modes=
+    other=
+    expected=xAPIC
+    [ -z "$hv1" ] || expected=x2APIC
+    flags=$count
+    wanted=lapic-deadline
+    if [ -n "$timer" ]; then
+        flags=0
+        wanted="lapic $timer"
+    fi
+    for dir in /sys/devices/system/cpu/cpu[0-9]*; do
+        # The boot CPU may have no online file: it's online.
+        [ "$(cat "$dir/online" 2>/dev/null)" = 0 ] && continue
+        cpu=${dir##*cpu}
+        if [ -z "$hv1" ]; then
+            device=$(cat "/sys/devices/system/clockevents/clockevent$cpu/current_device")
+            if [ -n "$timer" ]; then
+                # A CPU that just came back online ticks in periodic mode at first.
+                [ "$(tick_mode "$cpu")" = "$timer" ] || sleep 1
+                device="$device $(tick_mode "$cpu")"
+            fi
+            devices="$devices clockevent$cpu $device"
+            [ "$device" = "$wanted" ] || wrong="clockevent$cpu's device is $device"
+        fi
+        base=$(msr "$cpu" $APIC_BASE)
+        case ${base:+$((base >> 10 & 3))} in
+        2) mode=xAPIC ;;
+        3) mode=x2APIC ;;
+        "") mode=unreadable ;;
+        *) mode=disabled ;;
+        esac
+        modes="$modes cpu$cpu $mode"
+        [ "$mode" = "$expected" ] || other="cpu$cpu's APIC mode is $mode"
+    done
+    echo "hv-minimal: stageb: tsc_deadline_timer on $deadline of $count CPUs," \
+        "clockevents:${devices:- not checked, with hv1}"
+    # Never a line with a frequency, or cycles, which give one.
+    dmesg | grep -i -e 'tsc.deadline' | grep -v -i -e hz -e frequency -e cycles |
+        sed 's/^/hv-minimal: stageb: kernel: /'
+    echo "hv-minimal: stageb: APIC modes:$modes"
+    [ "$deadline" = "$flags" ] ||
+        { echo "HV_MINIMAL_FAIL: stageb: $deadline of $count CPUs have the TSC-deadline timer"; return 1; }
+    [ -z "$wrong" ] ||
+        { echo "HV_MINIMAL_FAIL: stageb: $wrong, not $wanted"; return 1; }
+    [ -z "$other" ] ||
+        { echo "HV_MINIMAL_FAIL: stageb: $other, not $expected"; return 1; }
+    [ -z "$timer" ] || ticking
+}
+
+if [ -n "$hold" ]; then
+    # What init printed before goes out first. On a slow host, it would delay the
+    # first of the two lines below, and so make the sleep look too short.
+    sent
+    # A scenario times the sleep, and so the clockevent that ends it, from the first
+    # of these lines to the second, which is as long, so that both come equally late.
+    # In between, init only reads its own clock, without a fork, which tells how long
+    # the sleep itself took. With hv_minimal.timer, where ticking judges the sleep, it
+    # also waits until the console has sent the first line, and reads the CPUs' ticks.
+    # On a slow host, that can take more than a second (#3013).
+    echo "hv-minimal: hold: sleeping $hold s"
+    if [ -n "$timer" ]; then
+        sent
+        idle_before=$(locs)
+    fi
+    read -r from _ </proc/uptime
+    sleep "$hold"
+    read -r to _ </proc/uptime
+    [ -z "$timer" ] || idle_after=$(locs)
+    slept=$(((${to%.*} - ${from%.*}) * 100 + 1${to#*.} - 1${from#*.}))
+    printf 'hv-minimal: hold: slept %d.%02d s\n' $((slept / 100)) $((slept % 100))
+fi
 count=$(grep -c '^processor' /proc/cpuinfo)
 if [ -n "$cpus" ] && [ "$count" != "$cpus" ]; then
     echo "HV_MINIMAL_FAIL: $count CPUs online ($online), expected $cpus"
-else
+elif { [ -z "$hotplug" ] || hotplug; } && { [ -z "$stageb" ] || stageb; } &&
+    { [ -z "$hv1" ] || hv1; }; then
     echo HV_MINIMAL_SHELL_READY
 fi
 if [ -n "$poweroff" ]; then
+    # poweroff -f doesn't wait for the console, so output still queued for the
+    # UART, the marker among it, would be lost when the child runs fast. Closing
+    # the console waits for it: a serial port's last close waits until the UART
+    # has sent everything.
+    exec </dev/null >/dev/null 2>&1
     poweroff -f
 fi
 exec setsid cttyhack sh

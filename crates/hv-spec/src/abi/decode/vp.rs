@@ -15,6 +15,9 @@ use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, VP_STATE_MAX_PAGES,
 
 use super::*;
 use crate::abi::apic;
+use crate::abi::held;
+use crate::abi::latched;
+use crate::abi::registers::pending_external;
 use crate::hypercall::vp::idle_child_vp;
 
 verus! {
@@ -62,12 +65,17 @@ pub open spec fn known_register(n: nat) -> bool {
 }
 
 /// `n` names a register of VP `v` in state `s`: one of v0's (`known_register`); in a stage B
-/// partition (`apic_partition`), IA32_APIC_BASE or `InitialApicId`; or, for a child, one of its
-/// synthetic MSRs' whose page hv keeps (`vp::kept_register`), which the partition holds for all its
-/// VPs (docs/abi.md, "The hypercall page's registers").
+/// partition (`apic_partition`), IA32_APIC_BASE, `InitialApicId`, the pending interruption's PIC
+/// origin, or the latched INIT and SIPI (`PENDING_INTERRUPTION_ORIGIN` and `LATCHED_INIT_SIPI`,
+/// hv's own registers), and in any other, one of the two of the events that hv holds for the VP
+/// (`held::names`, hv's own too); or, for a child, one of its synthetic MSRs' whose page hv keeps
+/// (`vp::kept_register`), which the partition holds for all its VPs (docs/abi.md, "The hypercall
+/// page's registers").
 pub open spec fn vp_register(s: State, v: VpRef, n: nat) -> bool {
     ||| known_register(n)
-    ||| apic_partition(s, v) && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)
+    ||| apic_partition(s, v) && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 || n
+        == name::PENDING_INTERRUPTION_ORIGIN.0 || n == name::LATCHED_INIT_SIPI.0)
+    ||| !apic_partition(s, v) && held::names().contains(n)
     ||| {
         &&& v.partition != crate::prim::ROOT
         &&& s.partitions.contains_key(v.partition)
@@ -80,6 +88,19 @@ pub open spec fn apic_partition(s: State, v: VpRef) -> bool {
     s.partitions.contains_key(v.partition) && s.partitions[v.partition].apic
 }
 
+/// Whether a stage B `SET_VP_REGISTERS` entry for VP `cur`'s PIC origin takes `value`, over the
+/// VP as the call's earlier entries left it (`apic_entry`): 0, or 1 while the pending interruption
+/// is an external interrupt from vector 16 (`registers::pending_external`). It's opaque because
+/// every proof whose contract decodes hv's calls sees `apic_entry`, and the check's `reg_value`
+/// and `value_valid` would otherwise unfold in each of their queries: inline, they took
+/// hv-partition's `policy_call` to 29.28 of the 30 rlimit units that it had then, under Z3's seed
+/// 3 (#2415). `ports::fold::lemma_folded` reveals it.
+#[verifier::opaque]
+pub open spec fn origin_takes(cur: Vp, value: int) -> bool {
+    crate::abi::value_valid(cur, reg(name::PENDING_INTERRUPTION_ORIGIN), value) && (value == 1
+        ==> pending_external(reg_value(cur.regs, reg(name::PENDING_INTERRUPTION))))
+}
+
 /// One entry of a stage B `SET_VP_REGISTERS`, of `value` to register `id`, on VP `cur`, the VP as
 /// the call's earlier entries left it, after which the call writes `w` and leaves the VP's
 /// activity `activity` (docs/abi.md, "Stage B"): what the call writes and the activity after the
@@ -89,11 +110,19 @@ pub open spec fn apic_partition(s: State, v: VpRef) -> bool {
 ///   would (`apic::base_effect`).
 /// - `InitialApicId` takes a 32-bit ID but FFFF_FFFFh, the x2APIC broadcast.
 /// - The internal activity state takes 0 (active), bit 0 (waiting for a SIPI), or bit 1
-///   (halted), which the VP's activity holds. The call keeps the write, whatever the activity was,
-///   since a write clears a latched INIT or SIPI.
+///   (halted), which the VP's activity holds. Whatever the activity was, it clears the latched INIT
+///   and SIPI (`LATCHED_INIT_SIPI`, hv's own register).
+/// - The latched INIT and SIPI take a value that `abi::latched::valid` allows, which replaces both.
+///   So a call that restores them sets the internal activity state first.
 /// - IA32_TSC_DEADLINE takes a 64-bit deadline, which arms the timer only in TSC-deadline mode,
 ///   and is ignored otherwise, as the guest's WRMSR is.
 /// - CR8 sets the TPR's class, with the sub-class clear, as MOV to CR8 does.
+/// - The pending interruption takes what it takes on its own, and clears the VP's PIC origin
+///   (`PENDING_INTERRUPTION_ORIGIN`, hv's own register): a delivery that the VMM sets is the
+///   vLAPIC's.
+/// - The PIC origin takes 0, or 1 while the pending interruption, as the earlier entries left it,
+///   is an external interrupt from vector 16 (`origin_takes`), which it marks the PIC's. So a call
+///   that restores the PIC's delivery sets the pending interruption first.
 /// - The others take what they take on their own (`abi::value_valid`).
 pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, value: int) -> Option<
     (Regs, Activity),
@@ -123,12 +152,19 @@ pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, val
             None
         }
     } else if id == reg(name::INTERNAL_ACTIVITY_STATE) {
+        let written = w.insert(id, value).insert(reg(name::LATCHED_INIT_SIPI), 0);
         if value == 0 {
-            Some((w.insert(id, value), Activity::Active))
+            Some((written, Activity::Active))
         } else if value == 1 {
-            Some((w.insert(id, value), Activity::WaitForSipi))
+            Some((written, Activity::WaitForSipi))
         } else if value == 2 {
-            Some((w.insert(id, value), Activity::Halted))
+            Some((written, Activity::Halted))
+        } else {
+            None
+        }
+    } else if id == reg(name::LATCHED_INIT_SIPI) {
+        if latched::valid(value) {
+            Some((w.insert(id, value), activity))
         } else {
             None
         }
@@ -143,6 +179,18 @@ pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, val
     } else if id == reg(name::CR8) {
         if 0 <= value < 0x10 {
             Some((w.insert(apic::APIC_TPR, value * 16), activity))
+        } else {
+            None
+        }
+    } else if id == reg(name::PENDING_INTERRUPTION) {
+        if crate::abi::value_valid(cur, id, value) {
+            Some((w.insert(id, value).insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0), activity))
+        } else {
+            None
+        }
+    } else if id == reg(name::PENDING_INTERRUPTION_ORIGIN) {
+        if origin_takes(cur, value) {
+            Some((w.insert(id, value), activity))
         } else {
             None
         }
@@ -673,7 +721,7 @@ pub open spec fn apic_words(state: Seq<u8>) -> Seq<u32> {
 /// does the XSAVE state's: its size is fixed (`apic_state_size`), `GET_VP_STATE` reads the APIC's
 /// registers (`apic::state::state_ids`), and `SET_VP_STATE` takes a state that the VP's APIC can
 /// hold in its current mode, or fails with `INVALID_PARAMETER` and changes nothing
-/// (`apic::state::state_valid`).
+/// (`apic::state::state_valid`). The timer's count starts by the host's TSC, `i.tsc`.
 pub open spec fn apic_state_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);
@@ -688,14 +736,14 @@ pub open spec fn apic_state_call(s: State, i: Inputs) -> Hypercall {
         simple(Call::GetVpState { vp: v, ids: apic::state::state_ids(), dirty: vp_dirty(s, i, v) })
     } else if !idle_child_vp(s, v) {
         simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
-    } else if apic::state::state_valid(s.vp(v), apic_words(i.state)) {
+    } else if apic::state::state_valid(s.vp(v), apic_words(i.state), i.tsc) {
         simple(
             Call::SetVpState {
                 vp: v,
                 regs: merged(
                     s.vp(v),
                     vp_taken(s, i, v),
-                    apic::state::state_regs(s.vp(v), apic_words(i.state)),
+                    apic::state::state_regs(s.vp(v), apic_words(i.state), i.tsc),
                 ),
                 activity: s.vp(v).activity,
             },

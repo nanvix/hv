@@ -16,8 +16,10 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::mode::init;
-use hv_hwspec::lapic::timer::deadline_after;
-use hv_spec::abi::apic::{APIC_IRR0, apic_names, apic_of, init_regs, regs_of, vlapic_events};
+use hv_hwspec::lapic::timer::{count_power_up, deadline_after};
+use hv_spec::abi::apic::{
+    APIC_CLOCK_RATE, APIC_IRR0, apic_names, apic_of, init_regs, regs_of, with_count,
+};
 use hv_spec::abi::reg;
 use hv_spec::abi::xsave::table_result;
 use hv_spec::exit::{
@@ -29,35 +31,41 @@ use hv_spec::prim::{ROOT, RegId, Regs, VpRef};
 use hv_spec::state::{Event, State, Vp};
 use hv_virt::block::ControlBlock;
 
+use super::stage_b::side::lemma_apic_of_b;
 use crate::apic::history::LocalView;
 use crate::apic::latch::proofs::{lemma_latch_fields, lemma_started};
 use crate::apic::latch::spec::{applied, init_side, sipi_side, started};
 use crate::apic::plan::spec::tied_view;
-use crate::apic::regs::spec::reads_side;
-use crate::apic::state::model::{lemma_apic_of, vlapic_wf};
+use crate::apic::state::model::vlapic_wf;
 use crate::apic::{Local, tied, view_of};
 use crate::child::Latched;
+use crate::dispatch::latch::spec::latched_regs;
 use crate::record::Record;
 
 verus! {
 
 /// Registers `x` hold none of the names that INIT's state or a SIPI's writes
-/// (`exit::init_state`, `sipi_state`), which are all EFER's or below it.
+/// (`exit::init_state`, `sipi_state`), which are all EFER's or below it, nor the PIC origin, which
+/// a child's INIT clears (`exit::child_init_state`).
 pub open spec fn above(x: Regs) -> bool {
-    forall|n: RegId| #[trigger] x.contains_key(n) ==> n > name::EFER.0 as nat
+    forall|n: RegId| #[trigger]
+        x.contains_key(n) ==> n > name::EFER.0 as nat && n != name::PENDING_INTERRUPTION_ORIGIN.0
 }
 
 /// The registers that a stage B VP's model writes from APIC side `apic` over its record's view's
-/// (`Record::view_b`, hv-spec's `abi::apic::written_regs`): the vLAPIC's, but the IRR's words,
-/// which the events hold; IA32_APIC_BASE; IA32_TSC_DEADLINE; and the x2APIC ID as
+/// (`Record::view_b`, `side_regs`): the vLAPIC's, but the IRR's words, which the events hold;
+/// IA32_APIC_BASE; IA32_TSC_DEADLINE; the timer's count, and its clock's rate; and the x2APIC ID as
 /// `InitialApicId`.
 pub open spec fn side_written(apic: LocalView) -> Regs {
-    regs_of(apic.apic, false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)).insert(
-        reg(name::APIC_BASE),
-        apic.base as int,
-    ).insert(reg(name::TSC_DEADLINE), apic.deadline as int).insert(
-        reg(name::INITIAL_APIC_ID),
-        apic.apic.x2apic_id as int,
+    with_count(
+        regs_of(apic.apic, false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)).insert(
+            reg(name::APIC_BASE),
+            apic.base as int,
+        ).insert(reg(name::TSC_DEADLINE), apic.deadline as int),
+        apic.count,
+    ).insert(reg(name::INITIAL_APIC_ID), apic.apic.x2apic_id as int).insert(
+        APIC_CLOCK_RATE,
+        apic.rate as int,
     )
 }
 
@@ -96,6 +104,7 @@ proof fn lemma_init_over(r: Regs, x: Regs, signature: nat)
 {
     reveal(init_state);
     assert(!x.contains_key(reg(name::CR0)));
+    assert(!x.contains_key(reg(name::PENDING_INTERRUPTION_ORIGIN)));
     assert(child_init_state(r.union_prefer_right(x), signature) =~= child_init_state(
         r,
         signature,
@@ -125,8 +134,8 @@ proof fn lemma_sipi_over(r: Regs, x: Regs, vector: nat, cs: nat)
 
 /// The vLAPIC's registers that INIT gives a stage B VP's model `vp` (`abi::apic::init_regs`),
 /// whose APIC is side `apic`'s, written over the side's, are those of the side that INIT leaves
-/// (`latch::spec::init_side`): INIT's vLAPIC and timer deadline, with the side's IA32_APIC_BASE
-/// and ID.
+/// (`latch::spec::init_side`): INIT's vLAPIC and timer deadline and a stopped count, with the side's
+/// IA32_APIC_BASE and ID.
 proof fn lemma_init_written(vp: Vp, apic: LocalView)
     requires
         apic_of(vp) == apic.apic,
@@ -135,6 +144,7 @@ proof fn lemma_init_written(vp: Vp, apic: LocalView)
             LocalView {
                 apic: init(apic.apic),
                 deadline: deadline_after(apic.apic, init(apic.apic), apic.deadline),
+                count: count_power_up(),
                 ..apic
             },
         ),
@@ -144,6 +154,7 @@ proof fn lemma_init_written(vp: Vp, apic: LocalView)
     let after = LocalView {
         apic: init(apic.apic),
         deadline: deadline_after(apic.apic, init(apic.apic), apic.deadline),
+        count: count_power_up(),
         ..apic
     };
     assert(!apic_names().contains(reg(name::APIC_BASE)));
@@ -207,12 +218,8 @@ proof fn lemma_init_b<B: ControlBlock>(
         lemma_written_over(mid, w, pic);
         lemma_side_above(apic);
         lemma_init_over(h, x, cpuid_result(s, v, 1, 0).0);
-        assert(vlapic_events(vp.events) =~= vlapic_events(apic.events));
-        assert(reads_side(vp.regs, apic)) by {
-            broadcast use vstd::set_lib::range_set_properties;
-
-        }
-        lemma_apic_of(vp, apic);
+        lemma_apic_of_b(rec, apic, pic);
+        assert(apic_of(vp) == apic_of(rec.view_b(apic, pic)));
         lemma_init_written(vp, apic);
         assert(init_applied(s, v).regs =~= target.regs);
         assert(init_applied(s, v).events =~= target.events);
@@ -331,39 +338,21 @@ pub proof fn lemma_latched_b<B: ControlBlock>(
 
 /// What a stage B VP's dispatch applies of the latches of its tied APIC side `l`, with the PIC's
 /// vector `pic` in its run page, is hv-spec's application (T5, `child::Latched::ok`): the side
-/// takes its part (`latch::spec::applied`), and of record `rec`'s view, record `after`'s holds
-/// INIT's state for `signature`, the VP's CPUID table's (`lemma_signature`), if `l` latches an
-/// INIT, as record `mid`'s does, and then a SIPI's state for the vector that the SIPI starts the
-/// VP with, if it does (`started`).
+/// takes its part (`latch::spec::applied`), and record `rec` becomes `mid` and then `after` as
+/// `dispatch::latch::spec::latched_regs` says, with INIT's state, for the signature that the VP's
+/// CPUID table gives (`lemma_signature`), if `l` latches an INIT, and then a SIPI's state for the
+/// vector that the SIPI starts the VP with, if it does (`started`).
 pub proof fn lemma_latched_ok<B: ControlBlock>(
     rec: Record<B>,
     mid: Record<B>,
     after: Record<B>,
     l: Local,
     pic: Option<u8>,
-    signature: nat,
 )
     requires
         tied(l),
         vlapic_wf(l.vlapic@.1),
-        signature == table_result(rec.view(Set::<Event>::empty()).cpuid, 1, 0).0,
-        mid.view(Set::<Event>::empty()).regs == if l.init {
-            child_init_state(rec.view(Set::<Event>::empty()).regs, signature)
-        } else {
-            rec.view(Set::<Event>::empty()).regs
-        },
-        after.view(Set::<Event>::empty()).regs == match started(l) {
-            Some(x) => sipi_state(
-                mid.view(Set::<Event>::empty()).regs,
-                x as nat,
-                CHILD_CODE_ATTRIBUTES,
-            ),
-            None => mid.view(Set::<Event>::empty()).regs,
-        },
-        mid.view(Set::<Event>::empty()).cpuid == rec.view(Set::<Event>::empty()).cpuid,
-        after.view(Set::<Event>::empty()).cpuid == mid.view(Set::<Event>::empty()).cpuid,
-        mid.run_page == rec.run_page,
-        after.run_page == mid.run_page,
+        latched_regs(rec, mid, after, l.init, started(l)),
     ensures
         (Latched {
             rec,
@@ -373,6 +362,8 @@ pub proof fn lemma_latched_ok<B: ControlBlock>(
             applied: applied(view_of(Some(l))->Some_0),
         }).ok(),
 {
+    reveal(latched_regs);
+    reveal(Latched::ok);
     let a = view_of(Some(l))->Some_0;
     assert forall|s: State, v: VpRef|
         #![trigger init_applied(s, v)]

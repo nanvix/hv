@@ -43,6 +43,11 @@ pub struct VmcsControls {
 }
 
 impl VmcsControls {
+    /// "External-interrupt exiting": pin-based bit 0.
+    pub open spec fn external_interrupt_exiting(self) -> bool {
+        bit(self.pin as u64, 0)
+    }
+
     /// "NMI exiting": pin-based bit 3.
     pub open spec fn nmi_exiting(self) -> bool {
         bit(self.pin as u64, 3)
@@ -56,6 +61,11 @@ impl VmcsControls {
     /// "Activate VMX-preemption timer": pin-based bit 6.
     pub open spec fn preemption_timer(self) -> bool {
         bit(self.pin as u64, 6)
+    }
+
+    /// "Interrupt-window exiting": primary bit 2.
+    pub open spec fn interrupt_window_exiting(self) -> bool {
+        bit(self.proc1 as u64, 2)
     }
 
     /// "HLT exiting": primary bit 7.
@@ -246,6 +256,11 @@ impl VmcsControls {
     /// "Host address-space size": VM-exit bit 9.
     pub open spec fn host_64(self) -> bool {
         bit(self.exit as u64, 9)
+    }
+
+    /// "Acknowledge interrupt on exit": VM-exit bit 15.
+    pub open spec fn acknowledge_interrupt_on_exit(self) -> bool {
+        bit(self.exit as u64, 15)
     }
 
     /// "Save IA32_PAT": VM-exit bit 18.

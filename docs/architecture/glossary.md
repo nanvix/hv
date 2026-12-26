@@ -43,7 +43,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | Root partition | Azure Linux 4: owns all devices, runs the VMMs, and is trusted by the children |
 | Run page | A per-VP page shared by hv, `hvdrv`, and the VMM: exit messages and run controls such as `immediate_exit` |
 | Shootdown | Invalidating a partition's cached translations on the CPUs that may hold them: a new EPT generation, kicks to the CPUs that run the partition, and their acknowledgments; the others flush before they run it again |
-| Stage A, stage B | Child interrupts emulated by the VMM's user-mode APIC; later by hv's verified vLAPIC |
+| Stage A, stage B | A child's interrupts emulated by the VMM's user-mode APIC, or by hv's verified vLAPIC, OpenVMM's default where hv offers it |
 | SVM | AMD's virtualization extension (AMD-V), which hv's SVM backend drives (M8; [SVM backend](svm-backend.md)) |
 | TLFS | The Hyper-V Top-Level Functional Specification, whose calling convention, exit messages, and register names hv's ABI follows |
 | Trusted base | Code and models that verification assumes rather than proves; listed in [TRUSTED.md](../TRUSTED.md) |
@@ -53,7 +53,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | VMX root, non-root | The CPU mode hv runs in; the mode partitions run in |
 | vLAPIC | hv's verified virtual local APIC for a child VP, in stage B ([vLAPIC](vlapic.md)) |
 | VP | Virtual processor |
-| VPID | A tag that VMX attaches to cached linear and combined translations: the root has one, and all children share another |
+| VPID | A tag that VMX attaches to cached linear and combined translations: the root has one, and each child's VP one of its own |
 | VT-d | Intel's IOMMU (DMA remapping) |
 | Watchdog | hv's software check that no CPU stays in hv too long: another CPU in hv sends a hung one an NMI that makes it report where it is, then stops hv ([crash diagnostics](crash-diagnostics.md#the-watchdog)) |
 | WHP, WHPX | The Windows Hypervisor Platform, the API through which a Windows host's VMMs run VMs on Hyper-V; QEMU's accelerator over it |

@@ -16,10 +16,12 @@ use super::spec::*;
 verus! {
 
 /// Discovery's CR4 and EFER bits are among those that the architecture defines: each feature's
-/// bit is one, and so are the bits that every processor with long mode supports.
+/// bit is one, and so are the bits that every processor with long mode supports, EFER.LMA among
+/// them.
 pub(super) proof fn lemma_wf(raw: Raw)
     ensures
         wf(svm_caps(raw)),
+        efer_supported(raw) & 0x400 != 0,
 {
     lemma_reserved_masks();
     let (ecx1, ebx7, ecx7) = (
@@ -53,11 +55,12 @@ pub(super) proof fn lemma_wf(raw: Raw)
     lemma_efer(raw);
 }
 
-/// Discovery's EFER bits are among those that the architecture defines, and SVME is among them
-/// where CPUID enumerates SVM.
+/// Discovery's EFER bits are among those that the architecture defines, LMA is among them, and so
+/// is SVME where CPUID enumerates SVM.
 proof fn lemma_efer(raw: Raw)
     ensures
         efer_supported(raw) & 0xffff_ffff_fec9_02feu64 == 0,
+        efer_supported(raw) & 0x400 != 0,
         bit(raw.cpuid_80000001_ecx as u64, 2) ==> efer_supported(raw) & 0x1000 != 0,
 {
     let (ecx, edx) = (raw.cpuid_80000001_ecx as u64, raw.cpuid_80000001_edx as u64);
@@ -69,7 +72,8 @@ proof fn lemma_efer(raw: Raw)
         flag(bit(ecx, 17), 0x8000),
         flag(bit(raw.cpuid_80000021_eax as u64, 8), 0x20_0000),
     );
-    assert(r & 0xffff_ffff_fec9_02feu64 == 0 && (s == 0x1000 ==> r & 0x1000 != 0)) by (bit_vector)
+    assert(r & 0xffff_ffff_fec9_02feu64 == 0 && r & 0x400 != 0 && (s == 0x1000 ==> r & 0x1000 != 0))
+        by (bit_vector)
         requires
             r == 0x501 | s | n | x | t | i,
             s == 0 || s == 0x1000,

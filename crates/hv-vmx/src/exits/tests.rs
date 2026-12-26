@@ -55,6 +55,25 @@ fn instruction_exits_carry_their_length() {
 }
 
 #[test]
+fn hv_acts_on_an_nmis_and_a_machine_checks_exit_even_if_it_gives_them_up() {
+    let acted_on = |reason, interruption_info| {
+        acted_on(&run::Exit {
+            interruption_info,
+            ..raw(reason, 0)
+        })
+    };
+    assert_eq!(acted_on(0, 0x8000_0202), Some(GivenUp::Nmi));
+    assert_eq!(acted_on(0, 0x8000_0312), Some(GivenUp::MachineCheck));
+    // Without the valid bit, another exception, and INT 18.
+    assert_eq!(acted_on(0, 0x202), None);
+    assert_eq!(acted_on(0, 0x8000_030e), None);
+    assert_eq!(acted_on(0, 0x8000_0412), None);
+    // Another exit's reason, and an entry that a machine check failed, which is always reported.
+    assert_eq!(acted_on(1, 0x8000_0202), None);
+    assert_eq!(acted_on(0x8000_0029, 0x8000_0312), None);
+}
+
+#[test]
 fn exits_that_the_controls_dont_enable_are_unsupported() {
     let mut block = block();
     // Nested VMX forces HLT exiting on.
@@ -69,6 +88,28 @@ fn exits_that_the_controls_dont_enable_are_unsupported() {
     );
     block.vmcs.checked.controls.proc1 |= 0x800;
     assert_eq!(decode(&raw(15, 0), &block).exit, Exit::Rdpmc);
+    // ENCLS exits only once ENCLS exiting (secondary bit 15) is on, which nested VMX doesn't
+    // allow, and hv refuses it as it does the VMX instructions.
+    assert_eq!(
+        decode(&raw(60, 0), &block).exit,
+        Exit::Unsupported { reason: 60 }
+    );
+    block.vmcs.checked.controls.proc2 |= 0x8000;
+    assert_eq!(decode(&raw(60, 0), &block).exit, Exit::VirtInstruction);
+    // The VMX-preemption timer expires only once its control (pin-based bit 6) is on, and only for
+    // a guest that asked for a timer.
+    block.timer = Some(1);
+    assert_eq!(
+        decode(&raw(52, 0), &block).exit,
+        Exit::Unsupported { reason: 52 }
+    );
+    block.vmcs.checked.controls.pin |= 0x40;
+    assert_eq!(decode(&raw(52, 0), &block).exit, Exit::TimerExpired);
+    block.timer = None;
+    assert_eq!(
+        decode(&raw(52, 0), &block).exit,
+        Exit::Unsupported { reason: 52 }
+    );
     // A failed entry is never an exit of the guest's.
     let failed = Exit::Unsupported {
         reason: 0x8000_0021,
@@ -203,7 +244,7 @@ fn cr_accesses_exit_where_hv_owns_bits() {
     assert_eq!(decode(&mov_cr8, &block).exit, exit);
 }
 
-/// The exit that `raw` reports for `block`, once `confirm_cr` checked an access to CR0 or CR4.
+/// The exit that `raw` reports for `block`, once `confirm_cr` checked a control-register access.
 fn confirmed(raw: run::Exit, block: &Block) -> Exit {
     confirm_cr(decode(&raw, block), block).exit
 }
@@ -250,8 +291,49 @@ fn cr_accesses_exit_only_as_the_interface_says() {
         op: CrOp::Clts,
     };
     assert_eq!(confirmed(raw(28, 0x20), &block), clts);
+    // With both CR8 exits on, MOVs to and from CR8 pass, and an LMSW or CLTS that names CR8, which
+    // `decode` reports as such, is refused.
+    block.vmcs.checked.controls.proc1 |= 0x18_0000;
+    let cr8 = |op| Exit::CrAccess { cr: 8, op };
+    assert_eq!(
+        confirmed(raw(28, 0x108), &block),
+        cr8(CrOp::Write { gpr: 1 })
+    );
+    assert_eq!(
+        confirmed(raw(28, 0x118), &block),
+        cr8(CrOp::Read { gpr: 1 })
+    );
+    for (qualification, op) in [(0x28, CrOp::Clts), (0x9_0038, CrOp::Lmsw { source: 9 })] {
+        assert_eq!(decode(&raw(28, qualification), &block).exit, cr8(op));
+        assert_eq!(confirmed(raw(28, qualification), &block), unsupported);
+    }
     // Other exits pass through.
     assert_eq!(confirmed(raw(10, 0), &block), Exit::Cpuid);
+}
+
+#[test]
+fn cr0_accesses_exit_only_at_cpl_0() {
+    let mut block = block();
+    let unsupported = Exit::Unsupported { reason: 28 };
+    // hv owns CR0's TS, which the guest reads set, so CLTS exits, at CPL 0 only.
+    let owned = Owned {
+        mask: 0x8,
+        shadow: 0x8,
+    };
+    block.set_cr_ownership(owned, owned);
+    let clts = Exit::CrAccess {
+        cr: 0,
+        op: CrOp::Clts,
+    };
+    assert_eq!(confirmed(raw(28, 0x20), &block), clts);
+    // SS's DPL, the CPL, is 3.
+    let ss = block.reg(Reg::Attributes(Segment::Ss));
+    block.set_reg(Reg::Attributes(Segment::Ss), ss | 0x60);
+    assert_eq!(confirmed(raw(28, 0x20), &block), unsupported);
+    // Virtual-8086 mode (RFLAGS.VM) runs at CPL 3, whatever SS's DPL says.
+    block.set_reg(Reg::Attributes(Segment::Ss), ss);
+    block.set_reg(Reg::Rflags, 0x2_0002);
+    assert_eq!(confirmed(raw(28, 0x20), &block), unsupported);
 }
 
 #[test]
@@ -270,6 +352,8 @@ fn an_interrupted_delivery_comes_back_for_redelivery() {
         gpa: 0xfee0_0000,
         access,
         linear: None,
+        final_translation: false,
+        reserved: false,
     };
     assert_eq!(info.exit, exit);
     let page_fault = Injection::Exception {
@@ -283,24 +367,27 @@ fn an_interrupted_delivery_comes_back_for_redelivery() {
 fn a_nested_fault_carries_its_linear_address_where_the_qualification_says_so() {
     // A write to a linear address's translation (bits 1, 7, and 8), a read of a guest
     // paging-structure entry while translating one (bits 0 and 7), and a read without a valid
-    // linear address (bit 0).
+    // linear address (bit 0). Only the first is the access's final translation.
     let cases = [
-        (0x182, Some((0x7fff_1234, true))),
-        (0x81, Some((0x7fff_1234, false))),
-        (0x1, None),
+        (0x182, Some((0x7fff_1234, true)), true),
+        (0x81, Some((0x7fff_1234, false)), false),
+        (0x1, None, false),
     ];
-    for (qualification, linear) in cases {
+    for (qualification, linear, translation) in cases {
         let mut ept_violation = raw(48, qualification);
         ept_violation.guest_physical = 0x1234_5000;
         ept_violation.guest_linear = 0x7fff_1234;
         let linear = linear.map(|(addr, translated)| Linear { addr, translated });
         let Exit::NestedFault {
-            linear: decoded, ..
+            linear: decoded,
+            final_translation,
+            ..
         } = decode(&ept_violation, &block()).exit
         else {
             panic!("an EPT violation decodes to a nested fault");
         };
         assert_eq!(decoded, linear);
+        assert_eq!(final_translation, translation, "{qualification:#x}");
     }
 }
 

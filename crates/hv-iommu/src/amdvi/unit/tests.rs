@@ -71,7 +71,7 @@ fn submitting_hands_the_iommu_the_commands_and_the_store_reads_what_it_stored() 
     r.set_cmd_buf(regs::log_base(frame, SLOTS_LOG));
     r.turn_on();
     let word = Word::alloc();
-    let store = word.store();
+    let mut store = word.store();
     // SAFETY: only the COMPLETION_WAIT below stores to the word, which `store` zeroed.
     assert_eq!(unsafe { r.wait_store(&store) }, 0);
     let cmds = [all(), completion_wait(word.addr(), 7)];
@@ -81,7 +81,7 @@ fn submitting_hands_the_iommu_the_commands_and_the_store_reads_what_it_stored() 
     }
     // SAFETY: the page is the command buffer, which the simulated IOMMU reads at its address, and
     // the COMPLETION_WAIT stores to the word.
-    unsafe { r.submit(&pages, 2, &store) };
+    unsafe { r.submit(&pages, 2, &mut store, false) };
     assert_eq!(sim.reg(CMD_TAIL), 2 << 4);
     assert_eq!(*sim.fetched.borrow(), cmds);
     // SAFETY: as for the first read.

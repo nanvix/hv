@@ -21,7 +21,7 @@ use crate::{
     vps::create_vp,
 };
 
-const EOPNOTSUPP: i32 = 95;
+pub(crate) const EOPNOTSUPP: i32 = 95;
 /// hv's `INVALID_HYPERCALL_CODE` status, with which the fake hv answers the calls it lacks.
 const INVALID_HYPERCALL_CODE: u16 = 0x0002;
 

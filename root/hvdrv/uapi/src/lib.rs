@@ -34,7 +34,10 @@ pub const IOCTL_TYPE: u32 = 0xb9;
 
 /// [`Info`]: the interface's version, and what hv's discovery leaves report.
 pub const GET_INFO: u32 = ioc(READ, 0x00, size_of::<Info>());
-/// [`CreatePartition`]: creates a child partition, in setup.
+/// [`CreatePartition`]: creates a child partition, in setup. While any of the root's cores has two
+/// threads online, it fails with `EPERM` unless the calling thread has a core-scheduling cookie
+/// that no other partition has, which becomes the partition's, and the kernel pairs each core's
+/// threads (docs/hvdrv.md, "SMT siblings").
 pub const CREATE_PARTITION: u32 = ioc(READ | WRITE, 0x01, size_of::<CreatePartition>());
 /// A partition ID (`u64`): deletes one of the file's partitions, as closing the file does. hvdrv
 /// unmaps its memory, deletes its VPs and the partition, and withdraws the pages that it deposited
@@ -53,7 +56,9 @@ pub const CREATE_VP: u32 = ioc(READ | WRITE, 0x06, size_of::<CreateVp>());
 /// [`Vp`]: deletes a VP that isn't running.
 pub const DELETE_VP: u32 = ioc(READ | WRITE, 0x07, size_of::<Vp>());
 /// [`Vp`]: runs a VP on the calling thread until it exits to the VMM, with the exit's message in
-/// its run page, or until `immediate_exit` or a signal ends the run with `EINTR`.
+/// its run page, or until `immediate_exit` or a signal ends the run with `EINTR`. While any of the
+/// root's cores has two threads online, a run ends with `EPERM`, or doesn't start, on a thread
+/// without the partition's cookie, and on any thread while the kernel doesn't pair a core's.
 pub const RUN_VP: u32 = ioc(READ | WRITE, 0x08, size_of::<Vp>());
 /// [`VpState`]: reads a VP's state, such as its XSAVE state.
 pub const GET_VP_STATE: u32 = ioc(READ | WRITE, 0x09, size_of::<VpState>());
@@ -73,13 +78,14 @@ pub const RUN_PAGE_SIZE: usize = 2 * PAGE_SIZE;
 /// The hypercalls that [`HVCALL`] makes: hv-abi's simple calls whose inputs hold no root frames.
 /// An input that names a partition names it first, and it must be one of the file's; the reads of
 /// hv's counters and of the root's properties may name the root (partition 0).
-pub const HVCALLS: [u16; 12] = [
+pub const HVCALLS: [u16; 13] = [
     0x0003, // GET_PARTITION_PROPERTY
     0x0004, // SET_PARTITION_PROPERTY
     0x0204, // GET_VP_REGISTERS
     0x0205, // SET_VP_REGISTERS
     0x0301, // TRANSLATE_GVA
     0x0302, // ASSERT_INTERRUPT
+    0x0303, // ASSERT_VIRTUAL_INTERRUPT
     0x0401, // GET_SUPPORTED_CPUID
     0x0402, // SET_VP_CPUID
     0x0403, // SET_MSR_POLICY
@@ -96,7 +102,8 @@ pub struct Info {
     pub version: u32,
     /// hv's ABI version.
     pub abi_version: u32,
-    /// hv's features that hvdrv serves too, as hv-abi's `Features`: `APIC`, stage B, at most.
+    /// hv's features that hvdrv serves too, as hv-abi's `Features`: `APIC`, stage B,
+    /// `HELD_EVENTS`, `APIC_FREQUENCY`, and `LATCHED_INIT_SIPI`, at most.
     pub features: u32,
     /// The most VPs that a partition can have.
     pub max_vps: u32,

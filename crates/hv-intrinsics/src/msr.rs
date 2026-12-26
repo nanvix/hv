@@ -23,9 +23,44 @@ pub use crate::hardware::{
 
 verus! {
 
+/// A record of one WRMSR that hv executed, which verified code gets only from the write itself
+/// (`write`): the MSR, and the value that it wrote there. It doesn't say on which processor that
+/// was, or what the MSR holds later, since another write may have changed that, hv's own or a
+/// guest's.
+pub tracked struct Written {
+    // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    ghost msr: u32,
+    #[allow(dead_code)]
+    ghost value: u64,
+}
+
+impl Written {
+    /// The MSR.
+    pub closed spec fn msr(self) -> u32 {
+        self.msr
+    }
+
+    /// The value.
+    pub closed spec fn value(self) -> u64 {
+        self.value
+    }
+}
+
+/// MSR `msr` is one that hv switches itself around a child's runs: the SYSCALL MSRs (IA32_STAR,
+/// IA32_LSTAR, IA32_CSTAR, and IA32_FMASK, C0000081H to C0000084H), IA32_KERNEL_GS_BASE (C0000102H),
+/// IA32_TSC_AUX (C0000103H), and IA32_XSS (DA0H). hv's proofs take what a processor holds there from a
+/// token (hv-virt's `Held`), which only the calls that take it along may change (T6). Those are hv's
+/// glue's, which isn't verified, so verified code can't write one (`write`, `try_write`).
+pub open spec fn switched(msr: u32) -> bool {
+    0xc000_0081 <= msr <= 0xc000_0084 || msr == 0xc000_0102 || msr == 0xc000_0103 || msr == 0xda0
+}
+
 /// Makes every earlier store globally visible before a later `wrmsr` runs. A `wrmsr` to an x2APIC
 /// register isn't serializing, so without this an IPI may reach its target before the stores that
-/// it announces do (SDM Vol. 3A §13.12.3: `mfence`, then `lfence`).
+/// it announces do (SDM Vol. 3A §13.12.3: `mfence`, then `lfence`). hv's `frames::ones` and its log
+/// rely on the `mfence` too, on each side of `clflush`, which AMD's processors order with less than
+/// Intel's do (APM Vol. 3, CLFLUSH).
 #[verifier::external_body]
 pub fn fence()
     opens_invariants none

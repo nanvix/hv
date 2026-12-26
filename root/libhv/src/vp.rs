@@ -113,7 +113,8 @@ impl Vp {
     /// VP that hv reports halted doesn't end the run either: hvdrv sleeps until a wake, such as an
     /// interrupt for the VP, and dispatches it again, so only an exit, `immediate_exit`, or a
     /// signal returns. Meanwhile the calls that need the VP idle, its registers and state among
-    /// them, fail with `EBUSY`.
+    /// them, fail with `EBUSY`. While any of the root's cores has two threads online, a thread
+    /// without the partition's core-scheduling cookie gets `EPERM` (`Hv::create_partition`).
     pub fn dispatch(&self) -> Result<DispatchOutcome> {
         let mut arg = self.arg();
         // SAFETY: Only `immediate_exit`'s atomic references the run page while the VP is shared.
@@ -133,9 +134,9 @@ impl Vp {
         }
     }
 
-    /// Reads registers, which the TLFS names (docs/abi.md, "Registers"), into `values`, in
-    /// order: up to [`GET_REGISTERS_MAX`] at a time. A read sees the register page's dirty fields
-    /// in place of hv's copy.
+    /// Reads registers, which the TLFS names, or hv for its own (docs/abi.md, "Registers"), into
+    /// `values`, in order: up to [`GET_REGISTERS_MAX`] at a time. A read sees the register page's
+    /// dirty fields in place of hv's copy.
     pub fn get_registers(&self, names: &[RegisterName], values: &mut [u128]) -> Result<()> {
         const NAME: &str = "GET_VP_REGISTERS";
         #[repr(C)]
@@ -166,7 +167,10 @@ impl Vp {
     }
 
     /// Writes registers, all or none: up to [`SET_REGISTERS_MAX`] at a time. hv checks each value
-    /// on its own, and `dispatch` checks them together.
+    /// on its own, and `dispatch` checks them together. A stage B partition's VPs take the values
+    /// in their order instead, each against the state that the earlier ones leave, so a VMM that
+    /// restores a VP orders them as docs/abi.md says ("Stage B"): the pending interruption before
+    /// hv's PIC origin, for one.
     pub fn set_registers(&self, names: &[RegisterName], values: &[u128]) -> Result<()> {
         const NAME: &str = "SET_VP_REGISTERS";
         #[repr(C)]

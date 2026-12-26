@@ -25,9 +25,9 @@ fn word(bits: &[u32]) -> u32 {
 #[test]
 fn every_vmcb_intercepts_what_no_guest_may_run() {
     let v = Vectors::of(NONE, true);
-    // 00Ch: SMI (2), INIT (3), CPUID (18), INVD (22), INVLPGA (26), IOIO_PROT (27), MSR_PROT
-    // (28), and shutdown (31).
-    assert_eq!(v.misc1, word(&[2, 3, 18, 22, 26, 27, 28, 31]));
+    // 00Ch: INIT (3), CPUID (18), INVD (22), INVLPGA (26), IOIO_PROT (27), MSR_PROT (28), and
+    // shutdown (31).
+    assert_eq!(v.misc1, word(&[3, 18, 22, 26, 27, 28, 31]));
     // 010h: VMRUN to SKINIT (0 to 6), ICEBP (8), XSETBV (13), and RDPRU (14).
     assert_eq!(v.misc2, word(&[0, 1, 2, 3, 4, 5, 6, 8, 13, 14]));
     // 014h: INVLPGB (0).
@@ -95,7 +95,7 @@ fn icebp_exits_whether_or_not_db_does() {
 }
 
 #[test]
-fn nmis_exit_by_their_own_intercept() {
+fn reserved_exception_intercepts_stay_clear() {
     let all = Vectors::of(
         Intercepts {
             exceptions: u32::MAX,
@@ -103,7 +103,8 @@ fn nmis_exit_by_their_own_intercept() {
         },
         true,
     );
-    assert_eq!(all.exceptions, !word(&[2]));
+    // Vector 2 stands for NMIs, which exit by their own intercept, and nothing raises vector 9.
+    assert_eq!(all.exceptions, !word(&[2, 9]));
     assert_eq!(all.misc1 & word(&[1]), 0);
 }
 
@@ -111,9 +112,9 @@ fn nmis_exit_by_their_own_intercept() {
 fn a_childs_vectors_intercept_what_every_child_needs() {
     let child = Vectors::of(NONE.for_child(), true);
     let none = Vectors::of(NONE, true);
-    // INTR, NMI, RDPMC, and HLT; CR8's reads and writes; and #DB, #AC, and #MC.
+    // INTR, NMI, RDPMC, and HLT; CR8's reads and writes; #DB, #AC, and #MC; and MONITOR and MWAIT.
     assert_eq!(child.misc1 ^ none.misc1, word(&[0, 1, 15, 24]));
     assert_eq!(child.cr, word(&[8, 24]));
     assert_eq!(child.exceptions, word(&[1, 17, 18]));
-    assert_eq!(child.misc2, none.misc2);
+    assert_eq!(child.misc2 ^ none.misc2, word(&[10, 11]));
 }

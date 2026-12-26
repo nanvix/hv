@@ -17,7 +17,7 @@
 //! maps back the flush page, from the VP's thread, so that hv flushes the VP's CPU for that unmap
 //! (INVEPT under VMX) before the VP runs again there, and answers whether that round still kept
 //! the page unmapped: a read that still finds the sentinel used a translation that outlived hv's
-//! flush on the VP's CPU (docs/testing.md, "Stale reads in map-stress").
+//! flush on the VP's CPU (docs/testing.md, "Stale translations in map-stress").
 
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};

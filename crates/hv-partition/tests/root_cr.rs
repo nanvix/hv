@@ -133,6 +133,9 @@ fn hv_owns_exactly_the_cr4_enables_whose_features_the_view_hides() {
             xsaves: true,
             user_wait: true,
             hide_cet,
+            hide_tsc_msrs: false,
+            hide_rdseed: false,
+            cap_addresses: false,
             topology: [0; 6],
             ext_topology: [0; 4],
         };

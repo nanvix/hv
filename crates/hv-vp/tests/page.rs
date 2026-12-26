@@ -62,6 +62,7 @@ fn record() -> Record<Block> {
     assert_ne!(area, 0);
     Record::new(
         block,
+        Tracked::assume_new(),
         [0x30, 0x31],
         area,
         Tracked::assume_new(),

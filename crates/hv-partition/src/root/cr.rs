@@ -109,8 +109,8 @@ pub fn cr4_owned(hide_cet: bool) -> (o: Owned)
 pub enum Cr0Write {
     /// The write raises #GP, as on the processor in VMX operation.
     Gp,
-    /// The write would switch to PAE paging, which needs the PDPTEs loaded, and hv doesn't run
-    /// the root in that mode: hv resets the platform.
+    /// The root would run in PAE paging after the write, which needs the PDPTEs loaded, and hv
+    /// doesn't run the root in that mode: hv resets the platform.
     Unsupported,
     /// The root runs with this CR0 and IA32_EFER after the write.
     Write { cr0: u64, efer: u64 },
@@ -162,9 +162,11 @@ pub fn cr0_runs(cr0: u64) -> (r: u64)
 /// What the root's MOV to CR0 of `value` does in state `s`: the CR0 and CR4 that it runs with,
 /// IA32_EFER, CS.L, and TR. Outside 64-bit mode, `value` is the 32-bit operand, zero-extended.
 /// The write faults where hv-hwspec's model of MOV to CR0 says, and where it would clear NE,
-/// which VMX operation fixes (SDM Vol. 3C §28.3). A write that sets PG with CR4.PAE set and
-/// IA32_EFER.LME clear would switch to PAE paging. Otherwise CR0 takes the written bits, with ET
-/// set, and IA32_EFER.LMA becomes LME ANDed with the new PG.
+/// which VMX operation fixes (SDM Vol. 3C §28.3). A write that leaves PG set, with CR4.PAE set
+/// and IA32_EFER.LME clear, would run the root in PAE paging: one that switches to that mode, and
+/// one that keeps it, which the root reaches by a MOV to CR4 that sets PAE under 32-bit paging and
+/// runs natively. Otherwise CR0 takes the written bits, with ET set, and IA32_EFER.LMA becomes LME
+/// ANDed with the new PG.
 pub fn cr0_write(s: CrState, value: u64) -> (r: Cr0Write)
     ensures
         r == spec::cr0_write(s, value),
@@ -180,7 +182,7 @@ pub fn cr0_write(s: CrState, value: u64) -> (r: Cr0Write)
         || wp_under_cet;
     if faults || !bit(value, 5) {
         Cr0Write::Gp
-    } else if !bit(s.cr0, 31) && bit(value, 31) && bit(s.cr4, 5) && !bit(s.efer, 8) {
+    } else if bit(value, 31) && bit(s.cr4, 5) && !bit(s.efer, 8) {
         Cr0Write::Unsupported
     } else {
         let efer = if bit(s.efer, 8) && bit(value, 31) {

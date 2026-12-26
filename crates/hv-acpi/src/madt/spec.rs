@@ -64,6 +64,36 @@ pub open spec fn entry(b: Seq<u8>, s: int) -> MadtEntry {
     }
 }
 
+/// The x2APIC ID of the enabled processor that `e` describes, if it describes one: a local APIC or
+/// x2APIC entry with `ENABLED`, whose ID isn't the broadcast ID.
+pub open spec fn enabled_processor(e: MadtEntry) -> Option<u32> {
+    match e {
+        MadtEntry::LocalApic { apic_id, flags, .. } => if apic_id != u8::MAX && flags & ENABLED
+            != 0 {
+            Some(apic_id as u32)
+        } else {
+            None
+        },
+        MadtEntry::LocalX2Apic { x2apic_id, flags, .. } => if x2apic_id != u32::MAX && flags
+            & ENABLED != 0 {
+            Some(x2apic_id)
+        } else {
+            None
+        },
+        _ => None,
+    }
+}
+
+/// Whether `e` describes a processor that the platform can turn on later: a local APIC or x2APIC
+/// entry with `ONLINE_CAPABLE` and without `ENABLED`.
+pub open spec fn comes_later(e: MadtEntry) -> bool {
+    match e {
+        MadtEntry::LocalApic { flags, .. } | MadtEntry::LocalX2Apic { flags, .. } => flags & ENABLED
+            == 0 && flags & ONLINE_CAPABLE != 0,
+        _ => false,
+    }
+}
+
 pub open spec fn valid_madt(t: Seq<u8>) -> bool {
     &&& is_table(t, SIGNATURE@, FIXED_LEN as int)
     &&& entries_valid::<MadtKind>(t, FIXED_LEN as int, t.len() as int)

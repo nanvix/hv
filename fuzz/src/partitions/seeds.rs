@@ -18,17 +18,24 @@ const READ_WRITE: u8 = READ | WRITE;
 const READ_EXECUTE: u8 = READ | EXECUTE;
 const ALL: u8 = READ | WRITE | EXECUTE;
 
+/// CreatePartition without the stage B flag: a stage A child.
+const CREATE: Call = Call::CreatePartition { apic: false };
+/// CreatePartition with the stage B flag: a stage B child, on a platform that runs them.
+const CREATE_B: Call = Call::CreatePartition { apic: true };
+
 /// The `n`th child, in the order that creation hands out the slots.
 fn child(n: u8) -> Partition {
     Partition::Slot(n)
 }
 
-/// A run with 4 slots, the root's included, and a pool of 16 frames that holds 8 at boot.
+/// A run with 4 slots, the root's included, and a pool of 16 frames that holds 8 at boot, on a
+/// platform without stage B.
 fn run(calls: Vec<Call>) -> Input {
     Input {
         slots: 3,
         capacity: 15,
         boot_pool: 8,
+        stage_b: false,
         calls,
     }
 }
@@ -156,14 +163,14 @@ fn retype(mtrrs: u8, splits: bool) -> Call {
 
 /// The seeds, each with its file name.
 pub fn seeds() -> Vec<(&'static str, Input)> {
-    use Call::{CreatePartition, DeletePartition, FinalizePartition, QueryGpaPages, RootRam};
+    use Call::{DeletePartition, FinalizePartition, QueryGpaPages, RootRam};
     let c1 = child(1);
     let c2 = child(2);
     vec![
         (
             "lifecycle",
             run(vec![
-                CreatePartition,
+                CREATE,
                 set(c1, 0x1000),
                 get(c1, Property::TscOffset),
                 FinalizePartition { p: c1 },
@@ -177,18 +184,13 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             "full-table",
             Input {
                 slots: 1,
-                ..run(vec![
-                    CreatePartition,
-                    CreatePartition,
-                    DeletePartition { p: c1 },
-                    CreatePartition,
-                ])
+                ..run(vec![CREATE, CREATE, DeletePartition { p: c1 }, CREATE])
             },
         ),
         (
             "root-and-missing",
             run(vec![
-                CreatePartition,
+                CREATE,
                 set(ROOT, 1),
                 FinalizePartition { p: ROOT },
                 DeletePartition { p: ROOT },
@@ -210,7 +212,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         (
             "map-protect-unmap",
             run(vec![
-                CreatePartition,
+                CREATE,
                 map(c1, 0x10, &[0x10, 0x11], READ_WRITE),
                 QueryGpaPages {
                     p: c1,
@@ -225,8 +227,8 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         (
             "pending-invalidation",
             run(vec![
-                CreatePartition,
-                CreatePartition,
+                CREATE,
+                CREATE,
                 map(c1, 0x20, &[0x20], READ_WRITE),
                 protect(c1, 0x20, 1, READ),
                 map(c2, 0x20, &[0x21], READ_WRITE),
@@ -237,7 +239,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         (
             "map-refusals",
             run(vec![
-                CreatePartition,
+                CREATE,
                 map(c1, 0x10, &[0x10], WRITE),
                 reps(RepCall::MapGpaPages {
                     p: c1,
@@ -263,7 +265,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
                 }),
                 map(c1, 0x12, &[0x80], READ_WRITE),
                 protect(c1, 0x13, 1, READ),
-                CreatePartition,
+                CREATE,
                 map(c1, 0x14, &[0x30], READ_WRITE),
                 map(c2, 0x14, &[0x30], READ_WRITE),
                 map(c1, 0x15, &[0x30], READ_WRITE),
@@ -272,7 +274,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         (
             "delete-while-mapped",
             run(vec![
-                CreatePartition,
+                CREATE,
                 map(c1, 0x40, &[0x40], READ_WRITE),
                 DeletePartition { p: c1 },
                 unmap(c1, 0x40, 1),
@@ -283,7 +285,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             "deposit-withdraw",
             run(vec![
                 deposit(&[0x20, 0x21, 0x22]),
-                CreatePartition,
+                CREATE,
                 map(c1, 0x10, &[0x23], READ_WRITE),
                 deposit(&[0x23]),
                 reps(RepCall::DepositMemory {
@@ -321,14 +323,14 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
                     },
                     drain_times_out: true,
                 },
-                CreatePartition,
+                CREATE,
             ]),
         ),
         (
             "large-map-protect-unmap",
             run(vec![
-                CreatePartition,
-                CreatePartition,
+                CREATE,
+                CREATE,
                 large_page(c1),
                 QueryGpaPages {
                     p: c1,
@@ -344,7 +346,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         (
             "large-rep-calls",
             run(vec![
-                CreatePartition,
+                CREATE,
                 reps(RepCall::MapGpaPages {
                     p: c1,
                     first: Gfn::Run(1),
@@ -370,8 +372,8 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         (
             "large-map-refusals",
             run(vec![
-                CreatePartition,
-                CreatePartition,
+                CREATE,
+                CREATE,
                 map_large(c1, Gfn::Low(0x201), Frame::Large(2), READ_WRITE),
                 map_large(c1, Gfn::Run(1), ram(0x401), READ_WRITE),
                 map_large(c1, Gfn::Top(0), Frame::Large(2), READ_WRITE),
@@ -393,7 +395,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             Input {
                 boot_pool: 1,
                 ..run(vec![
-                    CreatePartition,
+                    CREATE,
                     large_page(c1),
                     deposit(&[0x20]),
                     large_page(c1),
@@ -403,8 +405,8 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         (
             "large-protect-refusals",
             run(vec![
-                CreatePartition,
-                CreatePartition,
+                CREATE,
+                CREATE,
                 large_page(c1),
                 map(c1, 0x400, &[0x20], READ_WRITE),
                 protect_large(c1, Gfn::Low(0x201), READ_EXECUTE),
@@ -418,8 +420,8 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         (
             "large-unmap-of-4k-pages",
             run(vec![
-                CreatePartition,
-                CreatePartition,
+                CREATE,
+                CREATE,
                 map(c1, 0x200, &[0x20], READ_WRITE),
                 map(c1, 0x3ff, &[0x21], READ_WRITE),
                 map(c1, 0x400, &[0x22], READ_WRITE),
@@ -438,7 +440,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         (
             "retype-root",
             run(vec![
-                CreatePartition,
+                CREATE,
                 retype(0, false),
                 retype(7, true),
                 full(true, false),
@@ -453,7 +455,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             Input {
                 boot_pool: 1,
                 ..run(vec![
-                    CreatePartition,
+                    CREATE,
                     full(true, false),
                     deposit(&[0x400]),
                     full(false, false),
@@ -465,7 +467,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         (
             "root-ram",
             run(vec![
-                CreatePartition,
+                CREATE,
                 map(c1, 0x10, &[0x30], READ_WRITE),
                 RootRam { frame: ram(0x30) },
                 RootRam { frame: ram(0x31) },
@@ -485,6 +487,43 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
                 },
             ]),
         ),
+        (
+            "stage-b",
+            Input {
+                stage_b: true,
+                ..run(vec![
+                    CREATE_B,
+                    CREATE,
+                    set(c1, 0x1000),
+                    get(c1, Property::TscOffset),
+                    map(c1, 0x10, &[0x10], READ_WRITE),
+                    protect(c1, 0x10, 1, READ),
+                    unmap(c1, 0x10, 1),
+                    FinalizePartition { p: c1 },
+                    DeletePartition { p: c1 },
+                    // The freed slot takes a stage B child again.
+                    CREATE_B,
+                    DeletePartition { p: c2 },
+                ])
+            },
+        ),
+        (
+            "stage-a-refuses-the-flag",
+            // One slot for a child, and an empty pool: the flag fails before the pool, then before
+            // the cap.
+            Input {
+                slots: 1,
+                boot_pool: 0,
+                ..run(vec![
+                    CREATE_B,
+                    CREATE,
+                    deposit(&[0x20]),
+                    CREATE,
+                    CREATE_B,
+                    CREATE,
+                ])
+            },
+        ),
     ]
 }
 impl Input {
@@ -494,6 +533,7 @@ impl Input {
         out.u8(self.slots);
         out.u8(self.capacity);
         out.u8(self.boot_pool);
+        out.bool(self.stage_b);
         out.items(&self.calls, Call::encode);
         out.0
     }
@@ -505,7 +545,10 @@ impl Call {
     fn encode(&self, out: &mut Encoder) {
         let variant = |out: &mut Encoder, index| out.variant(index, Self::VARIANTS);
         match self {
-            Call::CreatePartition => variant(out, 0),
+            Call::CreatePartition { apic } => {
+                variant(out, 0);
+                out.bool(*apic);
+            }
             Call::GetPartitionProperty { p, property } => {
                 variant(out, 1);
                 p.encode(out);

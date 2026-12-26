@@ -30,8 +30,8 @@ pub open spec fn interrupt_kind(t: u32) -> Option<InterruptKind> {
     }
 }
 
-/// The `0303h` input page, independently of whether that call code is enabled. Unknown types,
-/// reserved bits and a nonzero VTL are malformed; `input_valid` checks a recognized request.
+/// The `0303h` input page: the partition and the request that it names. Unknown types, reserved
+/// bits and a nonzero VTL are malformed; `input_valid` checks a recognized request.
 pub open spec fn virtual_interrupt(p: Seq<u8>) -> Option<(PartitionId, InterruptRequest)> {
     let c = le_u64(p, 8);
     if c & interrupt_control::RESERVED != 0 || le_u32(p, 28) != 0 {
@@ -61,6 +61,8 @@ pub open spec fn form(code: nat) -> Option<Form> {
         Some(Form::Simple { output: true })
     } else if code == value(ASSERT_INTERRUPT) {
         Some(Form::Simple { output: false })
+    } else if code == value(ASSERT_VIRTUAL_INTERRUPT) {
+        Some(Form::Simple { output: true })
     } else {
         None
     }
@@ -70,7 +72,9 @@ pub open spec fn form(code: nat) -> Option<Form> {
 /// A translation takes a guest-virtual page number and the checks; it walks with the register
 /// page's dirty fields in place of hv's copy, so a reserved dirty bit fails it as it fails the calls
 /// that read registers, and it reads the child's memory as `i.guest` holds it. An NMI has vector 2
-/// in the model, as in the TLFS pending-interruption format.
+/// in the model, as in the TLFS pending-interruption format. AssertVirtualInterrupt is the call that
+/// its input page names (`virtual_interrupt`), and an input page that doesn't decode is an invalid
+/// parameter.
 pub open spec fn decode(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);
@@ -89,6 +93,11 @@ pub open spec fn decode(s: State, i: Inputs) -> Hypercall {
                     memory: i.guest,
                 },
             )
+        }
+    } else if code(i.rcx) == value(ASSERT_VIRTUAL_INTERRUPT) {
+        match virtual_interrupt(p) {
+            Some((partition, q)) => simple(q.call(partition)),
+            None => invalid(i),
         }
     } else {
         let kind = le_u32(p, 12);

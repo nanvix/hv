@@ -25,9 +25,9 @@ use hv_spec::abi::decode::vp::{
 };
 use hv_spec::abi::decode::{self, Inputs, header_vp, le_u32, malformed, value};
 use hv_spec::abi::encode::register_values;
-use hv_spec::abi::{register_value_valid, reset_value, value_valid as abi_value_valid};
+use hv_spec::abi::{held, register_value_valid, reset_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::env::{runs_settle, vps_run};
+use hv_spec::env::vps_run;
 use hv_spec::exit::keeps_page;
 use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::partition::{in_setup, tsc_offset_property};
@@ -38,6 +38,7 @@ use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, RegId, Regs};
 use hv_spec::state::{Activity, State, Vp};
+use hv_spec::system::lock::runs_settle;
 use vstd::prelude::*;
 
 use super::super::proofs::{
@@ -46,13 +47,13 @@ use super::super::proofs::{
 use crate::dispatch::spec::{assoc_at, status};
 use crate::partition::vp::page::dirty_name;
 use crate::partition::vp::spec::{
-    apic_checks, apic_lists, apic_registers, hold_failed, lists, names_of, pairs_valid, refreshed,
-    regs_of, set_registers, taken, valid_all,
+    apic_checks, apic_lists, apic_registers, hold_failed, names_of, pairs_valid, refreshed,
+    regs_of, set_registers, settable, taken, valid_all,
 };
 use crate::partition::{Error, Reason, TSC_OFFSET};
 use crate::ports::Vps;
 use crate::ports::fold::lemma_folded;
-use crate::ports::spec::{apic_fold, record_regs, stage_b_name};
+use crate::ports::spec::{apic_fold, apic_name, record_regs, stage_b_name};
 use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, TSC};
 
 verus! {
@@ -253,7 +254,7 @@ pub(super) proof fn lemma_get_registers_failed(
 
 /// The `pairs` that `set_registers_pairs` read from input page `p` in `pre` for a VP of a stage A
 /// partition, the first ones of `all`, which name the VP's registers there, are what the table's
-/// `set_vp_registers` takes (`lists`), and they give the page's `RegisterAssoc`s.
+/// `set_vp_registers` takes (`settable`), and they give the page's `RegisterAssoc`s.
 pub(super) proof fn lemma_set_registers_lists<V: Vps>(
     pre: State,
     p: Seq<u8>,
@@ -285,7 +286,7 @@ pub(super) proof fn lemma_set_registers_lists<V: Vps>(
             let pairs = all.take(le_u32(p, 12) as int);
             &&& tsc_register() == TSC as nat
             &&& tsc_offset_property() == TSC_OFFSET as nat
-            &&& lists::<V>(pairs, Seq::empty())
+            &&& settable::<V>(pairs, Seq::empty())
             &&& forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n)
             &&& pairs.len() == le_u32(p, 12)
             &&& forall|j: int| 0 <= j < pairs.len() ==> #[trigger] pairs[j] == assoc_at(p, j)
@@ -298,7 +299,9 @@ pub(super) proof fn lemma_set_registers_lists<V: Vps>(
     vp_proofs::lemma_assocs(p, all, le_u32(p, 12) as nat);
     vp_proofs::lemma_vp_registers_named(pre, header_vp(p), kept, false);
     assert forall|k: int| 0 <= k < pairs.len() implies V::known(#[trigger] pairs[k].0 as nat)
-        || page_registers().contains(pairs[k].0 as nat) by {
+        || page_registers().contains(pairs[k].0 as nat) || held::names().contains(
+        pairs[k].0 as nat,
+    ) by {
         assert(pairs[k] == assoc_at(p, k));
     }
     assert forall|n: nat| dirty_name(n) implies #[trigger] V::known(n) by {
@@ -608,8 +611,7 @@ pub(super) proof fn lemma_apic_set_lists<V: Vps>(pre: State, p: Seq<u8>, all: Se
     vp_proofs::lemma_assocs(p, all, le_u32(p, 12) as nat);
     assert forall|k: int| 0 <= k < pairs.len() implies stage_b_name(#[trigger] pairs[k].0 as nat)
         && (V::known(pairs[k].0 as nat) || page_registers().contains(pairs[k].0 as nat)
-        || pairs[k].0 == register_name::APIC_BASE.0 || pairs[k].0
-        == register_name::INITIAL_APIC_ID.0) by {
+        || apic_name(pairs[k].0 as nat)) by {
         assert(pairs[k] == assoc_at(p, k));
     }
     assert forall|n: nat| dirty_name(n) implies #[trigger] V::known(n) by {

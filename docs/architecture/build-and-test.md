@@ -76,8 +76,9 @@ flowchart TB
 - Nesting needs QEMU's in-kernel APIC, the default under WHPX, so there's no split irqchip, and with it no
   interrupt remapping: `intel-iommu` does DMA remapping only.
 - QEMU's DMAR lists explicit device scopes, with no INCLUDE_PCI_ALL unit, so QEMU runs set hv's development-only
-  override of the catch-all check ([boot](boot.md#vt-d-first)); and its VT-d keeps a single fault record. Real
-  hardware may differ in both.
+  override of the catch-all check ([boot](boot.md#vt-d-first)); and its VT-d keeps a single fault record, so hv's
+  polling of several records runs only in hv-iommu's host tests, on a simulated unit. Real hardware may differ in
+  both.
 - QEMU's instruction emulator can't handle MMX, SSE, or AVX accesses to MMIO, so hv and its test payloads use
   scalar MMIO accesses.
 - QEMU's software emulator (TCG) can't emulate VT-x, so scenarios that need VT-x run under WHPX. Scenarios that
@@ -112,8 +113,8 @@ A scenario passes when its markers appear in the serial logs and QEMU exits with
 timeout. A test ends a run by writing a value to the exit device's I/O port, and QEMU then exits with
 `(value << 1) | 1`. xtask builds the ESP image itself, and attaches the root disk built in the container. The same
 definition runs under WHPX on the development host, under TCG when the scenario doesn't need VT-x, or under KVM
-(`--accel kvm`), as in the KVM lane ([CI](../ci.md#the-kvm-lane)), where its `kvm-timeout-secs` and
-`[esp.kvm-files]` apply.
+(`--accel kvm`), as in the KVM lane ([CI](../ci.md#the-kvm-lane)), where its `kvm-timeout-secs`,
+`[esp.kvm-files]`, and `[serial] kvm-skip` apply.
 
 ## Disk layouts and images
 
@@ -163,17 +164,44 @@ flowchart LR
   ([root-side software](root-software.md#deployment)). The `image-minimal` scenario boots the minimal child under
   plain QEMU, without hv.
 - **Child scenarios** (`linux-child`): `child-linux`, `child-linux-smp`, `child-azurelinux`, and
-  `child-linux-concurrent`, which runs three minimal children at once, run under WHPX only, since a child needs hv and
-  hv needs VT-x. The root's command line starts the scenario's script as a service, which checks for `/dev/hv` and
-  OpenVMM, then creates and starts each child through `hvctl`, whose service for the partition runs OpenVMM
+  `child-linux-concurrent`, which runs three minimal children at once, need VT-x: they run under WHPX on an Intel
+  development host, and all but `child-azurelinux` in the KVM lane's image list ([CI](../ci.md#the-kvm-lane)).
+  So does `children-4x` (`child-tests`), whose four minimal children each power off on their own while all four run.
+  `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
+  Their children run in stage B (`vlapic-hv`), OpenVMM's default, where hv keeps their local APICs, and each run fails
+  at once on an hv that doesn't report stage B. Without the HV#1 interface, Linux reaches its APICs through the xAPIC
+  page, which hv serves, and ticks on their own timers, in TSC-deadline mode. The two children of
+  `child-linux-apic-timer`, which runs as they do, tick in the timers' one-shot and periodic modes (#2803). With the
+  interface, as in `child-linux-hv1` and `child-azurelinux`, Linux uses the x2APIC MSRs and the synthetic timers.
+  `child-azurelinux-xapic` boots `child-azurelinux`'s child without x2APIC mode, so that its firmware and its kernel use
+  the page (#2918). Of `child-linux-concurrent`'s three children, one runs in stage A.
+  `child-linux-smp-stagea`, `child-linux-hv1-stagea` and `child-azurelinux-stagea` run those children in stage A, with
+  OpenVMM keeping their local APICs, so that stage A keeps scenarios of its own (#2052). On the KVM lane's Intel jobs, a
+  dispatch must name the last two, as it must `child-azurelinux` and `child-azurelinux-xapic`.
+  All of these but `child-linux-concurrent` and `children-4x` have a twin with the root under SVM, `svm-` before the
+  name, under WHPX on an AMD host and on the KVM lane's AMD jobs. The root's command line starts the
+  scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and starts each child through
+  `hvctl`, whose service for the partition runs OpenVMM
   ([partitions as services](root-software.md#partitions-as-services)). The script relays each child's console to the
   root's, after the partition's name, and ends the run through the exit device: after the children's markers, or with
   a line that says what failed. The minimal child comes from hv's ESP; the Azure Linux child's disk is attached as one
   more disk, which the root's OpenVMM gives the child as a VMBus SCSI disk. The run's memory must hold the root and
   its children.
 - **Children's isolation scenarios** (`child-tests`) are starting, with those that need no Linux child: churning
-  through partitions' lifecycles without leaking a frame, and refusing cross-partition probes, malformed calls, and
-  invalid VP state while hv stays healthy.
+  through partitions' lifecycles without leaking a frame, refusing cross-partition probes, malformed calls, and
+  invalid VP state while hv stays healthy, and restarting a partition whose guest resets, up to its manifest's limit
+  (`child-restart`, [partitions as services](root-software.md#partitions-as-services)).
+- **What a VMM sends its child,** NMIs and level-triggered interrupts (`child-tests`): `child-events` runs two children
+  at once under OpenVMM, one in each stage of the child's local APIC ([vLAPIC](vlapic.md#the-contract-with-the-vmm)),
+  and `svm-child-events` does so with the root under SVM. OpenVMM boots both from the root test payloads' image, which
+  waits exactly as each check needs, where a Linux child has work of its own. The payload asks for each event on its
+  console, and the scenario's script types the command that sends it at OpenVMM's console. Both are on the KVM lane's
+  image lists.
+- **Snapshots of children** (`child-tests`): `child-linux-snapshot` has OpenVMM save two running Linux children, one in
+  each stage, and restore them in a new process, where each must go on from where it was (#2980).
+  `child-snapshots` does it to bare-metal children, at random moments, while an INIT, a SIPI or an interrupt waits for
+  one of their CPUs: none of these may get lost. Each has a twin with the root under SVM, `svm-` before the name. All
+  are on the KVM lane's image lists.
 
 ## CI topology
 
@@ -207,6 +235,7 @@ flowchart LR
     NIGHT --> LANE
     LA -. "RPMs and<br/>minimal child" .-> LANE
     PR -. "dispatched from<br/>its branch" .-> LANE
+    PR -. "dispatched from<br/>its branch" .-> STAB
     SC -. "results reported<br/>in the PR body" .-> PR
     LANE -. "runs cited<br/>in the PR body" .-> PR
 ```
@@ -225,7 +254,10 @@ flowchart LR
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
-  instance per function, so that a proof that passes by luck shows up.
+  instance per function, so that a proof that passes by luck shows up, and fails for a query above 80% of its crate's
+  budget, so that one with little to spare does too. It also lists the proofs whose margins swing between those runs.
+  Dispatched on a pull request's branch, it makes one table of the proofs' margins there and at the branch's base
+  ([CI](../ci.md#a-branchs-proof-margins)).
 - Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all, or a minute each past 20 targets
   ([fuzzing](#fuzzing)). No pull request runs them.
 - The PR workflow runs the scenarios above under TCG, which need neither VT-x nor a Linux image. Those that need VT-x
@@ -276,7 +308,11 @@ no executable form, so a target checks the outcomes that the documentation state
   The doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and
   assert the preconditions that each port's specification gives the verified code. hv-iommu's target takes the
   IVRS as hv does at boot, and checks the SysMgt that its device entries give each DeviceID, of which only the bound
-  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)).
+  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)). The MOV decoder's target
+  compares hv's decoder, which is proven to match hv-hwspec's model of MOV, with iced-x86, a disassembler that
+  shares nothing with it: hv finds the same MOV, or refuses the bytes for one of the readings in which the model is
+  stricter than a processor. Its tests compare the two after every pair of prefixes and every REX prefix, on every
+  form of the memory operand, so `cargo xtask test` does too when hv-guest or hv-hwspec changes.
 
 ## Bare-metal runs
 
@@ -328,8 +364,8 @@ flowchart LR
 - **`hv-bm-format`** holds the formats that hvloader writes and the runner, the replay, and the report read: the
   boot's record (`bootinfo.bin`) and the log region's copy (`prevlog.bin`).
 
-Still being built: hvloader's record of what hv gets, its arming of the watchdog, which leaves a machine that hangs
-before Linux starts without a reset until it lands, and the report's later parts. The rest is on main.
+All of this is on main. But hvloader starts none of the stick's stages without the watchdog, and knows only the
+ICH9's. So on a newer chipset, it powers the machine off instead (#2072).
 
 ## Design rationale
 

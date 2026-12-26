@@ -8,6 +8,7 @@ use hv_abi_verus::policy::{
     REFERENCE_TIME_MSRS,
 };
 use hv_hwspec::lapic::mode::power_up;
+use hv_hwspec::lapic::timer::count_power_up;
 use hv_partition::ports::spec::{keeps_page_of, keeps_tsc_page_of};
 use hv_spec::abi::apic::{APIC_DFR, APIC_LDR, defaults, stored, x2apic};
 use hv_spec::abi::reg;
@@ -15,15 +16,17 @@ use hv_spec::hypercall::InterruptKind;
 use hv_spec::hypercall::fast_path::{msrs as fast_path_msrs, page_msrs};
 use hv_spec::hypercall::interrupt::{addressed, fits, named};
 use hv_spec::hypercall::partition::default_msrs;
+use hv_spec::hypercall::partition::proofs::lemma_default_msrs_hypervisor;
 use hv_spec::prim::{Frame, RegId, VpIndex};
 use hv_spec::state::{CpuidKey, Partition};
-use hv_virt::caps::Caps;
 use hv_vlapic::regs::VERSION;
 use hv_vlapic::vlapic::Destination;
 
 use super::policy::Limits;
 use super::regs::spec::{agrees, lemma_agrees, value};
-use super::spec::{agrees_side, below, distinct, frame_set, has_frame, side_view, side_wf};
+use super::spec::{
+    agrees_side, below, distinct, frame_set, has_frame, parks_parkable, side_view, side_wf,
+};
 use super::xsave::spec::{lemma_table_ok, table_ok};
 use super::*;
 use crate::apic::regs::setup;
@@ -215,7 +218,7 @@ pub proof fn lemma_default_keeps_no_page()
     ensures
         !keeps_page_of(None),
 {
-    reveal(default_msrs);
+    lemma_default_msrs_hypervisor();
     lemma_page_msrs();
     assert(page_msrs().contains(MSR_GUEST_OS_ID as nat));
     assert(!default_msrs().contains(MSR_GUEST_OS_ID as nat));
@@ -244,7 +247,7 @@ pub proof fn lemma_default_keeps_no_tsc_page()
     ensures
         !keeps_tsc_page_of(None),
 {
-    reveal(default_msrs);
+    lemma_default_msrs_hypervisor();
     lemma_tsc_page_msrs();
     assert(fast_path_msrs(4).contains(MSR_TIME_REF_COUNT as nat));
     assert(!default_msrs().contains(MSR_TIME_REF_COUNT as nat));
@@ -274,15 +277,31 @@ pub proof fn lemma_limits_kept<B: ControlBlock>(rec: Record<B>, limits: Limits)
 }
 
 /// `Record::parkable` doesn't read a record's APIC side, which the port keeps there in setup and
-/// FinalizePartition moves out of the record into the VP's slot.
-pub proof fn lemma_side_moved<B: ControlBlock, M: Records<Record<B>>>(
+/// FinalizePartition moves out of the record into the VP's slot, so `M` deems a record parked with
+/// any side when it does with its own (`spec::parks_parkable`).
+pub proof fn lemma_side_moved<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: Record<B>,
     side: Option<Local>,
-    caps: Caps,
 )
+    requires
+        parks_parkable::<B, M>(),
     ensures
-        (Record { side, ..rec }).parkable::<M>(caps) == rec.parkable::<M>(caps),
+        forall|k: nat, t: nat| #[trigger]
+            M::parked(k, t, Record { side, ..rec }) == M::parked(k, t, rec),
 {
+    reveal(parks_parkable);
+}
+
+/// `M` deems `rec` parked under a tag exactly when it's parkable under it
+/// (`Record::parked_under`), which `spec::parks_parkable` keeps opaque.
+pub proof fn lemma_parked<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(rec: Record<B>)
+    requires
+        parks_parkable::<B, M>(),
+    ensures
+        forall|k: nat, t: nat| #[trigger]
+            M::parked(k, t, rec) == rec.parked_under::<M>(M::caps(), k, t),
+{
+    reveal(parks_parkable);
 }
 
 /// `agrees` and `table_ok` don't read a record's APIC side either.
@@ -313,6 +332,7 @@ pub proof fn lemma_side_wf_kept(l: Local, m: Local, apic: bool, p: nat)
     requires
         side_wf(Some(l), apic, p),
         m.vlapic@.1 == l.vlapic@.1,
+        m.count@ == l.count@ && m.rate == l.rate,
         m.nmi == l.nmi,
         m.events@ == l.events@,
         m.init == l.init,
@@ -334,9 +354,10 @@ pub proof fn lemma_view_created(index: u32, l: Local)
         },
         l.vlapic@.1 == power_up(index, VERSION),
         l.vlapic@.2 == 0,
+        l.count@ == count_power_up(),
         l.activity is Active,
     ensures
-        side_view(defaults(index as nat), hv_spec::state::Activity::Active, Some(l)),
+        side_view(defaults(index as nat, l.rate as nat), hv_spec::state::Activity::Active, Some(l)),
 {
     reveal(side_view);
     setup::lemma_power_up(index, view_of(Some(l))->Some_0);
@@ -381,6 +402,8 @@ pub proof fn lemma_view_disarmed(regs: Regs, activity: hv_spec::state::Activity,
         m.vlapic@.0 == l.vlapic@.0,
         m.vlapic@.1 == l.vlapic@.1,
         m.vlapic@.2 == 0,
+        m.count@ == l.count@,
+        m.rate == l.rate,
         m.activity == l.activity,
     ensures
         side_view(regs.insert(reg(name::TSC_DEADLINE), 0), activity, Some(m)),
@@ -733,6 +756,70 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             j,
         ) by {}
         Self::lemma_bounds_kept(before, after);
+    }
+
+    /// The port keeps the right to write each partition slot's words when it keeps the rights, its
+    /// slots, and the directory, and its words are the directory's while it keeps them, too.
+    pub(super) proof fn lemma_writers_kept(before: Self, after: Self)
+        requires
+            before.writers_wf(),
+            after.writers == before.writers,
+            after.phases@.len() == before.phases@.len(),
+            after.directory == before.directory,
+        ensures
+            after.writers_held(),
+            after.offsets@ == before.offsets@ && after.pages@ == before.pages@
+                ==> after.writers_wf(),
+    {
+    }
+
+    /// The port's words are the directory's again after a write of partition slot `p`'s words
+    /// that leaves the port's own (`Directory::set_words`), when the port keeps the rest.
+    pub(super) proof fn lemma_words_written(before: Self, after: Self, p: nat)
+        requires
+            before.writers_wf(),
+            after.writers_held(),
+            after.phases@.len() == before.phases@.len(),
+            after.writers@[p].value() == after.words(p),
+            forall|q: nat|
+                q != p && q < after.phases@.len() ==> #[trigger] after.writers@[q]
+                    == before.writers@[q] && after.words(q) == before.words(q),
+        ensures
+            after.writers_wf(),
+    {
+        assert forall|q: nat| q < after.phases@.len() implies #[trigger] after.writers@[q].value()
+            == after.words(q) by {
+            if q != p {
+                assert(after.writers@[q] == before.writers@[q] && after.words(q) == before.words(
+                    q,
+                ));
+            }
+        }
+    }
+
+    /// The port's flags of the pages that hv keeps and its rights to write the partition slots stay
+    /// valid while they, the MSR policies, the phases, and the directory stay. A change to a VP's
+    /// entry or view alone keeps all of these, and the lemma spells that out, so that the proof of
+    /// the port's `wf` after such a change doesn't hang on the solver's search (#2487).
+    pub(super) proof fn lemma_keeps_writers_kept(before: Self, after: Self)
+        requires
+            before.keeps_wf(),
+            before.writers_wf(),
+            after.keeps@ == before.keeps@,
+            after.msrs@ == before.msrs@,
+            after.writers == before.writers,
+            after.phases@.len() == before.phases@.len(),
+            after.offsets@ == before.offsets@,
+            after.pages@ == before.pages@,
+            after.directory == before.directory,
+        ensures
+            after.keeps_wf(),
+            after.writers_wf(),
+    {
+        assert forall|p: int| 0 <= p < after.keeps@.len() implies #[trigger] after.keeps@[p]
+            == keeps_of(after.policy_of(p as nat)) by {
+            assert(before.keeps@[p] == keeps_of(before.policy_of(p as nat)));
+        }
     }
 
     /// The invariant holds after a new VP `i` of partition `p`, in setup, gets an entry that agrees

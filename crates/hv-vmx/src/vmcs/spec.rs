@@ -8,16 +8,20 @@
 //! the processor that runs it (`adopted`).
 
 use hv_hwspec::bits::{bit, mask};
+use hv_hwspec::regs::{Reg, entry_loads, exit_overwrites, exit_saves};
 use hv_hwspec::vmx::caps::{
     VmxCaps, canonical, cr0_fixed_ok, cr3_ok, cr4_fixed_ok, efer_ok, pat_ok,
 };
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::CR0_NW_CD;
+use hv_virt::block::spec::IA32_SPEC_CTRL;
 use vstd::prelude::*;
 
 use super::PROC_CHOSEN;
-use crate::caps::{PROC2_NATIVE, PROC2_USER_WAIT};
+use crate::caps::{PROC2_ENCLS, PROC2_NATIVE, PROC2_USER_WAIT};
+use crate::run::soft_spec::{general, soft};
+use crate::view::spec::in_mode;
 
 verus! {
 
@@ -95,24 +99,35 @@ pub open spec fn real_mode(caps: VmxCaps, g: VmcsGuest) -> bool {
     &&& g.interruptibility == 0 || (g.interruptibility == 0x10 && caps.sgx)
 }
 
-/// The native-instruction controls (`PROC2_NATIVE`) that an entry takes where the processor
-/// allows them: user wait and pause only if `user_wait` (`PROC2_USER_WAIT`), as the root's blocks
-/// have it and children's don't (`Block::child`).
-pub open spec fn native(user_wait: bool) -> u64 {
-    if user_wait {
+/// The secondary controls beyond hv's own that an entry takes where the processor allows them: ENCLS
+/// exiting (`PROC2_ENCLS`), and the native-instruction controls (`PROC2_NATIVE`), of which a child's
+/// block, not a root VP's (`root_vp`), leaves user wait and pause off (`PROC2_USER_WAIT`,
+/// `Block::child`).
+pub open spec fn optional(root_vp: bool) -> u64 {
+    PROC2_ENCLS | if root_vp {
         PROC2_NATIVE
     } else {
         PROC2_NATIVE & !PROC2_USER_WAIT
     }
 }
 
+/// The EPT pointer with which hv enters under nested root `root`: that root, with write-back memory
+/// and a walk of four levels, or 0, which no VM entry takes, where the root isn't a page's address.
+pub open spec fn ept_pointer(root: u64) -> u64 {
+    if root & 0xfff == 0 {
+        root | 0x1e
+    } else {
+        0
+    }
+}
+
 /// The controls with which a block whose controls are `c`, with nested root `root` and VP tag
 /// `tag`, enters on a processor with capabilities `caps` (`vmcs::adopt`):
-/// - what the processor forces on and what hv always sets, with the native-instruction controls
-///   that the processor allows, as `vmcs::controls` builds them, but user wait and pause only
-///   if `user_wait`, as the root's blocks have it and children's don't (`native`). That choice is
-///   the block's, not its controls': they lack user wait and pause after an entry on a processor
-///   that doesn't allow them;
+/// - what the processor forces on and what hv always sets, with the optional secondary controls
+///   that the processor allows, as `vmcs::controls` builds them, but user wait and pause only if
+///   `root_vp`, as the root's blocks have it and children's don't (`optional`). That choice is the
+///   block's, not its controls': they lack the control after an entry on a processor that doesn't
+///   allow it;
 /// - the exits and windows that the block chose: pin-based bits 0, 3, and 5, the primary
 ///   controls in `PROC_CHOSEN`, CR8-load and CR8-store exiting together, as hv-virt's CR8 exits
 ///   (`view::spec::intercepts`), and WBINVD exiting;
@@ -123,7 +138,7 @@ pub open spec fn adopted(
     c: VmcsControls,
     root: u64,
     tag: u64,
-    user_wait: bool,
+    root_vp: bool,
 ) -> VmcsControls {
     VmcsControls {
         pin: ((caps.pinbased & 0xffff_ffff) | (c.pin as u64 & 0x29)) as u32,
@@ -133,7 +148,7 @@ pub open spec fn adopted(
         } else {
             0
         })) as u32,
-        proc2: ((caps.procbased2 & 0xffff_ffff) | 0xa2 | (native(user_wait) & (caps.procbased2
+        proc2: ((caps.procbased2 & 0xffff_ffff) | 0xa2 | (optional(root_vp) & (caps.procbased2
             >> 32)) | (c.proc2 as u64 & 0x40)) as u32,
         exit: ((caps.exit & 0xffff_ffff) | 0x3c_0204) as u32,
         entry: ((caps.entry & 0xffff_ffff) | 0xc004) as u32,
@@ -143,17 +158,47 @@ pub open spec fn adopted(
         } else {
             0
         },
-        eptp: if root & 0xfff == 0 {
-            root | 0x1e
-        } else {
-            0
-        },
+        eptp: ept_pointer(root),
         tsc_multiplier: 0,
         exit_msr_store_count: 0,
         exit_msr_load_count: 0,
         entry_msr_load_count: 0,
         ..c
     }
+}
+
+/// Some entry of hv's may take controls `e`: `adopted`'s, with the IA-32e mode control that the
+/// guest's IA32_EFER sets. Every entry's are among them (`proofs::lemma_entry_controls`). hv enters
+/// only with those that hv-hwspec's models cover (`controls_modeled`): its entry checks refuse the
+/// others, such as the ones that load IA32_PERF_GLOBAL_CTRL.
+pub open spec fn entered(e: VmcsControls) -> bool {
+    exists|caps: VmxCaps, c: VmcsControls, root: u64, tag: u64, root_vp: bool, efer: u64|
+        e == #[trigger] in_mode(adopted(caps, c, root, tag, root_vp), efer)
+}
+
+/// VMX's transitions switch register `r` by themselves, with any controls that hv enters with: each
+/// VM entry loads the guest's value from the guest-state area, and each VM exit saves it there, and
+/// then overwrites it with hv's.
+pub open spec fn transitions_switch(r: Reg) -> bool {
+    forall|e: VmcsControls| #[trigger]
+        entered(e) ==> entry_loads(e, r) && exit_saves(e, r) && exit_overwrites(e, r)
+}
+
+/// VMX's transitions leave register `r` alone, with any controls that hv enters with.
+pub open spec fn transitions_spare(r: Reg) -> bool {
+    forall|e: VmcsControls| #[trigger]
+        entered(e) ==> !entry_loads(e, r) && !exit_saves(e, r) && !exit_overwrites(e, r)
+}
+
+/// The registers that hv-vmx's own code switches around VMX's transitions, where `spec_ctrl` says
+/// whether hv switches IA32_SPEC_CTRL: in the entry and exit stubs (`hv_intrinsics::vmx`'s
+/// `vm_enter` and `vm_exit`), the general registers but RSP, and IA32_SPEC_CTRL; and in `run`, the
+/// soft registers, CR2, DR0 to DR3, and DR6. That it does so, `run`'s contract says: of
+/// IA32_SPEC_CTRL in `soft_spec::ran_as`, and of the others in `soft_spec::switched`.
+pub open spec fn code_switches(r: Reg, spec_ctrl: bool) -> bool {
+    ||| soft(r)
+    ||| general(r)
+    ||| r == Reg::Msr(IA32_SPEC_CTRL) && spec_ctrl
 }
 
 } // verus!

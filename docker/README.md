@@ -114,12 +114,13 @@ inside the build container. `cargo xtask images` therefore runs three steps, aft
    `/cache/images/config`.
 2. The Image Customizer (`azurelinux.image-customizer`, pinned by digest), once for every
    `images/azurelinux/<name>.yaml`, into `/cache/images/<name>.raw`. It sees only the cache volume
-   and installs `kernel-hv` from `/cache/rpms` (it indexes that directory in place, so it must be
-   writable). Its container takes the build container's name, so no other build of the checkout
-   runs meanwhile, and its telemetry is off. On a Linux host, it also gets the host's `/dev`
-   (`-v /dev:/dev`, as the Image Customizer's documentation runs it): a privileged container's
-   `/dev` holds the host's devices as they were when it started, so the partitions of the loop
-   devices that it attaches would never show there. Docker Desktop's builds find them without it:
+   and installs `kernel-hv` from `/cache/rpms`, or from `/cache/images/rpms` with `--rpms` (it
+   indexes that directory in place, so it must be writable). Its container takes the build
+   container's name, so no other build of the checkout runs meanwhile, and its telemetry is off.
+   On a Linux host, it also gets the host's `/dev` (`-v /dev:/dev`, as the Image Customizer's
+   documentation runs it): a privileged container's `/dev` holds the host's devices as they were
+   when it started, so the partitions of the loop devices that it attaches would never show
+   there. Docker Desktop's builds find them without it:
 
    ```powershell
    docker run --rm --privileged --name hv-build-<checkout> -v hv-cache-<checkout>:/cache `
@@ -150,7 +151,7 @@ child from another build, such as the `linux-artifacts` workflow's artifact (doc
 
 | Option | Effect |
 |---|---|
-| `--rpms <dir>` | The Image Customizer installs hv's packages from the RPMs in `<dir>`, such as the artifact's `rpms\`, which it sees as `/rpms`, instead of `/cache/rpms`, so `stage` doesn't check that `rpms` has run: `images` checks that `<dir>` holds RPMs. The Image Customizer indexes `<dir>` in place too, so `<dir>` must be writable |
+| `--rpms <dir>` | The Image Customizer installs hv's packages from the RPMs in `<dir>`, such as the artifact's `rpms\` as-is, `repodata\` included, instead of from `/cache/rpms`, so `stage` doesn't check that `rpms` has run: `images` checks that `<dir>` holds RPMs. `stage` sees `<dir>` read-only as `/rpms` and copies its `*.rpm` into a fresh `/cache/images/rpms`, which the Image Customizer indexes in place, so `<dir>` stays untouched |
 | `--minimal <dir>` | `finish` removes the old `minimal\`, which the container's root may own, instead of building the minimal child, and `images` then publishes `<dir>`'s `vmlinuz` and `initramfs.img` as `minimal\`. It reads them before the build, so `<dir>` may be `minimal\` itself |
 | `--minimal-only` | Builds only the minimal child, into `minimal\`, without the base image or the Image Customizer, so that a build of the RPMs can publish the child with them |
 

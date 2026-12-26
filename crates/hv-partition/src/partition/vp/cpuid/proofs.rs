@@ -3,7 +3,8 @@
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::reg;
-use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, set_cpuid};
+use hv_spec::hypercall::vp::proofs::cpuid::lemma_cpuid_allowed_in;
+use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_allowed_in, cpuid_reset_regs, set_cpuid};
 use hv_spec::hypercall::{Call, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
@@ -65,7 +66,7 @@ pub(super) proof fn lemma_cpuid_of_key(entries: Seq<CpuidEntry>, key: CpuidKey) 
     }
 }
 
-/// SetVpCpuid isn't valid with an entry that hv doesn't accept.
+/// SetVpCpuid isn't valid with an entry that hv doesn't accept in the VP's partition.
 pub(super) proof fn lemma_cpuid_refused(
     s: State,
     v: VpRef,
@@ -74,7 +75,7 @@ pub(super) proof fn lemma_cpuid_refused(
 )
     requires
         table.contains_key(key),
-        !cpuid_allowed(key, table[key]),
+        !cpuid_allowed_in(s.partitions[v.partition].apic, key, table[key]),
     ensures
         !valid(s, Call::SetVpCpuid { vp: v, entries: table }),
 {
@@ -85,19 +86,49 @@ pub(super) proof fn lemma_cpuid_refused(
     }
 }
 
-/// After `k` entries that hv accepts, the reason for the entries that it refuses is the one from
-/// the `k`-th entry on.
-pub(super) proof fn lemma_cpuid_reason(entries: Seq<CpuidEntry>, k: nat)
+/// After `k` entries that hv accepts in a partition of stage `apic`, the reason for the entries
+/// that it refuses is the one from the `k`-th entry on.
+pub(super) proof fn lemma_cpuid_reason(apic: bool, entries: Seq<CpuidEntry>, k: nat)
     requires
         k <= entries.len(),
-        forall|j: int| 0 <= j < k ==> cpuid_allowed(#[trigger] entries[j]@.0, entries[j]@.1),
+        forall|j: int|
+            0 <= j < k ==> cpuid_allowed_in(apic, #[trigger] entries[j]@.0, entries[j]@.1),
     ensures
-        cpuid_reason(entries, 0) == cpuid_reason(entries, k),
+        cpuid_reason(apic, entries, 0) == cpuid_reason(apic, entries, k),
     decreases k,
 {
     if k > 0 {
-        lemma_cpuid_reason(entries, (k - 1) as nat);
-        assert(cpuid_allowed(entries[k - 1]@.0, entries[k - 1]@.1));
+        lemma_cpuid_reason(apic, entries, (k - 1) as nat);
+        assert(cpuid_allowed_in(apic, entries[k - 1]@.0, entries[k - 1]@.1));
+    }
+}
+
+/// Entries that hv accepts in a partition of stage `apic` give a table whose every result it
+/// accepts there, and the VP port accepts too (`cpuid_allowed`).
+pub(super) proof fn lemma_cpuid_accepted(apic: bool, entries: Seq<CpuidEntry>)
+    requires
+        forall|j: int|
+            0 <= j < entries.len() ==> cpuid_allowed_in(
+                apic,
+                #[trigger] entries[j]@.0,
+                entries[j]@.1,
+            ),
+    ensures
+        forall|key: CpuidKey| #[trigger]
+            cpuid_of(entries).contains_key(key) ==> cpuid_allowed_in(
+                apic,
+                key,
+                cpuid_of(entries)[key],
+            ) && cpuid_allowed(key, cpuid_of(entries)[key]),
+{
+    assert forall|key: CpuidKey| #[trigger]
+        cpuid_of(entries).contains_key(key) implies cpuid_allowed_in(
+        apic,
+        key,
+        cpuid_of(entries)[key],
+    ) && cpuid_allowed(key, cpuid_of(entries)[key]) by {
+        let j = lemma_cpuid_of_key(entries, key);
+        lemma_cpuid_allowed_in(apic, key, cpuid_of(entries)[key]);
     }
 }
 

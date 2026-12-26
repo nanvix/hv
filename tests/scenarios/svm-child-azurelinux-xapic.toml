@@ -1,0 +1,60 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-azurelinux-xapic under SVM (#2918; docs/architecture/vlapic.md): the Azure Linux 4 child boots
+# through UEFI from a disk on VMBus, with its APICs in xAPIC mode, as in child-azurelinux-xapic, with
+# the Azure Linux root under SVM in hv's default build, as in svm-child-azurelinux. The accesses to
+# the xAPIC page are nested page faults here. child-azurelinux-xapic's driver case, with its lines and
+# svm-child-azurelinux's for the flush, checks each step.
+#
+# It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking.
+timeout-secs = 900
+debug-exit = 0x72
+svm = true
+smp = 4
+memory-mib = 4096
+# As in child-azurelinux: a NIC, and the child's disk. QEMU runs in target/qemu/svm-child-azurelinux-xapic.
+qemu-args = [
+    "-netdev",
+    "user,id=net0",
+    "-device",
+    "virtio-net-pci,netdev=net0",
+    "-drive",
+    "if=none,id=child,format=raw,file=../../images/child.raw,snapshot=on",
+    "-device",
+    "nvme,serial=hvchild,drive=child",
+]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/azurelinux-xapic.toml' = "tests/scenarios/child-linux/azurelinux-xapic.toml"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-azurelinux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-azurelinux-xapic'\""
+
+[serial]
+com1 = ["hv: root kernel at ", "hv: SVM enabled on 4 of 4 CPUs", "hv: starting the root"]
+# As in child-azurelinux, with the flush's line.
+com2 = [
+    "hv-test: child-azurelinux-xapic: the root booted",
+    "hv-test: child-azurelinux-xapic: /dev/hv is there",
+    "hv-test: child-azurelinux-xapic: hv reports stage B",
+    "hv-test: child-azurelinux-xapic: started azurelinux-xapic",
+    "the partition runs in stage B",
+    "Hyper-V: Using hypercall for remote TLB flush",
+    "TSC deadline timer available",
+    "smp: Brought up 1 node, 2 CPUs",
+    "hv_vmbus: Vmbus version:",
+    "scsi host0: storvsc_host_t",
+    "EXT4-fs (sda2): mounted filesystem",
+    "hv_vmbus: registering driver hv_netvsc",
+    "HV_CHILD_READY: running",
+    "hv-test: child-azurelinux-xapic: azurelinux-xapic runs in stage B",
+    "hv-test: child-azurelinux-xapic: azurelinux-xapic kept its APICs in xAPIC mode",
+    "hv-test: child-azurelinux-xapic: stopped azurelinux-xapic",
+    "hv-test: child-azurelinux-xapic: passed",
+]
