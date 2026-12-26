@@ -375,6 +375,11 @@ pub struct Cpu {
     pub(crate) gate: Option<&'static AtomicU32>,
     /// The mitigations around the processor's guest runs (`set_mitigations`).
     pub(crate) mitigations: Mitigations,
+    /// WRMSR's record of `set_mitigations`' last write of IA32_SPEC_CTRL here, which gave the MSR
+    /// the value that `mitigations` has for it, if there's one.
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    pub(crate) written: Tracked<Option<msr::Written>>,
     /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
     pub(crate) soft: SoftSwitch<CpuRegFile>,
     /// The exit with which the processor's last entry ended unsupported, if an exit reached it
@@ -385,21 +390,34 @@ pub struct Cpu {
 impl Cpu {
     /// Every `Cpu` keeps `processor::spec::cpu_ok`: hv's requirements, capabilities for hv-virt
     /// within its own offer (`share`), and host state that passes the VM-entry checks (`enter`,
-    /// `rehost`).
+    /// `rehost`). And hv wrote the IA32_SPEC_CTRL that its mitigations have, if any, to the MSR
+    /// (`set_mitigations`).
     #[verifier::type_invariant]
     pub open(crate) spec fn inv(&self) -> bool {
-        crate::processor::spec::cpu_ok(
+        &&& crate::processor::spec::cpu_ok(
             self.caps@,
             self.caps.spec_keyid_bits(),
             self.caps.spec_hypervisor(),
             self.shared,
             self.host,
         )
+        &&& spec::wrote(self.written@, self.mitigations.spec_ctrl)
+    }
+
+    /// WRMSR's record of `set_mitigations`' last write of IA32_SPEC_CTRL on the processor, in
+    /// specifications.
+    pub open(crate) spec fn spec_written(&self) -> Option<msr::Written> {
+        self.written@
     }
 
     /// The mitigations around the processor's guest runs, in specifications.
     pub open(crate) spec fn spec_mitigations(&self) -> Mitigations {
         self.mitigations
+    }
+
+    /// The guests' runs on the processor so far, in specifications.
+    pub open(crate) spec fn spec_runs(&self) -> Seq<crate::run::Run> {
+        self.soft.runs()
     }
 
     /// The host state that the processor's VMCSs return to, in specifications.
@@ -532,6 +550,7 @@ impl Cpu {
     pub unsafe fn set_mitigations(&mut self, m: Mitigations)
         ensures
             final(self).spec_mitigations() == m,
+            spec::wrote(final(self).spec_written(), m.spec_ctrl),
             final(self).spec_host() == old(self).spec_host(),
             crate::processor::spec::soft_held(*old(self), *final(self)),
     {
@@ -541,7 +560,10 @@ impl Cpu {
         if let Some(value) = m.spec_ctrl {
             // SAFETY: the caller guarantees that the MSR exists and accepts the value, which hv
             // runs with.
-            unsafe { msr::write(IA32_SPEC_CTRL, value) };
+            let Tracked(w) = unsafe { msr::write(IA32_SPEC_CTRL, value) };
+            // The old value goes before its record does.
+            self.mitigations.spec_ctrl = None;
+            self.written = Tracked(Some(w));
         }
         self.mitigations = m;
     }
@@ -554,7 +576,11 @@ impl Cpu {
     pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: vmx::Switch)
         ensures
             s == spec::switch(self.spec_mitigations(), self.spec_host().ds, child, spec_ctrl),
+            s.spec_ctrl ==> spec::wrote(self.spec_written(), Some(s.host_spec_ctrl)),
     {
+        proof {
+            use_type_invariant(self);
+        }
         let m = self.mitigations;
         let (bhb_outer, bhb_inner) = match m.clear_bhb {
             Some(clear) => clear.loops(),
@@ -675,6 +701,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
                 fill_rsb: false,
                 clear_bhb: None,
             },
+            written: Tracked(None),
             // SAFETY: as the caller guarantees of the `Cpu`, which holds this one.
             soft: SoftSwitch::new(unsafe { CpuRegFile::new() }),
             refused: None,

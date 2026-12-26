@@ -80,7 +80,11 @@ flowchart LR
   hv's, and where its caller says, it writes neither an IOMMU's register nor an MSR. hv can't check that. The firmware
   can promise the part on memory, for the SMIs that software raises, in the ACPI table WSMT, and hv refuses to start
   where it doesn't (#3121). The rest is hv's assumption alone: Microsoft's guidance counts MMIO among what a handler may
-  reach for its caller, and doesn't mention MSRs.
+  reach for its caller, and doesn't mention MSRs. An SMI can also come while hv or a guest runs, whoever raises it. hv
+  assumes that a handler leaves each register that an SMI doesn't save, and that hv or a guest goes on with, as it
+  finds it: CR2, DR0 to DR3, XCR0, the registers that XSAVE manages, and the MSRs that hv switches, such as
+  IA32_SPEC_CTRL and IA32_DEBUGCTL. Both manuals ask that of a handler for what they list (APM Vol. 2 §10.3.5, SDM
+  Vol. 3C §34.4.1).
 - VT-d units on a processor that isn't Intel's are emulated, as QEMU's are, and read hv's tables coherently, through
   the host's caches: the order of CLFLUSH that hv relies on for units that don't snoop is Intel's
   ([boot](architecture/boot.md#amd-vi-first)). hv starts on such a processor only with the development-only
@@ -204,9 +208,9 @@ flowchart LR
   - **A processor that comes back from SMM still blocks NMIs** if it did before, so that a CPU stays in hv's NMI
     handler. Intel's manual says so (SDM Vol. 3C §34.8, §34.14.2), and so do AMD's for its processors (56214-B0 §2.1.12.1.7,
     and those of other families): "NMI masking is restored to the state it was in before entering SMM".
-  - **A handler leaves the other registers that an SMI doesn't save as it finds them:** CR2, DR0 to DR3, the x87 and
-    vector registers, and the MSRs that hv counts on, such as IA32_SPEC_CTRL. Both manuals ask that of it (SDM Vol. 3C
-    §34.4.1, APM Vol. 2 §10.3.5).
+  - **A handler leaves the other registers that an SMI doesn't save as it finds them,** at every SMI. The first
+    assumption above lists them, and says what the manuals ask. The MSRs that hv counts on are among them, such as
+    IA32_SPEC_CTRL.
 - The boot medium and hvloader are authentic: there's no Secure Boot signing or measured launch for hv yet.
 - The trusted base in [TRUSTED.md](TRUSTED.md) is correct, as are Verus, Z3, rustc, and the linker.
 - The root is configured as planned: no NMI watchdog at first, and s2idle as its only sleep state. How its VMMs start

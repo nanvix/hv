@@ -470,9 +470,18 @@ with the root payloads, and 2026-12-24 for the other four. `svm-child-smoke` had
 closed on 2026-12-22.
 `child-linux-snapshot` and `svm-child-linux-snapshot` have blocked since 2026-12-24 too (#3014): that day's nightly, the
 first run on `main` that had them, passed them on every job of their vendor. It was their first clean day there.
-`child-linux-apic-timer`, `child-snapshots`, and their twins under SVM stay non-blocking until a clean day on `main`
-with two fixes of 2026-12-24 (#3014): the first one's checks failed on slow Intel runners (#3013), and `child-snapshots`
-looks for its children's last lines, which could get lost when a child powers off (#3052).
+`child-linux-apic-timer`, `child-snapshots`, `svm-child-linux-apic-timer`, and `svm-child-snapshots` have blocked since
+2026-12-25 (#3014). A dispatch on `main` that morning, run 51741145200, was the first run there with two fixes of the
+day before, and passed them on every job of their vendor: a Xeon 8573C and a 6973P-C one, and two EPYC 9V74, a 7763, and
+a 9V45 one. The fixes are #3062, for the timer pair's checks, which had failed on slow Intel runners (#3013), and #3059,
+for a child's last line, which could get lost when it powers off (#3052). Their first clean day on `main` was
+2026-12-24, but for `child-linux-apic-timer`, which failed on a Xeon 6975P-C in that day's nightly, before the fixes:
+its first was 2026-12-25. The dispatch drew no 6975P-C, but with #3062's checks, the scenario had passed all 81 of its
+boots there in lane runs 51607633481 and 51629556594.
+`child-linux-hv1` has blocked since 2026-12-25 too (#3218). It had stayed non-blocking for the slow exits of the Xeon
+6975P-C runners (#2374), where it last missed its limit on `main` on 2026-12-20. The nightly of 2026-12-24 and that
+dispatch, the only runs on `main` since what it runs last changed, passed it on all five of their Intel jobs, one of
+them on a 6975P-C. Its first clean day on `main` since that change was 2026-12-24.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
@@ -531,9 +540,9 @@ timers, which the root's OpenVMM emulates in either stage, costs it several exit
 and leaves its CPUs little time for anything else. Times from before #2850 don't compare with later ones, though: the
 child's init read three MSRs 2,000 times each then, and reads them 100 times now. Those reads took 146 to 419 s of the
 338 to 562 s that its one-VP twin in stage B needed on three 6975P-C runners (lane run 50711824985). Since #2850, the
-child has been up in time there in all ten of its runs: after 83 to 637 s in stage B, in nine, and after 337 s in stage
-A, in one (runs 51248048143, 51261001543, 51304719876, and 51334073774). The runs of 337 and 637 s also had an RCU
-stall. It stays non-blocking while those exits are open (#2374).
+child has been up in time there in all 21 of its boots until 2026-12-25: after 637 s at most in stage B, in 20, and
+after 337 s in stage A, in one (the first ten in runs 51248048143, 51261001543, 51304719876, and 51334073774). The boots
+of 337 and 637 s also had an RCU stall. If it isn't up in time there again, #2374 has what's known.
 `child-azurelinux` stays out
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). It still fails
@@ -571,12 +580,13 @@ scenarios have taken over those children and their checks. What the lane showed 
     VP, it did on the one of lane run 50838690633, and didn't on the four of 51062911604, 51253576343, and 51261001543.
     On two VPs, it did on all three of 51304719876, at 8 to 11 s, and didn't on the ones of 51261001543 and
     51351790043. The second VP doesn't seem to matter, though: what separates the boots that overflow from the others,
-    in either stage and with either build, is how fast the firmware runs from its start (#2914). Stage A's overflowed
-    on all four EPYC 7763 runners that it had in these runs. It has overflowed on EPYC 9V74 runners since (lane runs
-    51428443096 and 51455439101). The 180 boots that #2108 has times for show the edge: from its "set gpa for
-    diagnostics" to its first `IoMmuLibInit` line, the firmware took less than 3.68 s in 129, none of which overflowed,
-    and more than 3.79 s in 39, all of which did, as did 9 of the 12 between. So an overflow under 3.68 s would be a new
-    fault.
+    with one exception, in either stage and with either build, is how fast the firmware runs from its start (#2914).
+    Stage A's overflowed on all four EPYC 7763 runners that it had in these runs. It has overflowed on EPYC 9V74 runners
+    since (lane runs 51428443096 and 51455439101). In the 206 boots timed until 2026-12-25, the firmware took more than
+    3.79 s from its "set gpa for diagnostics" to its first `IoMmuLibInit` line in 45, all of which overflowed, as did 9
+    of the 12 that took 3.68 to 3.79 s. Of the 149 faster ones, one did, after 3.55 s, and only at 26 s on OpenVMM's
+    clock. So a fast start doesn't make an overflow a new fault, but another place would: all 55 so far logged
+    `PAGE FAULT STACK OVERFLOW` with SynicTimerDxe on the stack, and ended in a triple fault at the same instruction.
 - **The Azure Linux child under VT-x,** now `child-azurelinux`'s: with hv's release build, its firmware was still in DXE
   on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s (lane run 50718447254), as stage A's is.
 - **The rehearsal of the new default,** lane run 51261001543: the plain children asked for stage B by name, and all of

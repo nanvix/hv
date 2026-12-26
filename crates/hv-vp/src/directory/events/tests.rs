@@ -37,17 +37,42 @@ fn the_interrupt_is_the_highest_asserted_vector() {
 #[test]
 fn a_snapshot_of_still_words_is_what_was_written() {
     let (e, ..) = EventWords::new();
-    assert_eq!(e.snapshot().0, [0; WORDS], "no event at first");
+    assert_eq!(
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
+        [0; WORDS],
+        "no event at first"
+    );
     set(&e, 2);
     for v in [0x20, 0xff, 0x41, 0x00] {
         set(&e, v);
     }
-    assert_eq!(e.snapshot().0, words(true, &[0x20, 0xff, 0x41, 0x00]));
-    e.unset(vector_word(0xff), 1 << (0xff % 64), Tracked::assume_new());
-    e.unset(NMI, 1, Tracked::assume_new());
-    assert_eq!(e.snapshot().0, words(false, &[0x20, 0x41, 0x00]));
+    assert_eq!(
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
+        words(true, &[0x20, 0xff, 0x41, 0x00])
+    );
+    e.unset(
+        vector_word(0xff),
+        1 << (0xff % 64),
+        Ghost::assume_new(),
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
+    e.unset(
+        NMI,
+        1,
+        Ghost::assume_new(),
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
+    assert_eq!(
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
+        words(false, &[0x20, 0x41, 0x00])
+    );
     e.clear(Tracked::assume_new(), Tracked::assume_new());
-    assert_eq!(e.snapshot().0, [0; WORDS]);
+    assert_eq!(
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
+        [0; WORDS]
+    );
 }
 
 #[test]
@@ -58,7 +83,20 @@ fn vector_2_is_kept_in_the_nmi_word() {
     assert_eq!(locate(0xff), (vector_word(0xff), 1 << 63));
     let (e, ..) = EventWords::new();
     set(&e, 2);
-    assert_eq!(e.snapshot().0, words(true, &[]));
+    assert_eq!(
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
+        words(true, &[])
+    );
+}
+
+#[test]
+fn a_second_look_reads_each_word() {
+    let (e, ..) = EventWords::new();
+    for v in [0x41, 2, 0xff] {
+        set(&e, v);
+    }
+    let (w, _) = e.reread(Tracked::assume_new(), Tracked::assume_new());
+    assert_eq!(w, words(true, &[0x41, 0xff]));
 }
 
 /// The words assert the vectors up to some vector, where `locate` keeps them: none while a lower
@@ -84,7 +122,7 @@ fn a_snapshot_finds_the_words_as_they_were_at_one_time() {
             }
         });
         while !writer.is_finished() {
-            let (w, _) = e.snapshot();
+            let (w, _) = e.snapshot(Tracked::assume_new(), Tracked::assume_new());
             assert!(
                 up_to_some_vector(&w),
                 "the writer asserts the vectors from the lowest up: {w:x?}"
@@ -92,7 +130,7 @@ fn a_snapshot_finds_the_words_as_they_were_at_one_time() {
         }
     });
     assert_eq!(
-        e.snapshot().0,
+        e.snapshot(Tracked::assume_new(), Tracked::assume_new()).0,
         [1, !(1 << 2), u64::MAX, u64::MAX, u64::MAX],
         "vector 2 is the NMI"
     );

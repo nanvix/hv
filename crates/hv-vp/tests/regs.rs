@@ -55,9 +55,13 @@ impl HostRam for NoRam {
 /// Test CPUs, which force no exit on, and whose fresh blocks hold leftovers in registers that the
 /// reset state sets.
 impl Blocks<Block> for Heap {
+    fn child_filter() -> ChildFilter {
+        ChildFilter { spec_ctrl: true }
+    }
+
     unsafe fn fresh(region: u64) -> Block {
         let mut b = Block::for_child(region, Self::forced());
-        b.set_filter(&mock::Filter::build(&ChildFilter { spec_ctrl: true }));
+        b.set_filter(&mock::Filter::build(&Self::child_filter()));
         for r in [
             Reg::Rip,
             Reg::Gpr(2),

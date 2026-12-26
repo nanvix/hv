@@ -8,7 +8,7 @@
 //! policy says (`spec::keeps`). The words' bits are hv's own layout (`spec::msr_bit`), so these
 //! lemmas are what ties it to the processor's.
 
-use hv_hwspec::addr::PhysMem;
+use hv_hwspec::addr::{PhysAddr, PhysMem};
 use hv_hwspec::svm::exit::{VMEXIT_IOIO, VMEXIT_MSR, intercepted};
 use hv_hwspec::svm::intercepts::{io_exits, map_base, map_bit, msr_exits, msrpm_bit, msrpm_range};
 use hv_hwspec::svm::vmcb::Control;
@@ -64,6 +64,18 @@ pub proof fn lemma_msr_exits(
     }
 }
 
+/// Some physical memory holds the MSRPM of filter `f`, as every filter keeps its invariant
+/// (`Filter::inv`).
+pub proof fn lemma_msr_held(f: Filter)
+    requires
+        f.inv(),
+    ensures
+        exists|pm: PhysMem| #[trigger] f.msr_in_memory(pm),
+{
+    let pm: PhysMem = |pa: PhysAddr| f.msr@[(pa - f.msr_pa()) / 8];
+    assert(f.msr_in_memory(pm));
+}
+
 /// An IN, INS, OUT, or OUTS that accesses the `size` ports from `port`, 1, 2, or 4, exits exactly
 /// where the filter of IOPM `io` says (hv-virt's `Filter::port_io_exits`), one that wraps past port
 /// FFFFh included, whose bits past port FFFFh's `io` sets (`wraps`): under controls `c` that
@@ -113,6 +125,24 @@ pub proof fn lemma_port_exits(
     }
 }
 
+/// A guest's access to an MSR exits exactly where filter `f` says, or where the MSRPM intercepts it
+/// whatever a policy says (`keeps`), as in `lemma_filter`: `pm` needs to hold only the MSRPM for
+/// that.
+pub proof fn lemma_msr_filter(pm: PhysMem, c: Control, f: Filter)
+    requires
+        intercepted(c, VMEXIT_MSR),
+        c.msrpm_base_pa == f.msr_pa(),
+        f.msr_in_memory(pm),
+    ensures
+        forall|m: u32, write: bool| #[trigger]
+            msr_exits(pm, c, m, write) == ((f@.msr)(m, write) || keeps(m, write)),
+{
+    assert forall|m: u32, write: bool| #[trigger]
+        msr_exits(pm, c, m, write) == ((f@.msr)(m, write) || keeps(m, write)) by {
+        lemma_msr_exits(pm, c, f.io@, f.msr@, f.kept, m, write);
+    }
+}
+
 /// An access of a guest exits exactly where filter `f` says, or where the MSRPM intercepts it
 /// whatever a policy says (`keeps`), under controls `c` that intercept port I/O and MSR accesses
 /// through the permission maps and name `f`'s, in physical memory `pm` that holds them there: so
@@ -129,10 +159,7 @@ pub proof fn lemma_filter(pm: PhysMem, c: Control, f: Filter)
             size == 1 || size == 2 || size == 4 ==> #[trigger] io_exits(pm, c, port, size as u64)
                 == f@.port_io_exits(port, size),
 {
-    assert forall|m: u32, write: bool| #[trigger]
-        msr_exits(pm, c, m, write) == ((f@.msr)(m, write) || keeps(m, write)) by {
-        lemma_msr_exits(pm, c, f.io@, f.msr@, f.kept, m, write);
-    }
+    lemma_msr_filter(pm, c, f);
     assert forall|port: u16, size: u8|
         size == 1 || size == 2 || size == 4 implies #[trigger] io_exits(pm, c, port, size as u64)
         == f@.port_io_exits(port, size) by {

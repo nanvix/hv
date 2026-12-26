@@ -43,7 +43,7 @@ use vstd::raw_ptr::ptr_ref;
 
 use super::entry::eventinj;
 #[cfg(verus_only)]
-use super::entry::spec::entered;
+use super::entry::spec::{debug_in_shadow, entered};
 use super::{Block, page_mut};
 use crate::bits::bit;
 #[cfg(verus_only)]
@@ -84,8 +84,7 @@ pub enum Window {
 pub enum OwnDebug {
     /// No bit is pending.
     Nothing,
-    /// Nothing else is planned, no interrupt shadow holds, and the block doesn't intercept #DB:
-    /// the entry injects the #DB.
+    /// Nothing else is planned, and the block doesn't intercept #DB: the entry injects the #DB.
     Injected,
     /// As `Injected`, but the block intercepts #DB: the run reports the #DB without an entry, as
     /// VMX's entry exits on it at once (`Exit::Exception`), with DR6 as the #DB's detection
@@ -94,10 +93,6 @@ pub enum OwnDebug {
     /// Every pending bit is discarded: none is one that an entry delivers, or a delivery is
     /// planned, whose entry discards them all.
     Discarded,
-    /// A #DB is pending under an interrupt shadow, with nothing planned or a software event
-    /// planned, where the view can't tell whether the entry is to hold, deliver, keep, or discard
-    /// the #DB: unsupported.
-    Refused,
 }
 
 /// The virtual-interrupt word's V_IRQ (bit 8): a virtual interrupt is pending (APM Vol. 2 Table
@@ -271,12 +266,14 @@ impl Block {
     pub fn note_entry(&mut self, kicked: bool)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).page() == old(self).page(),
             final(self).guest() == old(self).guest(),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             final(self).entry_rip() == old(self).page().save.rip,
+            final(self).rewind_rip() == old(self).rewind_rip(),
             final(self).spec_kicked() == kicked,
             final(self).spec_iret_step() == old(self).spec_iret_step(),
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
@@ -332,6 +329,7 @@ impl Block {
     pub fn advance_for_injection(&mut self, caps: &SvmCaps)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).page() == (Vmcb {
                 save: Save { rip: entered(*caps, *old(self)).save.rip, ..old(self).page().save },
                 control: Control {
@@ -349,7 +347,8 @@ impl Block {
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
-            final(self).rewind_rip() == old(self).page().save.rip,
+            entered(*caps, *old(self)).save.rip == spec::injected_rip(old(self).guest()),
+            final(self).rewind_rip() == old(self).guest().reg(Reg::Rip),
             final(self).spec_iret_step() == old(self).spec_iret_step(),
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
@@ -380,6 +379,7 @@ impl Block {
     fn set_rewind_rip(&mut self, rip: u64)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).guest() == old(self).guest(),
             final(self).page() == old(self).page(),
             final(self).placement() == old(self).placement(),
@@ -405,6 +405,7 @@ impl Block {
     fn set_rip(&mut self, rip: u64)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).page() == (Vmcb {
                 save: Save { rip, ..old(self).page().save },
                 ..old(self).page()
@@ -427,6 +428,7 @@ impl Block {
     fn set_next_rip(&mut self, v: u64)
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
+            final(self).spec_tag() == old(self).spec_tag(),
             final(self).page() == (Vmcb {
                 control: Control { next_rip: v, ..old(self).page().control },
                 ..old(self).page()
@@ -720,18 +722,15 @@ impl Block {
     ///   `Reg::PendingDebug`, and an exit that cuts its delivery short reports it as interrupted,
     ///   so that hv redoes it as a delivery. Where the block intercepts #DB, it plans nothing, and
     ///   the run reports the #DB as the exit that VMX's entry takes on it at once
-    ///   (`OwnDebug::Intercepted`). It refuses a #DB under an interrupt shadow, where VMX's entry
-    ///   holds it for a shadow by MOV SS and delivers it under one by STI, which the view can't
-    ///   tell apart;
+    ///   (`OwnDebug::Intercepted`);
     /// - with a delivery planned, it discards every pending bit, enabled or not, as VMX's vectoring
-    ///   entry does (SDM Vol. 3C §29.7.3), but refuses a software event under an interrupt shadow
-    ///   with a #DB pending, where VMX's entry keeps the #DB for a shadow by MOV SS and discards it
-    ///   for one by STI;
+    ///   entry does (SDM Vol. 3C §29.7.3);
     /// - with no pending bit that an entry delivers, only breakpoints that DR7 doesn't enable, it
     ///   discards them whatever is planned, as VMX's exit does (§30.3.4).
     ///
-    /// So unless it refuses, nothing is pending after it. It injects, reports, or refuses only a
-    /// #DB that an entry delivers, and with nothing planned, it discards none.
+    /// So nothing is pending after it. It injects or reports only a #DB that an entry delivers, and
+    /// with nothing planned, it discards none. No such #DB is pending in an interrupt shadow, which
+    /// the entry checks refuse (`entry::spec::debug_in_shadow`), so each one comes at this entry.
     ///
     /// The run path calls it before each entry that no step holds, so the #DB goes before the
     /// events that hv-virt's plan holds back for it (`event::debug_pending`; SDM Vol. 3A Table
@@ -741,17 +740,18 @@ impl Block {
     /// the step's one instruction, and hv arms no step with a #DB pending: the window's step
     /// follows only an entry with nothing planned, and by then this has planned any pending #DB.
     pub fn take_debug(&mut self) -> (d: OwnDebug)
+        requires
+            !debug_in_shadow(old(self).guest().state()),
         ensures
             final(self).spec_routed() == old(self).spec_routed(),
             d == spec::own_debug(old(self).guest()),
             final(self).guest() == spec::debug_taken(old(self).guest()),
-            d is Nothing || d is Refused ==> *final(self) == *old(self),
-            d is Refused || final(self).guest().reg(Reg::PendingDebug) == 0,
+            d is Nothing ==> *final(self) == *old(self),
+            final(self).guest().reg(Reg::PendingDebug) == 0,
             ({
                 let g = old(self).guest();
                 let due = debug_pending_spec(g.reg(Reg::PendingDebug), g.reg(Reg::Dr7));
                 &&& d is Injected || d is Intercepted ==> due && g.injection is None && !g.shadow
-                &&& d is Refused ==> due && g.shadow
                 &&& d is Discarded && g.injection is None ==> !due
             }),
             final(self).placement() == old(self).placement(),
@@ -762,37 +762,22 @@ impl Block {
         if pending == 0 {
             return OwnDebug::Nothing;
         }
-        if !debug_pending(pending, dr7) {
-            // Not at the run's end: a run enters several times, and a guest that enabled the
-            // breakpoint in between would take a #DB that never happened.
+        let plan = self.controls.plan;
+        if plan.inject.is_some() || !debug_pending(pending, dr7) {
+            // A disabled breakpoint goes here, not at the run's end: a run enters several times, and
+            // a guest that enabled it in between would take a #DB that never happened.
             self.put_reg(Reg::PendingDebug, 0);
             return OwnDebug::Discarded;
         }
-        let plan = self.controls.plan;
-        match plan.inject {
-            None => {
-                if self.controls.shadow {
-                    return OwnDebug::Refused;
-                }
-                let dr6 = self.reg(Reg::Dr6);
-                self.put_reg(Reg::Dr6, debug_payload(dr6, pending, dr7));
-                self.put_reg(Reg::PendingDebug, 0);
-                if self.controls.intercepts.exceptions & 2 != 0 {
-                    return OwnDebug::Intercepted;
-                }
-                let inject = Some(Injection::Exception { vector: 1, error_code: None });
-                self.put_plan(Plan { inject, ..plan });
-                OwnDebug::Injected
-            },
-            Some(i) => {
-                if matches!(i, Injection::Software { .. }) && self.controls.shadow {
-                    OwnDebug::Refused
-                } else {
-                    self.put_reg(Reg::PendingDebug, 0);
-                    OwnDebug::Discarded
-                }
-            },
+        let dr6 = self.reg(Reg::Dr6);
+        self.put_reg(Reg::Dr6, debug_payload(dr6, pending, dr7));
+        self.put_reg(Reg::PendingDebug, 0);
+        if self.controls.intercepts.exceptions & 2 != 0 {
+            return OwnDebug::Intercepted;
         }
+        let inject = Some(Injection::Exception { vector: 1, error_code: None });
+        self.put_plan(Plan { inject, ..plan });
+        OwnDebug::Injected
     }
 
     /// `ControlBlock::set_reg`, which keeps the exit pipeline's record too (`take_debug`).
@@ -908,7 +893,6 @@ impl Block {
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
@@ -941,7 +925,6 @@ impl Block {
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
             final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),

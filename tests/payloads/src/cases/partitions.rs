@@ -40,7 +40,8 @@ const RESERVED: u64 = CreatePartitionInput::FLAG_APIC << 1;
 const NOBODY: u64 = 0xffff_ffff;
 /// A TSC offset for the child.
 const OFFSET: u64 = 0x1234_5678_9abc_def0;
-/// What the case puts in R8 for a fast call that has no second input.
+/// What the case puts in R8 for a fast call that has no second input, and for DispatchVp, whose VP
+/// index it's then: one that no partition has.
 const MARK: u64 = 0x5a5a_5a5a_5a5a_5a5a;
 
 pub fn run(h: &mut Harness) {
@@ -236,6 +237,12 @@ fn child_calls(h: &mut Harness, child: u64) {
         set(child, Property::TSC_OFFSET, 0) == Status::INVALID_PARTITION_STATE
             && get(child, Property::TSC_OFFSET, 0) == Ok(OFFSET),
     );
+    let refused = fast(CallCode::DISPATCH_VP, child);
+    h.check(
+        "a DispatchVp that fails leaves RDX and R8 as they were",
+        status(refused) == Status::INVALID_VP_INDEX
+            && refused.is_ok_and(|regs| regs.rdx == child && regs.r8 == MARK),
+    );
     h.check(
         "DeletePartition on the root fails with INVALID_PARTITION_ID",
         status(fast(CallCode::DELETE_PARTITION, root)) == Status::INVALID_PARTITION_ID,
@@ -278,6 +285,7 @@ fn set(partition: u64, property: Property, value: u64) -> Status {
 
 /// The fast call `code` on `partition`, with [`MARK`] in R8.
 fn fast(code: CallCode, partition: u64) -> Result<Regs, Exception> {
-    // SAFETY: the fast partition calls touch none of the root's memory.
+    // SAFETY: the fast partition calls touch none of the root's memory, nor does a DispatchVp that
+    // fails for its VP index.
     unsafe { hypercall::call(Control::fast(code), partition, MARK) }
 }

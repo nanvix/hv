@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_hwspec::regs::Mode;
 use vstd::prelude::*;
 use vstd::set_lib::set_int_range;
 
@@ -31,6 +32,10 @@ pub struct Guest {
     /// holds them (SVM). `None` if it leaves them alone (VMX), and hv-vp switches them around a
     /// child's runs (`ControlBlock::switches_syscall`).
     pub syscall: Option<SyscallMsrs>,
+    /// IA32_SPEC_CTRL, which the block holds for its guest. Where hv switches the MSR, the guest
+    /// finds this value at its next entry; elsewhere it can't reach the MSR
+    /// (`ControlBlock::switches`).
+    pub spec_ctrl: u64,
     pub activity: Activity,
     /// Interrupts and NMIs wait for one more instruction, after STI, MOV SS, or POP SS.
     pub shadow: bool,
@@ -215,6 +220,17 @@ impl Guest {
         self.reg(Reg::Efer) & 0x400 != 0 && self.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0
     }
 
+    /// The guest's mode, as far as its general registers depend on it.
+    pub open spec fn mode(self) -> Mode {
+        if self.mode64() {
+            Mode::Long64
+        } else if self.reg(Reg::Efer) & 0x400 != 0 {
+            Mode::Compatibility
+        } else {
+            Mode::Legacy
+        }
+    }
+
     /// The source operand of the guest's MOV to a control register from general register `gpr`:
     /// the register in 64-bit mode, and its low 32 bits outside it.
     pub open spec fn cr_operand(self, gpr: u8) -> u64 {
@@ -267,10 +283,10 @@ impl Guest {
 }
 
 /// What an entry and the guest's run until the next exit change: the registers, the SYSCALL MSRs
-/// that the block holds among them, the activity, and the blocking, which the guest's own execution
-/// changes, and the injection, which the entry delivers or the exit reports as interrupted
-/// (`ExitInfo::interrupted`). The controls stay, and so do the bits of CR0 and CR4 that hv owns,
-/// which the guest can't change (`Owned`).
+/// that the block holds and IA32_SPEC_CTRL among them, the activity, and the blocking, which the
+/// guest's own execution changes, and the injection, which the entry delivers or the exit reports as
+/// interrupted (`ExitInfo::interrupted`). The controls stay, and so do the bits of CR0 and CR4 that
+/// hv owns, which the guest can't change (`Owned`).
 pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.injection is None
     &&& post.interrupt_window == pre.interrupt_window
@@ -303,8 +319,8 @@ pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attrib
 /// - SS, DS, ES, FS, and GS at 0, with limit FFFFH and attributes 93H, accessed read/write data;
 ///   LDTR at 0, with limit FFFFH and attributes 82H, an LDT; TR with selector 0, at 0, with limit
 ///   FFFFH and attributes 8BH, a busy 32-bit TSS; and GDTR and IDTR at 0 with limit FFFFH.
-/// INIT keeps IA32_PAT, the SYSENTER MSRs, and IA32_DEBUGCTL, and `CreateVp` resets them, so the
-/// predicate leaves them to the callers.
+/// INIT keeps IA32_PAT, the SYSENTER MSRs, IA32_DEBUGCTL, and IA32_SPEC_CTRL, and `CreateVp` resets
+/// them, so the predicate leaves them to the callers.
 pub open spec fn real_mode(g: Guest, fixed: Fixed) -> bool {
     &&& g.activity == Activity::Active && !g.shadow && !g.nmi_blocked && g.injection is None
     &&& g.reg(Reg::PendingDebug) == 0

@@ -34,7 +34,7 @@ const PAGE_OFFSET: u64 = PAGE_SIZE as u64 - 1;
 pub enum Form {
     /// In pages: an input page, and an output page if `output`.
     Simple { output: bool },
-    /// In registers: RDX and R8 in, RDX and R8 out.
+    /// In registers: the inputs in RDX and R8, and DispatchVp's outcome in RDX.
     Fast,
     /// A rep call of at most `max` reps. Its input page holds a `header`-byte header and then,
     /// if `element`, one 8-byte element per rep; its output page, if `output`, one 8-byte

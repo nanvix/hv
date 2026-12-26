@@ -247,17 +247,15 @@ instructions as on VMX.
     clears it (§30.3.4). It goes at the entry, not at the end of the run, which can enter several times: a guest that
     enabled the breakpoint in between would take a #DB that never happened. One difference stays: where a guest exits
     in a MOV SS shadow right after the entry, VMX may keep the bit, and a VMM can read it back;
-  - a software event's delivery in an interrupt shadow is unsupported, though: VMX's entry keeps the #DB where MOV SS
-    made the shadow and discards it where STI did, and the view's one shadow bit can't tell them apart. INT1's, which
-    hv redelivers as a software exception, is refused too, though VMX discards the #DB for it, a privileged software
-    exception, under either shadow: that fails closed. Only a VMM's SetVpRegisters builds that state, since the
-    backend's own completions leave no #DB pending beside a delivery. The run ends with an unsupported exit (reason
-    41h) before it enters the guest, which DispatchVp reports as it does any other unsupported exit, so the VP shuts
-    down;
-  - a #DB pending in an interrupt shadow with nothing planned is unsupported too: VMX's entry holds it until after
-    the next instruction where MOV SS made the shadow, and delivers it at once where STI did (§29.7.3), which the
-    view's one bit can't tell apart. Only a VMM-set state reaches it, since the backend's completions clear the
-    shadow, and the run ends with the same unsupported exit;
+  - in an interrupt shadow, the entry checks refuse such a #DB (`entry::spec::debug_in_shadow`), so DispatchVp fails and
+    the VP keeps its state. The backend can't tell when the #DB comes: where MOV SS made the shadow, VMX's entry holds
+    it until after the next instruction, and keeps it over a software event's delivery; where STI did, it delivers the
+    #DB at once, or discards it for that delivery (§29.7.3). The view's one shadow bit doesn't say which. This check
+    reads the guest's state alone, as the interface asks, so it also refuses the #DB where the next entry wouldn't
+    deliver it: before a hardware exception's or INT1's delivery, which would discard it under either shadow, and for a
+    stage B VP that's asleep, which DispatchVp checks as if it entered it. Only a VMM's SetVpRegisters builds that
+    state: nothing is pending while the guest runs, and hv's completions, which leave a single step pending, end the
+    shadow;
   - **A residual:** a #DB that the processor itself holds after MOV SS or POP SS, for a breakpoint on the load, is
     lost where an exit cuts short the delivery of the software interrupt that follows it (CVE-2018-8897's sequence):
     the VMCB doesn't hold it, and the APM doesn't say that it survives the #VMEXIT, so the backend can't see it. VMX
@@ -368,6 +366,12 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   (TLB_CONTROL 1). That happens when the CPU runs out of ASIDs, which starts a new generation, and for a flush of
   everything. A CPU hands out at most 255 ASIDs per generation, whatever its ASID count, so a small table records
   exactly what each one stands for; the cost is a flush of every ASID per 255 fresh ones.
+- **A change of a guest's paging registers takes a fresh ASID too,** where hv must flush for it: VMRUN loads CR0, CR3,
+  CR4, and EFER without flushing. The APM has a VMM flush where it changes CR0's PG, CD, NW, or WP, CR3, CR4's PGE,
+  PAE, or PSE, or EFER's NXE, LMA, or LME (§15.16), and a processor also flushes where a MOV sets CR4.PKE or clears
+  CR4.PCIDE (§5.5.3). The block gives up its ASID with the change itself (`Block::write`), so it holds whoever makes
+  the change: the backend as it completes a guest's write, `hv-vp`, the VMM, or an INIT. A guest that toggles CR4.PGE
+  to flush thus takes one ASID a toggle. Linux does that only on CPUs without INVPCID.
 - **The deferral is sound** only because nothing runs in a guest ASID before the CPU's next VMRUN. The backend's
   flush states and proves it, so a later path into a guest can't break it silently. hv's own translations aren't in
   a guest ASID and are flushed as today.
