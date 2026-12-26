@@ -322,6 +322,13 @@ The refusals that real firmware may trip:
   - **How common it is:** of the 89 machines with a chipset of the 11th to 14th generations in
     [linuxhw/ACPI](https://github.com/linuxhw/ACPI), 75 have all three flags, among them all nine desktops of the 12th
     to 14th generations; 6 have only the third, 6 none, and 2 no WSMT. Some of HP's list two, each with all three.
+- **An open switch for the chipset's SMIs.** With it, the root could turn SMIs off, and have the firmware's SMI handler
+  answer a command later, in hv's registers (#3123). The firmware locks it with SMI_LOCK. hv tries to move the switch,
+  and refuses to start if it moves ([boot](architecture/boot.md#vt-d-first)). The symptom is `hv refuses to start:
+  firmware left the switch for SMIs open: GBL_SMI_EN, at port 0x1830`, or `…: the FADT's PM1a control register doesn't
+  lead to the switch for SMIs`, where there's no such port, or nothing answers at it. We know of no machine that has the
+  switch open: Intel's reference firmware for these lines locks it unless the vendor turns that off. Newer firmware is
+  all that would help.
 - **A CPU without a fix against speculation.** hv refuses to start on a CPU that's known to lack what its mitigations
   need there ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)), most of
   which microcode brings. The symptom is `hv refuses to start: CPU N lacks …; hv loads no microcode, so only newer
@@ -925,17 +932,19 @@ The checks, in hv's order:
 | `mitigations` | No CPU is known to lack a fix against speculation that it needs. The replay sees the bootstrap processor alone, so it never passes the check, and gives hv's message only where no other CPU could change it. On AMD's CPUs, what only hv's own writes find leaves it `unknown`, or a refusal without its message. The probe reads the CPUs under Linux, with the microcode that Linux loaded, if any, where hv loads none: the stick's initramfs has none for Intel's CPUs, but AMD's for AMD's, on which the probe may pass what hv refuses |
 
 The root's three checks run only when hv's VMX discovery accepts the processor: otherwise hv runs no root, and they
-pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only warns
-about the locks' checks, about a CPU feature that firmware left on and that writes memory by itself, about SMI handlers
-that the firmware doesn't vouch for, and about an AMD IOMMU's capability block that doesn't lock; with
-`unsafe_vtd_without_catch_all`, it needs no catch-all unit, and only warns about a DMAR that leaves out one of the
-processor's own units; and with `unsafe_missing_microcode`, it only warns of what the CPUs lack. hv's other stops depend
-on hv.toml and on what its boot pool has left, rather than on the machine, and have no id: the deposit pool's and the
-partition table's refusals, and the boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or the APs'
-trampoline. Nor has the refusal of a processor that would stay outside hv
+pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only
+warns about the locks' checks, about a CPU feature that firmware left on and that writes memory by itself, about SMI
+handlers that the firmware doesn't vouch for, about an open switch for the chipset's SMIs, and about an AMD IOMMU's
+capability block that doesn't lock; with `unsafe_vtd_without_catch_all`, it needs no catch-all unit, and only warns
+about a DMAR that leaves out one of the processor's own units; and with `unsafe_missing_microcode`, it only warns of
+what the CPUs lack. hv's other stops depend on hv.toml and on what its boot pool has left, rather than on the machine,
+and have no id: the deposit pool's and the partition table's refusals, and the boot pool's running out for VT-d, hv's
+page tables, the CPUs' stacks, or the APs' trampoline. Nor has the refusal of a processor that would stay outside hv
 ([boot](architecture/boot.md#every-processor-runs-hv)): only hv's boot shows whether each CPU comes online, in VMX
-operation or with SVM on. And the refusal of a CPU feature that writes memory by itself has none, since Linux, under
-which the probe runs, may have turned one on itself.
+operation or with SVM on. Nor has the refusal of an open switch for the chipset's SMIs
+([boot](architecture/boot.md#vt-d-first)): only a write shows whether the firmware locked it, and the probe doesn't
+make one. And the refusal of a CPU feature that writes memory by itself has none, since Linux, under which the probe
+runs, may have turned one on itself.
 
 The probe predicts which CPUs run root vCPUs with SMT off, as on every stick that xtask builds: it reads no `hv.toml`,
 and none there sets `smt`. `survey-cpus`' count of root vCPUs, in its `detail`, and `acpi-root-view` go by that. An

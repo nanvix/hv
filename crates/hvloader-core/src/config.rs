@@ -60,10 +60,11 @@
 //! protections: hv then starts even if it can't tell that firmware locked the registers that
 //! place memory and closed SMRAM, so the root may remap memory around hv, or write SMM code, which
 //! runs above hv. hv also starts where the firmware doesn't vouch for its SMI handlers, through
-//! which the root may then reach hv's memory, and where it left on a CPU feature that writes memory
-//! by itself, and takes an AMD IOMMU whose capability block doesn't lock, as QEMU's doesn't. hv logs
-//! a warning on every boot with it, whatever `log` says. Never set it on a machine whose root isn't
-//! trusted.
+//! which the root may then reach hv's memory, where it left the chipset's switch for SMIs open,
+//! with which the root may have a handler change hv's registers, and where it left on a CPU feature
+//! that writes memory by itself, and takes an AMD IOMMU whose capability block doesn't lock, as
+//! QEMU's doesn't. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
+//! machine whose root isn't trusted.
 //!
 //! `unsafe_missing_microcode = true` is for test setups only, such as CI's hosted runners, whose
 //! outer hypervisor hides the CPU's fixes against speculation vulnerabilities, most of which only

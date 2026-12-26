@@ -14,7 +14,9 @@
 //! Each vector's stub pushes an error code of 0 unless the processor pushed one, then the vector,
 //! and jumps to a common stub that saves the general-purpose registers and calls the handler
 //! with the frame that they form. If the handler returns, the stub restores the registers from
-//! the frame and returns from the exception.
+//! the frame and returns from the exception. Before it calls the handler, the stub waits if an access
+//! to the SMI command port holds the CPU, or is the CPU's to make: until that's over, the firmware's
+//! SMI handler may change the CPU's registers (`smi`).
 
 use core::arch::global_asm;
 use core::fmt;
@@ -96,15 +98,17 @@ global_asm!(
     ".irp vector, 8,10,11,12,13,14,17,21,29,30",
     "exception_stub \\vector, 1",
     ".endr",
-    // The common stub saves the general-purpose registers and calls `handle` with the frame. The
-    // processor aligned the stack to 16 bytes before it pushed its frame, so with the error code,
-    // the vector, and the registers, 22 quadwords in all, it's aligned again at the call. If
-    // `handle` returns, the stub restores the registers, drops the vector and the error code, and
-    // returns to the frame's RIP.
+    // The common stub saves the general-purpose registers, waits if an access to the SMI command port
+    // holds the CPU, or is the CPU's to make (`hv_smi_exception`), and calls `handle` with the frame.
+    // The processor aligned the stack to 16 bytes before it pushed its frame, so with the error code,
+    // the vector, and the registers, 22 quadwords in all, it's aligned again at the call. If `handle`
+    // returns, the stub restores the registers, drops the vector and the error code, and returns to
+    // the frame's RIP.
     "exception_common:",
     ".irp register, rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15",
     "push \\register",
     ".endr",
+    "call hv_smi_exception",
     "mov rdi, rsp",
     "cld",
     "call {handle}",
@@ -160,6 +164,8 @@ pub fn stubs() -> [u64; VECTORS] {
 /// faulting instruction, and after a general-detect #DB at hv's MOV of a debug register, at that
 /// MOV; stops hv at any other exception.
 extern "C" fn handle(frame: &mut Frame) {
+    #[cfg(feature = "test-smi-stop")]
+    crate::hooks::check_access();
     if general_detect(frame) {
         #[cfg(feature = "test-db")]
         RESUMED_AT.store(frame.rip, core::sync::atomic::Ordering::Relaxed);

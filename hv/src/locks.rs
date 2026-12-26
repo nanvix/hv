@@ -6,15 +6,17 @@
 //! covers TSEG on every CPU. It refuses to start if firmware left a lock open, or if it doesn't
 //! know the host bridge, unless hv.toml's development-only override lets it. A lock MSR that the
 //! processor doesn't have counts as open. hv also refuses to start, under the same override, where
-//! firmware left on a feature with which a CPU writes memory by itself, and unless the firmware
-//! vouches for its SMI handlers in its WSMT.
+//! firmware left on a feature with which a CPU writes memory by itself, where it doesn't vouch for
+//! its SMI handlers in its WSMT, and where it left the chipset's switch for SMIs open, which hv
+//! tries to move.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hv_abi::boot::UnsafeSettings;
 use hv_acpi::wsmt::{self, Wsmt};
-use hv_boot::locks::table::{BGSM, LOCKS, TSEGMB};
+use hv_boot::locks::smi::{self, SmiEn};
+use hv_boot::locks::table::{self, BGSM, LOCKS, TSEGMB};
 use hv_boot::locks::units::HOST_BRIDGE;
 use hv_boot::locks::writers::WRITERS;
 use hv_boot::locks::{
@@ -111,6 +113,42 @@ pub fn check_smm(wsmt: Option<Wsmt>, unsafe_settings: UnsafeSettings) {
         Ok(()) => info!("platform locks: the firmware's WSMT vouches for its SMI handlers"),
         Err(refusal) if unlocked(unsafe_settings) => warning!("platform locks: {refusal}"),
         Err(refusal) => stop::fatal(|| error!("{}", wsmt::Refused(refusal))),
+    }
+}
+
+/// Checks that the firmware locked the chipset's switch for SMIs, which hv finds from PM1a's control
+/// register, at port `pm1a`: hv tries to move it (`hv_boot::locks::smi`), and refuses to start if it
+/// moves, or if hv doesn't find it, unless `unsafe_settings` lets it, with a warning. Beside a host
+/// bridge whose chipset hv-boot's table doesn't know, on which hv starts only with that override, it
+/// leaves the switch alone. The bootstrap processor calls this before the other CPUs start.
+pub fn check_smi_switch(pm1a: Option<u16>, unsafe_settings: UnsafeSettings) {
+    let (vendor, device) = host_bridge();
+    if !table::has_smi_switch(vendor, device) {
+        info!("platform locks: the chipset's switch for SMIs unknown, so not checked");
+        return;
+    }
+    let port = pm1a.and_then(smi::port);
+    match port.and_then(|port| smi::is_locked(&mut Port(port))) {
+        Some(true) => info!("platform locks: the chipset's switch for SMIs locked"),
+        Some(false) => refuse(unlocked(unsafe_settings), Refusal::SmiSwitch { port }),
+        None => refuse(unlocked(unsafe_settings), Refusal::SmiSwitch { port: None }),
+    }
+}
+
+/// SMI_EN, at its port on a chipset that hv-boot's table knows.
+struct Port(u16);
+
+impl SmiEn for Port {
+    fn read(&mut self) -> u32 {
+        // SAFETY: reading SMI_EN changes nothing.
+        unsafe { port::read_u32(self.0) }
+    }
+
+    fn write(&mut self, value: u32) {
+        // SAFETY: SMI_EN's bits only choose which events raise SMIs, for the firmware's handler, and
+        // hv's memory and running state don't depend on one. `value` clears the two bits that do
+        // something when written (`SmiEn::write`'s precondition).
+        unsafe { port::write_u32(self.0, value) };
     }
 }
 

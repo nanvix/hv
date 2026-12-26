@@ -114,9 +114,10 @@ pub open spec fn ones(size: u32) -> u32
 /// owns or polices. Otherwise, an access that touches the UART of hv's serial console reads all
 /// ones or is dropped; a write to a PM1 control register that requests a sleep state other than S5
 /// is dropped, as is a write of the S4BIOS request to the SMI command port; hv's glue completes an
-/// access to the configuration ports that hv polices (`config`); and hv performs any other access
-/// as the root issued it. String I/O to the console's UART, a PM1 control register, the SMI command
-/// port, or a policed configuration port raises #GP too, since hv doesn't emulate INS and OUTS.
+/// access to the configuration ports that hv polices (`config`), and makes any other to the SMI
+/// command port, unless it touches both, which raises #GP; and hv performs any other access as the
+/// root issued it. String I/O to the console's UART, a PM1 control register, the SMI command port,
+/// or a policed configuration port raises #GP too, since hv doesn't emulate INS and OUTS.
 pub open spec fn handle(
     port: u16,
     size: u32,
@@ -157,8 +158,12 @@ pub open spec fn handle(
         v,
     )) {
         Outcome::Dropped
+    } else if pci && in_smi(c.smi, port as int, size as int) {
+        Outcome::Gp
     } else if pci {
         Outcome::Config
+    } else if in_smi(c.smi, port as int, size as int) {
+        Outcome::Smi
     } else {
         Outcome::Forward
     }

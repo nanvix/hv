@@ -777,6 +777,7 @@ sequenceDiagram
 | ACPI | `hv_acpi`'s lookup and its RSDP, MADT, FADT, HPET, DMAR, IVRS, MCFG and WSMT parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
 | SMI handlers | `hv_acpi::wsmt::check` | Checks what the lookup took from the firmware's WSMTs, before it uses any other table; refuses to start where the firmware doesn't vouch for its SMI handlers, unless the development-only override is set | TRUSTED: hv's platform lock check; boot-smoke |
 | VT-d's units | `hv_iommu::dmar::take` and `unit_of`, `hv_boot::locks::units::check` | Before VT-d starts, on a host bridge that hv-boot's table knows: reads the registers that place the processor's own units through CONFIG_ADDRESS and CONFIG_DATA, and in MCHBAR's window on the entry identity map, and hands them over with the bases of every unit that `take` returned, and that of the unit that names the imaging unit in the DMAR, if one does; refuses to start where the DMAR leaves out one of these whose device is there, where one of them is off, or where hv can't tell where they are, unless the development-only override is set | TRUSTED: hv's VT-d bring-up; boot-smoke |
+| The chipset's SMIs | `hv_boot::locks::smi::is_locked` and `port`, and the table's `has_smi_switch` | Tries, before any AP starts, whether the firmware locked the chipset's switch for SMIs, which it finds from PM1a's control register, as `hv_acpi::sleep::controls::find` gave it (#3123); refuses to start where the switch moves, unless the development-only override is set | TRUSTED: hv's platform lock check; boot-smoke, smi-switch-locked |
 | CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc`, and `hv_acpi`'s `Fadt::pm_timer` and `Hpet::registers` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |
 | hv's address space | `hv_paging::hv`'s builder | Describes hv's image by parts at its link addresses, each with its own rights and the page below the boot stack left out; the boot pool, the persistent log and the framebuffer at their identity addresses; and RAM and the ACPI tables in the direct map, which leaves out the image, so nothing maps hv's code writable. Maps the CPUs' stacks above guard pages. Each CPU, the APs included, writes hv's PAT as it loads CR3 (`enter`): entries 0 to 3 keep their power-up types, and entries 4 and 5 hold WC and WP for NPT's leaves (#1343); hv's own mappings use only entries 0 and 3 | TRUSTED: page-table glue, stacks; boot-smoke, the page-fault scenario; hv-paging's test that hv's mappings use only PAT entries 0 and 3, and exception-gp, which reads the PAT back |
 | x2APIC | `hv_smp::x2apic`'s ICR encodings | x2APIC mode before the first IPI | TRUSTED: x2APIC driver; boot-smoke |
@@ -785,7 +786,7 @@ sequenceDiagram
 | INIT to the others | `hv_smp::startup::init_others` | Sent with the x2APIC on, and followed by the SDM's 10 ms, before the IOMMUs translate, since a device could write the firmware's loop afterwards: `vtd::start` and `amdvi::start` take its `InitSent` (#3107) | TRUSTED: AP startup, hv's boot sequence; firmware-loop |
 | APs | `hv_smp::x2apic` | Two SIPIs each, at the SDM's delay; one AP at a time on the trampoline, and none after one that didn't come online; `online` published with Release and read with Acquire | TRUSTED: AP startup; smp-smoke, and svm-smoke in CI, which boots four CPUs with AMD-V under TCG (#1345) |
 | Every processor in hv | `hv_smp::startup::check` | Takes the MADT's enabled processors, whether it lists one that can be turned on later, and of each CPU its x2APIC ID, whether it's online, and whether it holds hv-vmx's or hv-svm's `Cpu`; after the SMRR check, and before `vmx::share` and `svm::share`; refuses to start where the check does, and puts its `AllInHv` in what the root's vCPUs share (#3107) | TRUSTED: hv's boot sequence; too-many-cpus |
-| Cross-CPU check | `hv_smp::mailbox` | At most one kick in flight per CPU (its kick flag); the NMI handler never waits | TRUSTED: cross-CPU requests, NMI handler; smp-smoke, svm-smoke |
+| Cross-CPU check | `hv_smp::mailbox` | At most one kick in flight per CPU (its kick flag); the NMI handler takes no lock, and waits for no CPU but one that makes the root's access to the SMI command port (#3123), which itself waits only for NMIs | TRUSTED: cross-CPU requests, NMI handler; smp-smoke, svm-smoke |
 
 Why the order:
 - `stop::fatal` and the log need the per-CPU data, and the IDT's NMI, #DF and #MC gates need the TSS's IST stacks;
@@ -833,9 +834,10 @@ builds run the test guest instead. `stop::fatal` reports and resets once, with t
 **NMIs** (`hv/src/nmi.rs`, `hv/src/smp.rs`). An NMI arrives on its own stack (IST2). The handler consumes the CPU's
 kick flag and serves its mailbox (`hv_smp::mailbox`), then returns. An NMI that no kick explains is the root's: the
 root run loop hands it to the CPU's root vCPU as a virtual NMI (`root::nmi`, #610), and a parked CPU drops it. Its
-obligations: it never faults, since a fault's `iretq` would unblock NMIs; it never waits for a lock or another CPU;
-and what it logs skips the log's lock. Checked by: TRUSTED: NMI handler, cross-CPU requests, IDT, log; smp-smoke's
-kick round trips.
+obligations: it never faults, since a fault's `iretq` would unblock NMIs; it never waits for a lock, nor for another CPU
+but the one that makes an access of the root's to the SMI command port (`hv/src/smi.rs`, #3123); and what it logs skips
+the log's lock. Checked by: TRUSTED: NMI handler, cross-CPU requests, hv's holds for the SMI command port, IDT, log;
+smp-smoke's kick round trips.
 
 **VM entries and exits** (`hv_vmx::run`, `hv_vmx::cpu`; [exits and interrupts](architecture/exits-and-interrupts.md)).
 `run` checks the VMCS shadow, writes it, and enters; the exit comes back through the trusted trampolines to `run`,

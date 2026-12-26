@@ -15,6 +15,7 @@ use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_vp::root::Platform;
 
 use crate::log::info;
+use crate::smi;
 
 /// The root's CONFIG_ADDRESS (port 0CF8h), which hv holds itself where the port policy hides PCI
 /// functions: one value for every root vCPU. Its lock also orders hv's writes of it to the port and
@@ -170,6 +171,10 @@ impl Platform for Native {
 
     fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
         self.config_access(port, size, write)
+    }
+
+    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        smi::access(port, size, write)
     }
 }
 

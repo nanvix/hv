@@ -152,6 +152,15 @@ jobs:
           cargo xtask qemu too-many-cpus --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      # boot-smoke with the switch for SMIs of QEMU's chipset locked, as firmware must leave it: hv, which
+      # tries to move it, says that it's locked (#3123). In boot-smoke itself, it's open.
+      - name: smi-switch-locked
+        id: smi-switch-locked
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: cargo xtask qemu smi-switch-locked --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # The baseline of the root payloads' smi case, without hv: what a firmware's SMI handler can do to
       # the registers of the CPU that calls it, and of the others (#3123).
       - name: smi-native
@@ -202,6 +211,18 @@ jobs:
         run: cargo xtask qemu svm-root-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      # smi-native's case with the root payloads as hv's root, under SVM: the firmware's SMI handler
+      # changes no register that hv or the root goes on with, whichever CPU calls it, even where an
+      # exception on a CPU that waits for the handler stops hv (#3123).
+      - name: svm-root-smi
+        id: svm-root-smi
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: |
+          cargo xtask qemu svm-root-smi --accel tcg
+          cargo xtask qemu svm-root-smi-stop --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # Its fourth stage: hv's test child runs through hv-vp's dispatch over hv-svm, then root-smoke's
       # guest as the root. The child switches no XSAVE state, so TCG runs it, which has neither XSAVEC
       # nor XSAVES; the child scenarios that go through DispatchVp run under WHPX only.
@@ -237,7 +258,7 @@ jobs:
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs
-        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.exception-pf.outcome == 'failure' || steps.vendor-refusal.outcome == 'failure' || steps.missing-microcode.outcome == 'failure' || steps.cpus-outside-hv.outcome == 'failure' || steps.smi-native.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.wrong-reads.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.svm-child-smoke.outcome == 'failure' || steps.amdvi-boot.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.exception-pf.outcome == 'failure' || steps.vendor-refusal.outcome == 'failure' || steps.missing-microcode.outcome == 'failure' || steps.cpus-outside-hv.outcome == 'failure' || steps.smi-switch-locked.outcome == 'failure' || steps.smi-native.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.wrong-reads.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.svm-root-smi.outcome == 'failure' || steps.svm-child-smoke.outcome == 'failure' || steps.amdvi-boot.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scenario-logs
@@ -260,12 +281,14 @@ jobs:
             echo "| vendor-refusal | $VENDOR_REFUSAL |"
             echo "| missing-microcode | $MISSING_MICROCODE |"
             echo "| cpus-outside-hv (non-blocking) | $CPUS_OUTSIDE_HV |"
+            echo "| smi-switch-locked (non-blocking) | $SMI_SWITCH_LOCKED |"
             echo "| smi-native (non-blocking) | $SMI_NATIVE |"
             echo "| svm-probe | $SVM_PROBE |"
             echo "| wrong-reads | $WRONG_READS |"
             echo "| svm-smoke | $SVM_SMOKE |"
             echo "| svm-guest | $SVM_GUEST |"
             echo "| svm-root-smoke | $SVM_ROOT_SMOKE |"
+            echo "| svm-root-smi (non-blocking) | $SVM_ROOT_SMI |"
             echo "| svm-child-smoke | $SVM_CHILD_SMOKE |"
             echo "| amdvi-boot | $AMDVI_BOOT |"
             echo "| hvloader | $HVLOADER |"
@@ -280,12 +303,14 @@ jobs:
           VENDOR_REFUSAL: ${{ steps.vendor-refusal.outcome }}
           MISSING_MICROCODE: ${{ steps.missing-microcode.outcome }}
           CPUS_OUTSIDE_HV: ${{ steps.cpus-outside-hv.outcome }}
+          SMI_SWITCH_LOCKED: ${{ steps.smi-switch-locked.outcome }}
           SMI_NATIVE: ${{ steps.smi-native.outcome }}
           SVM_PROBE: ${{ steps.svm-probe.outcome }}
           WRONG_READS: ${{ steps.wrong-reads.outcome }}
           SVM_SMOKE: ${{ steps.svm-smoke.outcome }}
           SVM_GUEST: ${{ steps.svm-guest.outcome }}
           SVM_ROOT_SMOKE: ${{ steps.svm-root-smoke.outcome }}
+          SVM_ROOT_SMI: ${{ steps.svm-root-smi.outcome }}
           SVM_CHILD_SMOKE: ${{ steps.svm-child-smoke.outcome }}
           AMDVI_BOOT: ${{ steps.amdvi-boot.outcome }}
           HVLOADER: ${{ steps.hvloader.outcome }}

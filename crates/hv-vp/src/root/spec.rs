@@ -241,6 +241,13 @@ pub open spec fn io_step(
                 } else {
                     done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
                 },
+                // hv's glue makes the access (`Platform::smi`): an IN gets its value. What else the
+                // firmware's SMI handler leaves in registers, the root doesn't get.
+                hv_partition::root::io::Outcome::Smi => if write {
+                    done(g, len)
+                } else {
+                    done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
+                },
                 hv_partition::root::io::Outcome::Gp => (faulted(g), gp(g)),
             }
         }

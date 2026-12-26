@@ -3,7 +3,8 @@
 
 use alloc::format;
 
-use super::table::{INTEL, LOCKS, known};
+use super::smi::{BIOS_RLS, EOS, GBL_SMI_EN, SmiEn, is_locked, port};
+use super::table::{INTEL, LOCKS, Q35, has_smi_switch, known};
 use super::units::Unit;
 use super::writers::WRITERS;
 use super::{
@@ -187,6 +188,80 @@ fn refuses_an_smrr_that_doesnt_cover_tseg() {
     }
 }
 
+/// SMI_EN on a chipset whose SMI_LOCK is `lock`, and how often hv wrote it.
+struct Switch {
+    value: u32,
+    lock: bool,
+    writes: usize,
+}
+
+impl SmiEn for Switch {
+    fn read(&mut self) -> u32 {
+        self.value
+    }
+
+    fn write(&mut self, value: u32) {
+        assert_eq!(value & (EOS | BIOS_RLS), 0);
+        let kept = if self.lock { EOS | GBL_SMI_EN } else { EOS };
+        self.value = value & !kept | self.value & kept;
+        self.writes += 1;
+    }
+}
+
+#[test]
+fn a_switch_is_locked_if_it_doesnt_move_and_stays_as_it_was() {
+    // Some events' enables and EOS, with SMIs on and off.
+    for value in [0x0000_202b, 0x0000_202a] {
+        for lock in [true, false] {
+            let mut smi_en = Switch {
+                value,
+                lock,
+                writes: 0,
+            };
+            assert_eq!(is_locked(&mut smi_en), Some(lock));
+            assert_eq!(smi_en.value, value);
+            // Only a switch that moved has to go back.
+            assert_eq!(smi_en.writes, if lock { 1 } else { 2 });
+        }
+    }
+}
+
+/// A port where nothing answers.
+struct Nothing;
+
+impl SmiEn for Nothing {
+    fn read(&mut self) -> u32 {
+        !0
+    }
+
+    fn write(&mut self, _: u32) {
+        panic!("a write where nothing answers");
+    }
+}
+
+#[test]
+fn a_port_where_nothing_answers_has_no_switch() {
+    assert_eq!(is_locked(&mut Nothing), None);
+}
+
+#[test]
+fn finds_the_switch_from_pm1as_control_register() {
+    // QEMU's q35, and the last port from which the register fits.
+    assert_eq!(port(0x604), Some(0x630));
+    assert_eq!(port(0xffd0), Some(0xfffc));
+    assert_eq!(port(0xffd1), None);
+    assert_eq!(port(0xffff), None);
+}
+
+#[test]
+fn knows_the_switch_of_its_host_bridges_and_of_qemus() {
+    assert!(has_smi_switch(INTEL, 0x4610));
+    assert!(has_smi_switch(INTEL, Q35));
+    assert!(!has_smi_switch(INTEL, 0x4601));
+    assert!(!has_smi_switch(0x1022, 0x4610));
+    assert!(!has_smi_switch(0x1022, Q35));
+}
+
 #[test]
 fn a_processor_may_have_only_the_writers_that_cpuid_allows() {
     // Leaf 7's EBX bit 25, leaf 6's EAX bit 19, leaf 1's EDX bit 21, and leaf 7's EDX bit 30.
@@ -350,6 +425,14 @@ fn says_each_refusal_as_hvs_log_does() {
                 device: 0x9a2d,
             },
             "hv doesn't know the VT-d unit of the Thunderbolt port at 00:07.1, 8086:9a2d",
+        ),
+        (
+            Refusal::SmiSwitch { port: Some(0x1830) },
+            "firmware left the switch for SMIs open: GBL_SMI_EN, at port 0x1830",
+        ),
+        (
+            Refusal::SmiSwitch { port: None },
+            "the FADT's PM1a control register doesn't lead to the switch for SMIs",
         ),
     ];
     for (refusal, line) in cases {

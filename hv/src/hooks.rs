@@ -5,19 +5,28 @@
 //! panics, or hangs on purpose, so that a scenario checks hv's exception path or its crash
 //! diagnostics end to end; takes VT-d over again, so that a scenario checks the path that takes it
 //! over from firmware; aims a device's DMA at hv's memory, so that a scenario checks that VT-d
-//! stops it; or runs a program of the root's on the processors that the firmware left in a loop, so
-//! that a scenario checks that hv's INIT stops it.
+//! stops it; runs a program of the root's on the processors that the firmware left in a loop, so
+//! that a scenario checks that hv's INIT stops it; or locks the chipset's switch for SMIs, so that a
+//! scenario checks that hv finds it locked.
 
 #[cfg(any(
     feature = "test-ud",
     feature = "test-pf",
     feature = "test-mce",
-    feature = "test-db"
+    feature = "test-db",
+    feature = "test-smi-stop"
 ))]
 use core::arch::asm;
 #[cfg(feature = "test-hang")]
 use core::sync::atomic::AtomicBool;
-#[cfg(any(feature = "test-crash", feature = "test-hang", feature = "test-db"))]
+#[cfg(feature = "test-smi-stop")]
+use core::sync::atomic::AtomicU32;
+#[cfg(any(
+    feature = "test-crash",
+    feature = "test-hang",
+    feature = "test-db",
+    feature = "test-smi-stop"
+))]
 use core::sync::atomic::Ordering;
 
 #[cfg(feature = "test-dma")]
@@ -27,17 +36,30 @@ pub mod firmware_loop;
 #[cfg(feature = "test-takeover")]
 pub mod takeover;
 
+#[cfg(feature = "test-smi-lock")]
+use hv_boot::locks::{CONFIG_ADDRESS, CONFIG_DATA};
 #[cfg(feature = "test-gp")]
 use hv_intrinsics::msr;
+#[cfg(feature = "test-smi-lock")]
+use hv_intrinsics::port;
 
 #[cfg(feature = "test-db")]
 use crate::exception::RESUMED_AT;
-#[cfg(any(feature = "test-gp", feature = "test-crash", feature = "test-db"))]
+#[cfg(any(feature = "test-crash", feature = "test-smi-stop"))]
+use crate::log::error;
+#[cfg(any(
+    feature = "test-gp",
+    feature = "test-crash",
+    feature = "test-db",
+    feature = "test-smi-stop"
+))]
 use crate::log::info;
 #[cfg(feature = "test-crash")]
-use crate::log::{error, warning};
+use crate::log::warning;
+#[cfg(any(feature = "test-crash", feature = "test-smi-stop"))]
+use crate::tsc;
 #[cfg(feature = "test-crash")]
-use crate::{percpu, smp, tsc};
+use crate::{percpu, smp};
 
 /// IA32_X2APIC_APICID, which is read-only in x2APIC mode, so that a WRMSR to it raises #GP (SDM
 /// Vol. 3A §13.12.1.2), also under QEMU, which drops writes to MSRs that it doesn't know.
@@ -62,6 +84,21 @@ const IA32_PAT: u32 = 0x277;
 /// swapped the halves or returned one twice would show.
 #[cfg(feature = "test-gp")]
 const IA32_EFER: u32 = 0xc000_0080;
+
+/// Locks the switch for SMIs of QEMU's q35, as firmware built for SMM does: sets SMI_LOCK, bit 4 of
+/// the ICH9's GEN_PMCON_1, at offset A0h of the LPC bridge's configuration space (00:1f.0).
+#[cfg(feature = "test-smi-lock")]
+pub fn lock_smi_switch() {
+    const GEN_PMCON_1: u32 = 1 << 31 | 0x1f << 11 | 0xa0;
+    const SMI_LOCK: u32 = 1 << 4;
+    // SAFETY: only the bootstrap processor runs, and nothing else uses the configuration ports
+    // meanwhile. The lock keeps the chipset's SMIs on or off, as they are.
+    unsafe {
+        port::write_u32(CONFIG_ADDRESS, GEN_PMCON_1);
+        let value = port::read_u32(CONFIG_DATA);
+        port::write_u32(CONFIG_DATA, value | SMI_LOCK);
+    }
+}
 
 /// Raises #GP with a WRMSR to the x2APIC ID register through `msr::try_write`, whose #GP hv
 /// recovers from, then rewrites IA32_SYSENTER_CS with its own value through it, and logs whether
@@ -223,10 +260,64 @@ pub fn recover_general_detect() {
 }
 
 /// Raises #UD.
-#[cfg(feature = "test-ud")]
+#[cfg(any(feature = "test-ud", feature = "test-smi-stop"))]
 pub fn raise_undefined_opcode() {
     // SAFETY: `ud2` raises #UD, whose handler reports it and stops hv.
     unsafe { asm!("ud2", options(nomem, nostack)) };
+}
+
+/// The CPU that raises #UD while another one holds it (`raise_while_held`).
+#[cfg(feature = "test-smi-stop")]
+const RAISES: u32 = 3;
+
+/// The root's first access to the SMI command port: yet to come, about to be made (`before_access`),
+/// or made, with its SMI over (`after_access`).
+#[cfg(feature = "test-smi-stop")]
+static ACCESS: AtomicU32 = AtomicU32::new(NOT_YET);
+#[cfg(feature = "test-smi-stop")]
+const NOT_YET: u32 = 0;
+#[cfg(feature = "test-smi-stop")]
+const ABOUT_TO: u32 = 1;
+#[cfg(feature = "test-smi-stop")]
+const MADE: u32 = 2;
+
+/// On CPU 3, which is `cpu` and runs its NMI handler to be held for the root's first access to the
+/// SMI command port: says that it's held, by the word `held`, as `hv_smi_hold` does, and raises #UD
+/// when the access is about to be made. That's when a machine check would be worst.
+#[cfg(feature = "test-smi-stop")]
+pub fn raise_while_held(cpu: &crate::percpu::PerCpu, held: u32) {
+    if cpu.index == RAISES {
+        cpu.smi.store(held, Ordering::Release);
+        while ACCESS.load(Ordering::Acquire) == NOT_YET {
+            hv_intrinsics::cpu::pause();
+        }
+        raise_undefined_opcode();
+    }
+}
+
+/// On the CPU that makes the access, once it has looked for the last time whether hv is stopping:
+/// has CPU 3 raise its #UD, and gives it a millisecond to get to hv's handler.
+#[cfg(feature = "test-smi-stop")]
+pub fn before_access() {
+    ACCESS.store(ABOUT_TO, Ordering::Release);
+    tsc::delay(1_000);
+}
+
+/// Notes that the access is made, and its SMI over.
+#[cfg(feature = "test-smi-stop")]
+pub fn after_access() {
+    ACCESS.store(MADE, Ordering::Release);
+}
+
+/// Logs whether hv's exception handler, which has just started, let the access come first: its SMI
+/// would have found the registers that the handler goes on with.
+#[cfg(feature = "test-smi-stop")]
+pub fn check_access() {
+    match ACCESS.load(Ordering::Acquire) {
+        NOT_YET => {}
+        MADE => info!("test-smi-stop: the exception's handler runs once the SMI is over"),
+        _ => error!("test-smi-stop: the exception's handler runs before the SMI has come"),
+    }
 }
 
 /// Runs hv's #MC handler through `int 18`, as a machine check would, though no bank holds an

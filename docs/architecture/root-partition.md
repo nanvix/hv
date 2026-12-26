@@ -95,16 +95,17 @@ probe](../nested-probe.md), fallback 9).
   come later.
 - hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP, as
   the processor's own checks would: on AMD's processors, also bit 12, the delivery status, which Intel's ignore in
-  x2APIC mode. One with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs
-  they address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
-  physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast destination, or an x2APIC cluster
-  destination expands over the root's vCPUs only, and never reaches a parked sibling. The ICR emulation decodes both
-  destination modes, logical destinations by the logical IDs that x2APIC mode derives from the x2APIC IDs. Both
-  manuals state that derivation (SDM Vol. 3A §13.12.10.2, APM Vol. 2 §16.14), but an emulated APIC may not follow it:
-  QEMU's derives it otherwise for x2APIC IDs of 16 and up. So each root CPU checks at boot that its LDR reads its
-  own. Where one doesn't, hv gives every IPI to logical IDs #GP, as for reserved bits; the root uses physical mode,
-  so it sends none. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once each, and
-  never as INIT or SIPI.
+  x2APIC mode. One with a reserved delivery mode is dropped, and so is an SMI, for which the firmware's handler might
+  take the root's last command for a new one while a CPU runs hv ([below](#commands-to-the-firmwares-smi-handler)). INIT
+  and SIPI become hv's own signals to the root vCPUs they address ([boot](boot.md#ap-start-the-initsipi-state-machine)).
+  hv re-sends a fixed IPI or an NMI as one physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast
+  destination, or an x2APIC cluster destination expands over the root's vCPUs only, and never reaches a parked sibling.
+  The ICR emulation decodes both destination modes, logical destinations by the logical IDs that x2APIC mode derives
+  from the x2APIC IDs. Both manuals state that derivation (SDM Vol. 3A §13.12.10.2, APM Vol. 2 §16.14), but an emulated
+  APIC may not follow it: QEMU's derives it otherwise for x2APIC IDs of 16 and up. So each root CPU checks at boot that
+  its LDR reads its own. Where one doesn't, hv gives every IPI to logical IDs #GP, as for reserved bits; the root uses
+  physical mode, so it sends none. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once
+  each, and never as INIT, SIPI, or an SMI.
 - Under SVM and another hypervisor but KVM, the root's TPR writes exit too, and hv makes each of them on the same
   CPU, since WHPX's nested SVM never completes the root's own ([intercepts](#intercepts)). The TPR stays the root's.
 - hv keeps one table of the root's CPUs, by CPU index: each root vCPU's x2APIC ID, or none for a parked sibling or
@@ -164,6 +165,46 @@ virtual NMI; a parked CPU drops it, as a processor in the wait-for-SIPI state do
 is consumed by one NMI, so hv never passes on more NMIs than the root and the platform sent. The root runs with
 `nmi_watchdog=0` at first. A root NMI that merges with a kick is lost, at most one per kick; that's a documented
 limitation.
+
+## Commands to the firmware's SMI handler
+
+A write to the SMI command port raises an SMI on every processor, and the firmware's handler runs above hv. It may take
+a command's parameters from the registers of any processor, whichever one wrote, and leave its answer there. Linux's
+code suggests that some handlers take CPU 0's. It has its ACPI work done there: "On some machines, a software-initiated
+SMI causes corruption unless the SMI runs on CPU 0" (`drivers/acpi/osl.c`). Dell's driver writes its commands there, too
+(`drivers/platform/x86/dell/dcdbas.c`). So a root that wrote to the port on CPU 1 while CPU 0 ran hv could have the
+handler change hv's registers (T2, #3123).
+
+So hv makes the root's accesses to that port itself, one at a time, and reads too, since a firmware can trap them:
+1. The CPU whose root vCPU makes the access marks every other CPU that runs hv, the parked ones too, and kicks it.
+2. Each of them waits in its NMI handler, with its registers on its stack, and all but RSP cleared. So the handler finds
+   nothing of hv's to take for a parameter, and what it changes there is lost.
+3. The first CPU then kicks itself, and makes the access in its own NMI handler, with its registers on its stack too.
+   An SMI may come some instructions after the access, so the CPU stays there for at least 100 µs. In its run loop, an
+   NMI could come in between, and the SMI would find the registers of hv's NMI handler.
+4. It lets the others go on.
+
+An NMI reaches a CPU whatever lock it holds or waits for, and the first CPU takes no other lock until it has let the
+others go, so none of them waits in a circle. One case needs care. A CPU that kicks another one first sets that CPU's
+flag, and then sends the NMI. If it were held in between, the first CPU would find the flag set, send no NMI itself, and
+wait for one that never comes. So a CPU sends that NMI first, and waits after that. If a CPU doesn't come within 1.5 s
+(7.5 s under a hypervisor), hv stops, and names it. Once hv is stopping, for whatever reason, it makes no access.
+
+An exception may come to a CPU that waits in its NMI handler, or to the one that makes the access: a machine check, or on
+AMD's processors an INIT, which hv takes as #SX. hv's handler for it would run with hv's registers, and stop hv, which
+lets the other CPUs go on, though an SMI may still come. So the exception's entry first waits until the access is over.
+hv then reports the exception, or, if it stopped meanwhile because a CPU didn't come, that alone.
+
+The root can't put a command's SMI off until hv's CPUs go on: hv starts only where the firmware locked the chipset's
+switch for SMIs ([boot](boot.md#vt-d-first)).
+
+The root can raise SMIs in other ways, too, such as by a timer in the chipset, and then no CPU is held. hv assumes that
+the handler uses no processor's registers for those ([threat model](../threat-model.md#assumptions)). It drops the
+root's SMI IPIs, since the port still has the last command then, and a handler might take that for a new one.
+
+The handler finds the command in AL, the port in DX where that isn't B2h, and every other general-purpose register 0.
+hv drops what it leaves there, but for the value that an IN reads. So a driver of the root's that passes parameters in
+registers doesn't work under hv yet (#3123). A command without any does, such as those of ACPI.
 
 ## Memory types and MTRR virtualization
 
@@ -347,7 +388,7 @@ them, and nowhere else. It requires the firmware's promise that no software move
 `unsafe_unlocked_platform` lets it start without ([threat model](../threat-model.md#assumptions), #3085). hv-vp proves
 what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs. It also proves that its
 dispatcher of the root's exits makes an MSR or port access only where those policies pass it, or hand it to hv's
-configuration lock (#3022).
+configuration lock (#3022) or to hv's glue for the SMI command port ([above](#commands-to-the-firmwares-smi-handler)).
 
 | Intercept | Why | Effect |
 |---|---|---|
@@ -370,7 +411,7 @@ configuration lock (#3022).
 | x2APIC ICR writes | No CPU may start outside hv's control, and no IPI may reach a parked sibling | INIT and SIPI become hv's own signals to the addressed root vCPUs ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)), and an INIT for the BSP resets the platform; other IPIs re-sent to each addressed root vCPU in physical mode; reserved bits get #GP ([the LAPIC contract](#the-lapic-contract)) |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
-| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. hv looks for SLP_EN in the register's second byte, which holds it, and at the same bit of the first one, whose port many FADTs give as the platform's sleep control register, though it isn't hardware-reduced (#3046). In the PM1 control register, that bit is reserved and reads as 0, so a normal root never sets it. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too; every other SMI command passes, since hv starts only where the firmware promises that its SMI handlers reach no memory of hv's for the root ([boot](boot.md#vt-d-first)). hv refuses to start where a sleep register isn't an I/O port that it polices: a hardware-reduced platform's sleep control register, or another platform's that isn't the first or second byte of PM1a's control register, a PM1 control block outside I/O space or past its first port's bit 0, a PM1 control block or SMI command port past port FFFFh, or a PM1 control block for which the FADT's two fields give different ports ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
+| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. hv looks for SLP_EN in the register's second byte, which holds it, and at the same bit of the first one, whose port many FADTs give as the platform's sleep control register, though it isn't hardware-reduced (#3046). In the PM1 control register, that bit is reserved and reads as 0, so a normal root never sets it. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too. hv makes every other access to that port itself, while no CPU has a register that hv goes on with ([above](#commands-to-the-firmwares-smi-handler)), and starts only where the firmware promises that its SMI handlers reach no memory of hv's for the root ([boot](boot.md#vt-d-first)). hv refuses to start where a sleep register isn't an I/O port that it polices: a hardware-reduced platform's sleep control register, or another platform's that isn't the first or second byte of PM1a's control register, a PM1 control block outside I/O space or past its first port's bit 0, a PM1 control block or SMI command port past port FFFFh, or a PM1 control block for which the FADT's two fields give different ports ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively: hv executes WBINVD instead, which writes the dirty lines back first |
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
 | ENCLS, where the processor allows "enable ENCLS exiting" (VMX only: AMD's processors have no SGX) | SGX is hidden, but CPUID doesn't control ENCLS itself | Every leaf that gets past ENCLS's own checks exits, through an all-ones ENCLS-exiting bitmap: inject #UD |

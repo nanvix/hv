@@ -29,7 +29,8 @@
 //! The record of a native boot has no BootInfo, so only the lock, DMAR, CLFLUSH, takeover, and
 //! root checks decide there. The replay takes BootInfo's word for hv's link address and image
 //! size, and the record's DMAR for the one that hv's ACPI lookup finds, and it leaves out the
-//! checks that it can't replay yet: the other ACPI tables'.
+//! checks that it can't replay yet: the other ACPI tables'. It also leaves out the one of the
+//! chipset's switch for SMIs, which only a write shows to be locked.
 
 mod vtd;
 

@@ -65,15 +65,16 @@ env:
   # The lists. boot-smoke and smp-smoke are the firmware's and the boot's baselines. The root
   # payloads take `nested=kvm` under KVM, where MONITOR's leaf passes through (#1753).
   # svm-root-dma-isolation needs the AMD jobs' own QEMU (below).
-  VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke smp-smoke-smt-on smp-smoke-smt-no-level vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt vmx-root-payloads-smt-on root-dma-isolation child-machine-check exception-ud' }}
-  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-root-smoke-wide svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-dma-isolation svm-child-machine-check exception-ud' }}
+  VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke smp-smoke-smt-on smp-smoke-smt-no-level vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt vmx-root-payloads-smt-on vmx-root-smi root-dma-isolation child-machine-check exception-ud' }}
+  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-root-smoke-wide svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-smi svm-root-dma-isolation svm-child-machine-check exception-ud' }}
   # The scenarios whose failures the summary shows without failing the job. One that's new to the lane
   # is here until its first clean day on main (docs/ci.md records the date), and these stay for a
   # reason of their own:
   # - child-linux-smp-stagea: its child's slowdown on one runner model (#2715);
   # - svm-child-azurelinux, svm-child-azurelinux-xapic, and svm-child-azurelinux-stagea: their child's
   #   UEFI firmware overflows its stack where it runs too slowly (#2108).
-  NONBLOCKING: svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-azurelinux-stagea child-machine-check svm-child-machine-check
+  # vmx-root-smi and svm-root-smi are new (#3123).
+  NONBLOCKING: vmx-root-smi svm-root-smi svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-azurelinux-stagea child-machine-check svm-child-machine-check
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, whose driver waits longer under KVM
   # (child-linux/timeouts-kvm*.sh).
@@ -281,7 +282,7 @@ jobs:
       matrix:
         job: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-26.04
-    # An Intel job's scenarios take up to about 315 minutes at their timeouts: the VMX list about 45,
+    # An Intel job's scenarios take up to about 320 minutes at their timeouts: the VMX list about 50,
     # then the image list 270. A job that its timeout cuts loses its summary and its artifact, so the
     # timeout leaves room for setup and firmware retries.
     timeout-minutes: 340
