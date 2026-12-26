@@ -17,7 +17,8 @@
 //!
 //! hv copies the input in before it validates it, and writes the output once, after the call has
 //! its result, so the root can't change an input that hv has checked. hv preserves the other
-//! registers.
+//! registers, and `RDX` and `R8` too, unless the call succeeds and its [`CallCode`] names an output
+//! there.
 //!
 //! # Rep calls
 //! A rep call's input page holds a fixed header, followed by one element per rep if the call's

@@ -75,7 +75,8 @@ root kernel never turns on its Hyper-V support and never issues a TLFS hypercall
 - **Pages:** the input and output pages are page aligned (else `INVALID_ALIGNMENT`) and root RAM (else
   `ACCESS_DENIED`). A call without an output ignores R8. hv copies the input in once, before it checks it, and
   writes the output once, when the call has its result, so the root can't change an input after hv has checked it.
-  hv preserves the other registers.
+  hv preserves the other registers, and RDX and R8 too, unless the call succeeds and its row below names an output
+  there.
 - **Forms:** each call has one form. A simple call passes its input and output in pages; a fast call passes them
   in RDX and R8; a rep call's input page holds a header, then one element per rep for the calls whose reps take
   one (deposit and map: a root page each), and its output page, if any, one element per rep. The other rep calls
@@ -368,8 +369,8 @@ In v0, and in a stage A partition, the VMM keeps halt and wait-for-SIPI itself, 
 (CPUID hides it), so the internal activity state and `TSC_DEADLINE` read as zero and take only zero
 ([stage B](#stage-b-hvs-apic-for-children) gives them meaning); so does pending event 1, since an
 exception's event fits in pending event 0. Children don't see CET in v0, so S_CET, SSP, and the interrupt SSP table
-address read as zero and take only zero too. Writing the activity state makes a VP that a triple fault shut down
-active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
+address read as zero and take only zero too. Writing the activity state makes a shut-down VP active again.
+The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
 interrupt or exception. `SetVpRegisters` takes a pending interruption and a pending exception event (pending
 event 0) together, since it checks each value on its own, but `DispatchVp` fails with `INVALID_REGISTER_VALUE` if
 both registers are pending, and no exit leaves both. Any return, an `interrupted` one included, may leave the pending
@@ -516,8 +517,8 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed (stage A; in stage B, `DispatchVp` returns `halted` instead) | Header only | Nothing. hv may still have an event that the VP can take: one of [the held events](#registers), as after `STI; HLT`, where the STI's shadow held it back until the `HLT`, or a debug exception: a single step, such as the one over the `HLT`, or a breakpoint that DR7 enables, in the pending debug exceptions. The VMM then dispatches the VP again instead of halting it, and hv injects the event |
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
 | `X64_APIC_EOI` | `8001_0004h` | [Stage B](#stage-b-hvs-apic-for-children): the EOI of a level-triggered vector, which hv has completed | The TLFS `HV_X64_APIC_EOI_MESSAGE`: the VP index and the vector, without an intercept header | Nothing; the VMM's IOAPIC takes the EOI |
-| `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
-| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks, or the VP turned on 32-bit PAE paging, which v0 doesn't run | VP index | Fix the state |
+| `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault, or hv can't run the VP on for another reason than the next row's, such as an exit that it doesn't support, or one that left a state that its checks refuse. The VP is shut down | Header only | Reset or stop the VM |
+| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | hv's checks before a VM entry refuse the VP's state, as after it turned on 32-bit PAE paging, which v0 doesn't run | VP index | Fix the state |
 
 A child's VMCALL is a TLFS hypercall, which hv forwards at any CPL, but for the calls that it refuses itself (below),
 with the registers of the TLFS calling convention, its 32-bit form's included. The VMM completes it through the
