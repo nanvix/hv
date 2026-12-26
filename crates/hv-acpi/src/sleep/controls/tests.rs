@@ -87,8 +87,77 @@ fn finds_the_sleep_controls() {
     assert_eq!(find(&memory(), &f), Ok(extended));
 }
 
-/// hv refuses each register that the root's port policy couldn't police, the first one in the
-/// FADT's order, and logs why.
+/// A sleep control register that is the first or second byte of PM1a's control register changes
+/// nothing: the port policy polices that byte. In linuxhw/ACPI's 662 dumps, 142 FADTs of platforms
+/// that aren't hardware-reduced name one: 111 PM1a's first byte, to be accessed as a doubleword, and
+/// 31 its second, as a byte or as a doubleword. hv refuses any other one, those in PM1b's control
+/// register among them, where the policy lets PM1b's sleep type for S5 through instead (here 5, not
+/// 7).
+#[test]
+fn takes_a_sleep_control_register_in_pm1as_control_register() {
+    let at = |address| GenericAddress {
+        space_id: SYSTEM_IO,
+        bit_width: 8,
+        bit_offset: 0,
+        access_size: 1,
+        address,
+    };
+    let mut f = fadt();
+    f.pm1b_cnt_blk = 0x804;
+    let taken = controls(Some(0x604), Some(0x804), None);
+    for address in [0x604, 0x605] {
+        for access_size in [1, 3] {
+            f.sleep_control_reg = Some(GenericAddress {
+                access_size,
+                ..at(address)
+            });
+            assert_eq!(find(&memory(), &f), Ok(taken), "{address:#x}");
+        }
+    }
+    let wide = GenericAddress {
+        bit_width: 16,
+        ..at(0x604)
+    };
+    let shifted = GenericAddress {
+        bit_offset: 5,
+        ..at(0x604)
+    };
+    let mapped = GenericAddress {
+        space_id: SYSTEM_MEMORY,
+        ..at(0x605)
+    };
+    let mut refused = |flags, reg: GenericAddress| {
+        (f.flags, f.sleep_control_reg) = (flags, Some(reg));
+        let refusal = Refusal::SleepControl {
+            address: reg.address,
+            space: reg.space_id,
+        };
+        assert_eq!(find(&memory(), &f), Err(refusal), "{reg:?}");
+    };
+    for address in [0x603, 0x606, 0x1_0604, 0x804, 0x805] {
+        refused(0, at(address));
+    }
+    for reg in [wide, shifted, mapped] {
+        refused(0, reg);
+    }
+    // The four hardware-reduced FADTs there that name a PM1 control register have it in its second
+    // byte.
+    refused(HW_REDUCED_ACPI, at(0x605));
+    // The second byte of a PM1a control register at the last port isn't at a port.
+    (f.flags, f.pm1a_cnt_blk, f.x_pm1a_cnt_blk) = (0, 0xffff, None);
+    f.sleep_control_reg = Some(at(0xffff));
+    let last = controls(Some(0xffff), Some(0x804), None);
+    assert_eq!(find(&memory(), &f), Ok(last));
+    f.sleep_control_reg = Some(at(0x1_0000));
+    let past = Refusal::SleepControl {
+        address: 0x1_0000,
+        space: SYSTEM_IO,
+    };
+    assert_eq!(find(&memory(), &f), Err(past));
+}
+
+/// hv refuses each register that the root's port policy couldn't police, the first one in `find`'s
+/// order, and logs why.
 #[test]
 fn refuses_registers_that_the_port_policy_cant_police() {
     type Change<'a> = &'a dyn Fn(&mut Fadt);

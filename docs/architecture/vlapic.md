@@ -456,13 +456,17 @@ decides before the switch and rewrites the register page from the VP's record.
   VP, and moves it first when the VP's thread dispatches the VP on another CPU. The timer's interrupt ends a running
   child's run, as any interrupt does, or wakes a halted VP. A deadline that has passed, such as the one that woke a
   halted VP, arms nothing, and `hvdrv` dispatches the VP again at once: the dispatch's hold expires the timer before any
-  entry, which a timer armed in the past would only interrupt at once, at the cost of an entry and an exit.
-- **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed, or 0 for none. When the VP's
+  entry, which a timer armed in the past would only interrupt at once, at the cost of an entry and an exit. For a VP
+  that ticks at a steady pace, `hvdrv` arms the hrtimer for the next deadline by then, before hv knows it, so that hv
+  needn't return for it ([hvdrv](../hvdrv.md#the-devhv-interface)).
+- **An earlier deadline.** `hvdrv` tells hv, in the run page, where its timer is armed, or 0 for nowhere. When the VP's
   deadline is earlier than that, or is set while that value is 0, hv returns to the root, **interrupted**, so that
   `hvdrv` re-arms: before it enters the VP, which catches a deadline that a VMM's call set while the VP was idle,
   such as a restore's, and as soon as a running VP moves its deadline. hv checks before each entry, against the
   deadline that the plan's hold leaves, once it expired a due timer; what the hold took then waits in the record as
-  the delivery to redo. A later deadline needs no return: the timer fires early and finds nothing due.
+  the delivery to redo. A later deadline needs no return: the timer fires early and finds nothing due. Expiring a
+  periodic count's timer sets its next deadline, so that dispatch returns too, before the entry with the interrupt,
+  unless `hvdrv` has armed its hrtimer for that deadline by then, as it does for a VP that ticks at a steady pace.
 - **A new TSC offset** moves every deadline of the partition in the root's TSC. A guest write to `IA32_TSC` exits
   to the VMM; it does not produce a dispatch wake set. If the VMM's `SetVpRegisters(TSC)` changes the offset, hv
   publishes it first. For each slot in that partition, hv reads the run-owner word and, if it names a CPU, reads

@@ -205,4 +205,24 @@ pub open spec fn shows(w: Words, nmi: bool, interrupt: Option<u8>) -> bool {
     &&& highest(vectors(w.words), interrupt)
 }
 
+/// What a read of the words found, `nmi` and `interrupt`, goes no lower than any event of `w`'s: it
+/// found the NMI, if `w` has it, and an external interrupt no lower than any of `w`'s.
+pub open spec fn covers(w: Words, nmi: bool, interrupt: Option<u8>) -> bool {
+    forall|f: Event| #[trigger]
+        w.events.contains(f) ==> if f.vector == 2 {
+            nmi
+        } else {
+            interrupt matches Some(x) && f.vector <= x as nat
+        }
+}
+
+/// The words `w` have the events that a read of them found, `nmi` and `interrupt`: the NMI, if it
+/// found it, and the external interrupt `interrupt`, if any.
+pub open spec fn has(w: Words, nmi: bool, interrupt: Option<u8>) -> bool {
+    &&& nmi ==> w.events.contains(Event { source: IrqSource::Vmm, vector: 2 })
+    &&& interrupt matches Some(x) ==> x != 2 && w.events.contains(
+        Event { source: IrqSource::Vmm, vector: x as nat },
+    )
+}
+
 } // verus!

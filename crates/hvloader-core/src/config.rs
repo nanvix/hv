@@ -49,17 +49,21 @@
 //! `unsafe_vtd_without_catch_all = true` is for development platforms only, such as QEMU, whose
 //! DMAR lists every device in a VT-d unit's device scope. It weakens hv's protections: hv then
 //! starts even if no VT-d unit has INCLUDE_PCI_ALL set, so a device that no unit lists does DMA
-//! without translation and can reach any memory, hv's included. hv logs a warning on every boot
-//! with it, whatever `log` says. Never set it on a machine whose devices aren't trusted.
+//! without translation and can reach any memory, hv's included. hv also starts where the DMAR leaves
+//! out one of the processor's own units whose device is there, such as the graphics', where one of
+//! these is off, or where hv can't tell where they are, and the DMA of the devices behind such a
+//! unit may then go untranslated. hv logs a warning on every boot with it, whatever `log` says.
+//! Never set it on a machine whose devices aren't trusted.
 //!
 //! `unsafe_unlocked_platform = true` is for development platforms only too, such as QEMU, whose
 //! host bridge has none of the lock bits that firmware sets on real platforms. It weakens hv's
 //! protections: hv then starts even if it can't tell that firmware locked the registers that
 //! place memory and closed SMRAM, so the root may remap memory around hv, or write SMM code, which
 //! runs above hv. hv also starts where the firmware doesn't vouch for its SMI handlers, through
-//! which the root may then reach hv's memory, and takes an AMD IOMMU whose capability block doesn't
-//! lock, as QEMU's doesn't. hv logs a warning on every boot with it, whatever `log` says. Never set
-//! it on a machine whose root isn't trusted.
+//! which the root may then reach hv's memory, and where it left on a CPU feature that writes memory
+//! by itself, and takes an AMD IOMMU whose capability block doesn't lock, as QEMU's doesn't. hv logs
+//! a warning on every boot with it, whatever `log` says. Never set it on a machine whose root isn't
+//! trusted.
 //!
 //! `unsafe_missing_microcode = true` is for test setups only, such as CI's hosted runners, whose
 //! outer hypervisor hides the CPU's fixes against speculation vulnerabilities, most of which only
@@ -110,7 +114,8 @@ pub struct Hv {
     pub panic_seconds: u16,
     /// Whether every hardware thread runs a root vCPU, SMT siblings included.
     pub smt: bool,
-    /// Whether hv starts when no VT-d unit has INCLUDE_PCI_ALL set: development only, and unsafe.
+    /// Whether hv starts when no VT-d unit has INCLUDE_PCI_ALL set, or when the DMAR leaves out one
+    /// of the processor's own units: development only, and unsafe.
     pub unsafe_vtd_without_catch_all: bool,
     /// Whether hv starts when it can't tell that firmware closed the platform's lock bits:
     /// development only, and unsafe.

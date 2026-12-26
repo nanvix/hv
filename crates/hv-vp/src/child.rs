@@ -85,7 +85,7 @@ use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 use hv_virt::held::Held;
 #[cfg(verus_keep_ghost)]
-use hv_virt::held::{same, software};
+use hv_virt::held::{keeps, same, software};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 #[cfg(verus_keep_ghost)]
@@ -133,7 +133,7 @@ use crate::dispatch::spec::msrs_take;
 use crate::dispatch::{Refusal, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
-use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, MsrRules, OWNED_CR0, OWNED_CR4};
+use crate::exits::{self, Cr0Write, Cr4Write, IA32_DEBUGCTL, MsrRules, OWNED_CR0, OWNED_CR4};
 use crate::inputs::Inputs;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
@@ -141,7 +141,7 @@ use crate::record::proofs::lemma_child_guest;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::{checkable, child_exits, child_guest, determined, ready, settled};
 #[cfg(verus_keep_ghost)]
-use crate::root::spec::{completed, edx_eax as edx_eax_of, with_edx_eax};
+use crate::root::spec::{completed, cr_state as cr_state_of, edx_eax as edx_eax_of, with_edx_eax};
 use crate::root::{complete, edx_eax};
 #[cfg(verus_keep_ghost)]
 use crate::switch::CHILD_XSTATE;
@@ -154,9 +154,11 @@ use crate::switch::exited::reports;
 use crate::switch::halt::{lemma_decided, model_halt, waiting};
 use crate::switch::held::{RootHeld, Switched};
 #[cfg(verus_keep_ghost)]
-use crate::switch::held::{given_back, switched_in, switched_out};
+use crate::switch::held::{given_back, stands, switched_in};
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
+#[cfg(verus_keep_ghost)]
+use crate::switch::proofs::lemma_xss_exits;
 #[cfg(verus_keep_ghost)]
 use crate::switch::spec::{apic_msr as spec_apic_msr, spec_ctrl_apart};
 #[cfg(verus_keep_ghost)]
@@ -1925,9 +1927,9 @@ pub proof fn halting<B: ControlBlock>(halting: Halting<B>)
 pub enum Handled {
     /// hv completed the exit: the VP continues.
     Done,
-    /// hv completed a write that turned paging on or off (`exits::mov_to_cr0`): the run drops the
-    /// VP's guest-linear translations before its next entry, as the processor does, and the VP
-    /// continues.
+    /// hv completed a write that turned paging on or off (`exits::mov_to_cr0`), or one of CR4
+    /// (`exits::mov_to_cr4`): the run drops the VP's guest-linear translations before its next
+    /// entry, as the processor does, and the VP continues.
     Paging,
     /// hv raises this fault at the instruction, as for a VMX instruction (#UD), with RFLAGS.RF set
     /// as delivering a fault sets it. Its error code is the one that it pushes in protected mode;
@@ -2183,13 +2185,14 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// CPU back to the root's, after the VP's last exit of the dispatch. It changes only the
     /// record's values of `switch::SWITCHED_MSRS` and what its XSAVE area holds.
     ///
-    /// The record then has what the CPU held, `regs`, in the registers that hv has to switch for this
-    /// backend, but for XCR0 and IA32_XSS, of which it has the VP's already
-    /// (`switch::held::switched_out`). And the CPU holds in them what the host kept in `enter`, as `root`
-    /// said.
+    /// The record then has what the CPU held, `regs`, in the registers that hv has to switch for
+    /// this backend (`switch::held::stands`). It has the VP's XCR0 and IA32_XSS already, since the
+    /// CPU holds the record's (`Switched::current`), so the host takes neither from it. And the CPU
+    /// holds in these registers what the host kept in `enter`, as `root` said.
     fn leave(&mut self, rec: &mut Record<B>, regs: &mut Tracked<Held>, root: &mut Tracked<RootHeld>)
         requires
             old(root)@.root() is Some,
+            Switched::of(old(regs)@, *old(rec)).current(),
         ensures
             *final(rec) == (Record {
                 msrs: final(rec).msrs,
@@ -2197,7 +2200,7 @@ pub trait Host<B: ControlBlock>: RawReader {
                 ..*old(rec)
             }),
             final(rec).keeps_areas(*old(rec)),
-            switched_out(*old(rec), *final(rec), old(regs)@),
+            stands(*final(rec), old(regs)@),
             given_back::<B>(old(root)@.root()->Some_0, final(regs)@),
             final(root)@.root() is None,
     ;
@@ -3186,6 +3189,22 @@ fn source<B: ControlBlock>(block: &B, gpr: u8) -> (v: u64)
     }
 }
 
+/// The registers of `block` that decide a child's MOV to CR0 or CR4.
+fn cr_state<B: ControlBlock>(block: &B) -> (s: CrState)
+    ensures
+        s == cr_state_of(block.guest()),
+{
+    let tr = block.reg(Reg::Attributes(Segment::Tr)) & 0xf;
+    CrState {
+        cr0: block.reg(Reg::Cr0),
+        cr3: block.reg(Reg::Cr3),
+        cr4: block.reg(Reg::Cr4),
+        efer: block.reg(Reg::Efer),
+        cs_l: block.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
+        tr_16bit: tr == 1 || tr == 3,
+    }
+}
+
 /// Handles a child's MOV of `value` to CR0, of `len` bytes, which exited because it changes a bit
 /// that hv owns, as `exits::mov_to_cr0` decides it (`spec::write_cr0`), completing it first where
 /// it takes it (`spec::completed_to`).
@@ -3202,15 +3221,7 @@ fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled
         old(block).canonical() ==> final(block).canonical(),
         forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
 {
-    let tr = block.reg(Reg::Attributes(Segment::Tr)) & 0xf;
-    let s = CrState {
-        cr0: block.reg(Reg::Cr0),
-        cr3: block.reg(Reg::Cr3),
-        cr4: block.reg(Reg::Cr4),
-        efer: block.reg(Reg::Efer),
-        cs_l: block.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
-        tr_16bit: tr == 1 || tr == 3,
-    };
+    let s = cr_state(block);
     let fixed = B::fixed();
     proof {
         B::lemma_fixed();
@@ -3223,10 +3234,8 @@ fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled
             proof {
                 assert(spec::completed_to(before, *block, len));
             }
-            block.set_cr_ownership(
-                Owned { mask: OWNED_CR0, shadow },
-                Owned { mask: OWNED_CR4, shadow: 0 },
-            );
+            let (_, cr4) = block.cr_ownership();
+            block.set_cr_ownership(Owned { mask: OWNED_CR0, shadow }, cr4);
             block.set_reg(Reg::Cr0, actual);
             block.set_reg(Reg::Efer, efer);
             if paging {
@@ -3238,11 +3247,45 @@ fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled
     }
 }
 
+/// Handles a child's MOV of `value` to CR4, of `len` bytes, which exited because it changes a bit
+/// that hv owns, as `exits::mov_to_cr4` decides it (`spec::write_cr4`), completing it first where
+/// it takes it (`spec::completed_to`).
+fn write_cr4<B: ControlBlock, M: Blocks<B>>(block: &mut B, value: u64, len: u8) -> (h: Handled)
+    ensures
+        (final(block).guest(), h) == spec::write_cr4(
+            old(block).guest(),
+            value,
+            len,
+            B::spec_fixed(),
+        ),
+        !(h is Raise) ==> exists|mid: B| #[trigger] spec::completed_to(*old(block), mid, len),
+        final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
+        forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
+{
+    let s = cr_state(block);
+    match exits::mov_to_cr4(&s, value, exits::cr4_settable::<B, M>(), B::fixed().cr4) {
+        Cr4Write::Gp => Handled::Raise { vector: 13, error_code: Some(0) },
+        Cr4Write::Set { shadow, actual } => {
+            let ghost before = *block;
+            complete(block, len);
+            proof {
+                assert(spec::completed_to(before, *block, len));
+            }
+            let (cr0, _) = block.cr_ownership();
+            block.set_cr_ownership(cr0, Owned { mask: OWNED_CR4, shadow });
+            block.set_reg(Reg::Cr4, actual);
+            Handled::Paging
+        },
+    }
+}
+
 /// Handles a child's MOV to or from control register `cr` (`op`), of `len` bytes, which exited
 /// (`spec::cr_access`): a read or a write of CR8, the task priority that the VP's record holds, and
-/// a write of CR0 or CR4 that changes a bit that hv owns. The others go to the VMM. A ready block
+/// a write of CR0 or CR4, which changes a bit that hv owns. The others go to the VMM. A ready block
 /// stays ready.
-fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (h: Handled)
+fn cr_access<B: ControlBlock, M: Blocks<B>>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (h:
+    Handled)
     requires
         old(rec).wf(),
         op matches CrOp::Write { gpr } ==> gpr < 16,
@@ -3266,7 +3309,7 @@ fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) ->
                 old(rec).cr8 as u64,
                 len,
             )),
-        cr == 0 && op is Write && !(h is Raise) ==> exists|mid: B| #[trigger]
+        (cr == 0 || cr == 4) && op is Write && !(h is Raise) ==> exists|mid: B| #[trigger]
             spec::completed_to(old(rec).block, mid, len),
         final(rec).wf(),
         final(rec).block.placement() == old(rec).block.placement(),
@@ -3289,6 +3332,11 @@ fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) ->
         },
         CrOp::Write { gpr } => {
             let value = source(&rec.block, gpr);
+            proof {
+                assert(OWNED_CR0 & CHILD_CR0 == CHILD_CR0) by (compute_only);
+                assert(OWNED_CR4 & CHILD_CR4 == CHILD_CR4) by (compute_only);
+                proofs::lemma_cr4_taken(value);
+            }
             if cr == 8 {
                 match exits::mov_to_cr8(value) {
                     Some(cr8) => {
@@ -3299,13 +3347,9 @@ fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) ->
                     None => Handled::Raise { vector: 13, error_code: Some(0) },
                 }
             } else if cr == 0 {
-                proof {
-                    assert(OWNED_CR0 & CHILD_CR0 == CHILD_CR0) by (compute_only);
-                    assert(OWNED_CR4 & CHILD_CR4 == CHILD_CR4) by (compute_only);
-                }
                 write_cr0(&mut rec.block, value, len)
-            } else if cr == 4 && exits::mov_to_cr4(value) {
-                Handled::Raise { vector: 13, error_code: Some(0) }
+            } else if cr == 4 {
+                write_cr4::<B, M>(&mut rec.block, value, len)
             } else {
                 Handled::Vmm
             }
@@ -3750,7 +3794,7 @@ fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         r.1@.plan() == r.0,
         bus.of_side(final(last)@),
 {
-    let (events, seen) = bus.snapshot(last);
+    let (events, seen) = bus.snapshot(Tracked(None), last);
     let mine = plan(rec.redo, events.nmi, above_cr8(events.interrupt, rec.cr8), state, debug);
     let ghost mut planned = Planned {
         words: seen@.value(),
@@ -4561,7 +4605,8 @@ fn call_exit<B: ControlBlock, H: Host<B>>(
 /// Handles the child's MOV to or from control register `cr` (`op`), of `len` bytes, which exited
 /// (`cr_access`), as the block lets it exit, so never for the VMM (`vmm::lemma_cr_host`), as
 /// `cr_served` says. It keeps `handle_exit`'s frame of the record.
-fn cr_exit<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (h: Handled)
+fn cr_exit<B: ControlBlock, M: Blocks<B>>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (h:
+    Handled)
     requires
         old(rec).wf(),
         op matches CrOp::Write { gpr } ==> gpr < 16,
@@ -4591,7 +4636,7 @@ fn cr_exit<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (
         reveal(handles);
         vmm::lemma_cr_host(rec.block.guest(), rec.cr8, cr, op, len, B::spec_fixed());
     }
-    cr_access(rec, cr, op, len)
+    cr_access::<B, M>(rec, cr, op, len)
 }
 
 /// Handles exit `info` of the child's VP of record `rec` as hv does itself (`own::handle`), or
@@ -4749,7 +4794,8 @@ pub open spec fn mtrr_served<B: ControlBlock>(
 /// How `cr_exit` handles a MOV to or from control register `cr` (`op`), `len` bytes long, from
 /// record `before` to `after`, with `h`: as `spec::cr_access` says of the guest and CR8, the only
 /// parts of the record that it changes. A MOV from CR8 writes the general register first
-/// (`spec::gpr_answered`), and a MOV to CR0 that hv takes completes first (`spec::completed_to`).
+/// (`spec::gpr_answered`), and a MOV to CR0 or CR4 that hv takes completes first
+/// (`spec::completed_to`).
 pub open spec fn cr_served<B: ControlBlock>(
     before: Record<B>,
     after: Record<B>,
@@ -4769,7 +4815,7 @@ pub open spec fn cr_served<B: ControlBlock>(
     &&& after == Record { block: after.block, cr8: after.cr8, ..before }
     &&& (cr == 8 && op is Read ==> (op matches CrOp::Read { gpr } ==> exists|mid: B| #[trigger]
         spec::gpr_answered(before.block, mid, after.block, gpr, before.cr8 as u64, len)))
-    &&& cr == 0 && op is Write && !(h is Raise) ==> exists|mid: B| #[trigger]
+    &&& (cr == 0 || cr == 4) && op is Write && !(h is Raise) ==> exists|mid: B| #[trigger]
         spec::completed_to(before.block, mid, len)
 }
 
@@ -5138,7 +5184,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
             h
         },
         Exit::CrAccess { cr, op } => {
-            let h = cr_exit(rec, cr, op, info.insn_len);
+            let h = cr_exit::<B, H::Memory>(rec, cr, op, info.insn_len);
             proof {
                 reveal(serves);
                 assert(serves(*old(rec), *rec, info, served, read@, syscfg, h));
@@ -5254,8 +5300,8 @@ fn reflect_on<B: ControlBlock>(
 /// hv's handling of a child's MOV to or from a control register, from record `ran` to `mid` with
 /// result `h` (`serves`), and then to `rec` as `settle_exit` ends it (`concluded`), leaves the CPU,
 /// which may cache guest-linear translations under the VP tags `linear`, none of the VP's if the
-/// MOV turned paging on or off (`spec::paging_flushed`): `settle_exit` flushes where `h` asks for
-/// it, and `h` does there.
+/// MOV turned paging on or off or changed CR4 (`spec::paging_flushed`): `settle_exit` flushes where
+/// `h` asks for it, and `h` does there.
 proof fn lemma_paging<B: ControlBlock>(
     ran: Record<B>,
     mid: Record<B>,
@@ -6102,6 +6148,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         planning.ok(),
         old(block).guest().nested_root == root,
         old(block).guest().vp_tag == tag,
+        (old(block).guest().filter.msr)(IA32_XSS, true),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -6109,6 +6156,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         old(cpu).runs().is_prefix_of(final(cpu).runs()),
         r is None || r->Some_0.exit is Gated ==> final(cpu).runs() == old(cpu).runs(),
         r is None || r->Some_0.exit is Gated ==> same::<P::Block>(old(regs)@, final(regs)@),
+        keeps(old(regs)@, final(regs)@, true),
         final(cpu).current() == old(cpu).current(),
         final(block).placement().id == old(block).placement().id,
         final(block).placement().cpu == old(block).placement().cpu,
@@ -6195,10 +6243,16 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     let ghost was = *cpu;
     let info = cpu.enter(block, Tracked(check), regs);
     proof {
-        runs::lemma_entered(was, pre, *cpu, *block, info, top.guest(), old(regs)@, regs@);
         assert(ready(*block, caps)) by {
             proofs::lemma_ran(pre, *block, caps);
         }
+        assert(determined(top.guest(), P::Block::spec_fixed()) && determined(
+            block.guest(),
+            P::Block::spec_fixed(),
+        )) by {
+            reveal(ready);
+        }
+        runs::lemma_entered(was, pre, *cpu, *block, info, top.guest(), old(regs)@, regs@);
     }
     Some(info)
 }
@@ -6247,6 +6301,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     Ghost(start): Ghost<(Seq<P::Run>, Switched)>,
 ) -> (r: Result<ExitInfo, Stop>)
     requires
+        Switched::of(old(regs)@, *old(rec)).current(),
         ran_own::<P>(
             old(cpu).runs_on(),
             start,
@@ -6311,6 +6366,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         },
         final(steps)@.first() == old(steps)@.first(),
         final(calls)@.made() == final(steps)@.calls(),
+        Switched::of(final(regs)@, *final(rec)).current(),
         r == Err::<ExitInfo, Stop>(Stop::MachineCheck) || ran_own::<P>(
             final(cpu).runs_on(),
             start,
@@ -6342,6 +6398,9 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     let ghost planned = *rec;
     let ghost phase = Phase::Planned { plan, carried };
     let ghost (was, entries) = ((cpu.runs(), Switched::of(regs@, *rec)), steps@.entries());
+    proof {
+        lemma_xss_exits(rec.block.guest().filter);
+    }
     let offset = host.tsc_offset();
     let Some(info) = enter_planned(
         cpu,
@@ -6711,6 +6770,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     regs: &mut Tracked<Held>,
 ) -> (r: (Stop, u32, bool, Option<u8>, Option<WakeSet>))
     requires
+        Switched::of(old(regs)@, *old(rec)).current(),
         old(steps)@.ends(*old(rec), pic, Phase::Out, None),
         old(steps)@.first() == (Point { rec: *old(rec), left: pic, phase: Phase::Out }),
         old(calls)@.made() == old(steps)@.calls(),
@@ -6734,6 +6794,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(steps)@.ends(*final(rec), r.3, Phase::Out, Some(r.0)),
         final(calls)@.made() == final(steps)@.calls(),
         final(steps)@.gated() ==> held_back::<P>(final(rec).block),
+        Switched::of(final(regs)@, *final(rec)).current(),
         r.0 is MachineCheck || ran_own::<P>(
             old(cpu).runs_on(),
             (old(cpu).runs(), Switched::of(old(regs)@, *old(rec))),
@@ -6778,6 +6839,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             steps@.ends(*rec, pic.left, Phase::Out, None),
             calls@.made() == steps@.calls(),
             cpu.runs_on() == old(cpu).runs_on(),
+            Switched::of(regs@, *rec).current(),
             ran_own::<P>(
                 cpu.runs_on(),
                 (old(cpu).runs(), Switched::of(old(regs)@, *old(rec))),

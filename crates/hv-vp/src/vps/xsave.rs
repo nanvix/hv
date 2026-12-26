@@ -229,7 +229,7 @@ fn table_features(table: &CpuidTable, len: usize) -> (e: u64)
 }
 
 /// Whether bit `bit` of `word` is set: hv-spec's `field(word, bit, 2)` is 1.
-fn bit_set(word: u32, bit: u32) -> (r: bool)
+pub fn bit_set(word: u32, bit: u32) -> (r: bool)
     requires
         bit < 32,
     ensures
@@ -242,7 +242,7 @@ fn bit_set(word: u32, bit: u32) -> (r: bool)
 }
 
 /// `bits` if `on`, and none otherwise (hv-spec's `registers::gate`).
-fn gate(on: bool, bits: u64) -> (r: u64)
+pub fn gate(on: bool, bits: u64) -> (r: u64)
     ensures
         r == registers::gate(on, bits),
 {

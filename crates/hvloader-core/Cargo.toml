@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 hv-abi = { path = "../hv-abi" }
+hv-bm-format = { path = "../hv-bm-format" }
 hv-boot = { path = "../hv-boot" }
 
 [lints]

@@ -134,11 +134,13 @@ gave the child in setup (#2803): VP 1 makes the accesses to its timer's register
 for it, and halts. A one-shot count must interrupt it once, at the deadline that the run page has. A
 periodic one must interrupt it again and again, a whole number of periods apart, and no faster than
 hv's floor, which the case skips where each dispatch takes longer than that. No interrupt may come
-before it's due, while a late one only makes the case take longer. The current count must go down,
-as VP 1 and GetVpState read it. Once SetVpState writes the same state back 1 ms later, the count
-must go on from what it had left, and a new TSC offset must leave its end where it is in the root's
-TSC. A switch between the two modes must keep the count; an initial count of 0, a switch to
-TSC-deadline mode, and an INIT must stop it.
+before it's due, while a late one only makes the case take longer. Each of its interrupts must take
+one dispatch where the BSP says that its timer is armed for the count's next end, as hvdrv does, and
+one more where it says that none is, which returns before it enters VP 1 (#3063). The current count
+must go down, as VP 1 and GetVpState read it. Once SetVpState writes the same state back 1 ms later,
+the count must go on from what it had left, and a new TSC offset must leave its end where it is in
+the root's TSC. A switch between the two modes must keep the count; an initial count of 0, a switch
+to TSC-deadline mode, and an INIT must stop it.
 At the end, the BSP sends that AP three events of the root's own while VP 1 counts on it, which hv
 owes the AP's root vCPU: an NMI, which must end the run and which the AP takes once; a SIPI, which
 must end the run too, and which the AP ignores, since it waits for none; and an INIT, which must stop

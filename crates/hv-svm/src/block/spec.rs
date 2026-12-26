@@ -140,6 +140,12 @@ impl Block {
         self.controls.filter.in_memory(pm)
     }
 
+    /// Physical memory `pm` holds the MSRPM of the block's filter
+    /// (`filter::Filter::msr_in_memory`).
+    pub open(super) spec fn msrpm_in_memory(&self, pm: PhysMem) -> bool {
+        self.controls.filter.msr_in_memory(pm)
+    }
+
     /// The maps that the VMCB names lie below 2^`width` (`ControlBlock::filter_ok`).
     pub open(super) spec fn maps_named_ok(&self, width: u64) -> bool {
         maps_ok(self.page().control.iopm_base_pa, self.page().control.msrpm_base_pa, width)

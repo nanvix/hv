@@ -1321,8 +1321,8 @@ pub(crate) proof fn lemma_same_due(
     r: HwReg,
 )
     requires
-        g.regs == h.regs,
-        g.spec_ctrl == h.spec_ctrl,
+        forall|x: Reg| #[trigger] g.reg(x) == h.reg(x),
+        r == SPEC_CTRL ==> g.spec_ctrl == h.spec_ctrl,
     ensures
         child_due(g, r) == child_due(h, r),
 {

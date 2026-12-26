@@ -178,7 +178,7 @@ proof fn lemma_segment_of<B: ControlBlock>(rec: Record<B>, s: Segment)
 
 /// A record whose guest state its view determines holds register `r` as `reg_of` reads it from
 /// the view.
-proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
+pub(crate) proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
     requires
         determined(rec.block.guest(), B::spec_fixed()),
     ensures

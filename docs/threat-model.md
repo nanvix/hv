@@ -73,18 +73,20 @@ flowchart LR
 ## Assumptions
 
 - The CPU, chipset, and IOMMU behave as Intel and AMD specify and as `hv-hwspec` models them. Firmware, SMM, and
-  microcode are trustworthy. For SMM, good faith isn't enough: the root calls the firmware's SMI handlers, which run
-  above hv with all of memory in reach, so a handler that takes an address from the root and doesn't check it reads or
-  writes hv's memory for the root. hv assumes that no handler does for its caller what hv and the platform's locks keep
-  the caller from. It reaches no memory for it but what the firmware set aside before hvloader started, none of which is
-  hv's, and where its caller says, it writes neither an IOMMU's register nor an MSR. hv can't check that. The firmware
-  can promise the part on memory, for the SMIs that software raises, in the ACPI table WSMT, and hv refuses to start
-  where it doesn't (#3121). The rest is hv's assumption alone: Microsoft's guidance counts MMIO among what a handler may
-  reach for its caller, and doesn't mention MSRs. An SMI can also come while hv or a guest runs, whoever raises it. hv
-  assumes that a handler leaves each register that an SMI doesn't save, and that hv or a guest goes on with, as it
-  finds it: CR2, DR0 to DR3, XCR0, the registers that XSAVE manages, and the MSRs that hv switches, such as
-  IA32_SPEC_CTRL and IA32_DEBUGCTL. Both manuals ask that of a handler for what they list (APM Vol. 2 §10.3.5, SDM
-  Vol. 3C §34.4.1).
+  microcode are trustworthy. So whatever raises an SMI, its handler writes none of hv's memory by itself, turns on no
+  feature of the processor that does, and leaves the IOMMUs as hv set them up. And the firmware moved each processor's
+  SMM base into its own memory, so an SMI saves the processor's state there ([boot](architecture/boot.md#vt-d-first)).
+  For SMM, good faith isn't enough: the root calls the firmware's SMI handlers, which run above hv with all of memory in
+  reach, so a handler that takes an address from the root and doesn't check it reads or writes hv's memory for the root.
+  hv assumes that no handler does for its caller what hv and the platform's locks keep the caller from. It reaches no
+  memory for it but what the firmware set aside before hvloader started, none of which is hv's, and where its caller
+  says, it writes neither an IOMMU's register nor an MSR. hv can't check that. The firmware can promise the part on
+  memory, for the SMIs that software raises, in the ACPI table WSMT, and hv refuses to start where it doesn't (#3121).
+  The rest is hv's assumption alone: Microsoft's guidance counts MMIO among what a handler may reach for its caller, and
+  doesn't mention MSRs. An SMI can also come while hv or a guest runs, whoever raises it. hv assumes that a handler
+  leaves each register that an SMI doesn't save, and that hv or a guest goes on with, as it finds it: CR2, DR0 to DR3,
+  XCR0, the registers that XSAVE manages, and the MSRs that hv switches, such as IA32_SPEC_CTRL and IA32_DEBUGCTL. Both
+  manuals ask that of a handler for what they list (APM Vol. 2 §10.3.5, SDM Vol. 3C §34.4.1).
 - VT-d units on a processor that isn't Intel's are emulated, as QEMU's are, and read hv's tables coherently, through
   the host's caches: the order of CLFLUSH that hv relies on for units that don't snoop is Intel's
   ([boot](architecture/boot.md#amd-vi-first)). hv starts on such a processor only with the development-only
@@ -141,6 +143,16 @@ flowchart LR
 - No malicious DMA happens between the loader's start and the moment hv enables VT-d, unless firmware's pre-boot
   DMA protection covers that window and hv takes it over. If hv can't take firmware's VT-d over, as when firmware's
   invalidation queue won't stop, it refuses to start (owner decision, 2026-12-03).
+- The processor has no other VT-d units than those that hv compares with the DMAR: the default one, the graphics', the
+  imaging unit's, and those of the 11th generation's Thunderbolt ports ([boot](architecture/boot.md#vt-d-first)). The
+  12th generation's H line has Thunderbolt ports, too, and hv assumes that the default unit translates their DMA. Its
+  datasheet says so only in general (the default unit "covers all devices except iGFX": 655258, page 34), and leaves out
+  the imaging unit's unit. But Intel's firmware headers call the setting for the ports' units deprecated from that
+  generation on, and no DMAR of the 631 machines with such ports in public reports lists one. Where the imaging unit's
+  register says that its unit is off, hv assumes that the DMAR names the right one (#3122). It also assumes that the
+  firmware hides none of the 11th generation's ports when hv starts, since software can bring back a port that's
+  hidden. The WSMT's flag SYSTEM_RESOURCE_PROTECTION keeps the IOMMUs where they are, but doesn't say that the DMAR
+  lists them.
 - The firmware's root table lists every table that names an IOMMU or a sleep register: the DMAR, the IVRS, and the
   FADT. hv reads the XSDT where the RSDP gives one, and the RSDT otherwise, as ACPI has an operating system do (6.5,
   §5.2.8), and doesn't look for a table that only the RSDT lists beside an XSDT. Where the root table lists no FADT, or
@@ -196,9 +208,10 @@ flowchart LR
 |---|---|---|
 | A child reaches another child's memory | No frame is shared with two children; child-to-child sharing is excluded, now and later | T1 |
 | A child reaches the root's private memory | A child's EPT maps only frames it owns or shares with the root | T10 |
-| A child, the root, or a device reaches hv's memory | No EPT, NPT, VT-d, or AMD-Vi mapping of hv frames; VT-d first at boot, on every unit that the DMAR lists, and hv refuses to start where it can't drive them all, such as a DMAR without units, a unit outside PCI segment 0, or unusable register bases ([boot](architecture/boot.md#vt-d-first)); a catch-all unit on bare metal, without which hv refuses to start, so that no device bypasses VT-d; AMD-Vi first at boot, on every IOMMU that the IVRS lists, and hv refuses to start where it can't drive them all, with every IOMMU's bypasses off: the exclusion range, MARC's memory address routing (in the control register's `CONTROL_OFF`), and PerfOptEn, with which privileged integrated devices would reach memory without the IOMMU ([boot](architecture/boot.md#amd-vi-first)); ATS, PRI, and PASID off; IOTLB drain on deposit; a root access to hv's frames or the IOMMU's registers resets the platform | T2, T3; `root-dma-isolation` |
+| A child, the root, or a device reaches hv's memory | No EPT, NPT, VT-d, or AMD-Vi mapping of hv frames; VT-d first at boot, on every unit that the DMAR lists, and hv refuses to start where it can't drive them all, such as a DMAR without units, a unit outside PCI segment 0, or unusable register bases ([boot](architecture/boot.md#vt-d-first)); a DMAR with a catch-all unit, and with each of the processor's own units whose device is there, such as the graphics', without which hv refuses to start on bare metal, so that no device bypasses VT-d ([assumptions](#assumptions)); AMD-Vi first at boot, on every IOMMU that the IVRS lists, and hv refuses to start where it can't drive them all, with every IOMMU's bypasses off: the exclusion range, MARC's memory address routing (in the control register's `CONTROL_OFF`), and PerfOptEn, with which privileged integrated devices would reach memory without the IOMMU ([boot](architecture/boot.md#amd-vi-first)); ATS, PRI, and PASID off; IOTLB drain on deposit; a root access to hv's frames or the IOMMU's registers resets the platform | T2, T3; `root-dma-isolation` |
 | The root reaches hv's memory at a second physical address of the same frame, where firmware turned on memory encryption with several keys (Intel's TME-MK, AMD's SME-MK): the address's top bits choose the key, and every key reaches the same memory | hv's physical-address width leaves those bits out, so the root's identity tables map no address that has one set. On AMD's processors, hv runs no root with memory encryption on. The root can't turn the encryption on, or change it, while hv runs: its writes of `IA32_TME_ACTIVATE` raise #GP, and those of `SYSCFG` are dropped. A CPU whose key-ID bits aren't the bootstrap processor's runs no guests ([memory](architecture/memory.md#the-roots-ept)) | Verified discovery, from the MSR's fields as the manuals define them. Not run on a machine that has it on: the hypervisors under hv's tests hide it |
 | The root points the CPU at hv's memory, or a child's, through an MSR that takes an address, such as Processor Trace's output, the debug store, or the hardware-feedback table | Default-deny MSR policy: an MSR outside the table that hv reviewed gets #GP, and the root's CPUID hides the features that need one | T3's share for the root's intercepts, which the root's MSR and port policies are proven to meet on every platform that hv starts on ([root partition](architecture/root-partition.md#intercepts)); verified exit handlers |
+| Firmware left on a feature with which a CPU writes memory by itself, such as Processor Trace, so that the CPU goes on writing in what's hv's memory, the root's, or a child's by then | hv refuses to start where Processor Trace, the hardware feedback interface, PEBS, or Remote Action Requests are on, on any CPU, and turns BTS off itself ([boot](architecture/boot.md#vt-d-first)) | Verified check, of what trusted glue reads on each CPU. Not run on a machine where one is on. EDK2 has a debugging option that leaves Processor Trace on, off by default; we know of no firmware that leaves another one on |
 | The root reprograms the chipset to remap memory or move the IOMMU | hv refuses to start unless firmware closed the host bridge's registers, which it checks on the Intel Core lines that its table of host bridges lists ([boot](architecture/boot.md#vt-d-first)): MSR_BIOS_DONE's IA_UNTRUSTED on every thread, which keeps the registers that place memory read-only outside SMM, and with them MCHBAR, PCIEXBAR, and the IOMMU's register windows; SMRR valid over a range that covers TSEG, the same on every CPU; and the lock bits that those lines still have. It refuses every other host bridge ([residual risks](#residual-risks-and-known-limitations)). On AMD platforms, which hv starts on only with `unsafe_unlocked_platform`, AMD-Vi's design (M8, in progress) hides each IOMMU's PCI function from the root, through the configuration ports and ECAM, and locks the function's capability block, so that the root can't move or reprogram an IOMMU through its configuration space ([boot](architecture/boot.md#amd-vi-first)) | Boot check; verified port policy |
 | A stale translation is used after an unmap returns | EPT generations, acknowledged NMI kicks, INVEPT before re-entry, IOTLB drain; EPT tags reused only after every CPU has invalidated them, so a VPID's old translations under a reused EPT root are gone from every CPU first, and a VP that is created again in a slot invalidates the slot's VPID on each CPU before it runs there; each partition's cached translations carry its EPT root, so a VPID that two partitions' VPs share never mixes them | T4 |
 | An interrupt reaches the wrong VP | Only a VP's own VMM, or its partition's vLAPIC, injects into it | T5 |
@@ -239,6 +252,9 @@ flowchart LR
     firmware sets aside for it, they hold physical addresses, which the IOMMU doesn't translate. We found no
     document that says whether the hardware keeps the graphics to that part. If it doesn't, the root could reach
     hv's memory through it (#2867).
+  - The SMU, the processor's power controller, writes its metrics to a buffer that the root's driver gives it by
+    physical address. The IOMMU doesn't seem to translate that address, so the root could have the SMU write to hv's
+    memory (#2867).
   - The root keeps the chipset's A20 switch. hv keeps A20 masking off with VM_CR.DIS_A20M, but on a processor that
     masks and doesn't take that bit, the root could reach the frames 1 MiB below its own, hv's among them
     ([SVM backend](architecture/svm-backend.md#open-points)).
@@ -331,11 +347,12 @@ flowchart LR
 - **VMM compromise:** a VMM that its child compromises keeps its process's privileges in the root, though its
   `/dev/hv` handle reaches only its own partition.
 - **Unproven mitigations:** new CPU vulnerabilities need new mitigations, chosen per CPU model.
-- **Test settings:** local QEMU/WHPX runs may weaken mitigations, for example with WHPX's `ssd=off`, with the
-  dev-only override of the host-bridge check, which QEMU's q35 machine needs since it has no such locks, with the
-  dev-only override that lets hv start without a catch-all VT-d unit, which QEMU's DMAR lacks, or with
-  `unsafe_missing_microcode`, which hv needs where an outer hypervisor hides the CPU's fixes against speculation, as on
-  most hosted runners. There, a child may read hv's memory, or another partition's, through the CPU's side channels.
+- **Test settings:** local QEMU/WHPX runs may weaken mitigations, for example with WHPX's `ssd=off`, with the dev-only
+  override of the host-bridge check, which QEMU's q35 machine needs since it has no such locks, with the dev-only
+  override that lets hv start without a catch-all VT-d unit, which QEMU's DMAR lacks, or without one of the processor's
+  own units, or with `unsafe_missing_microcode`, which hv needs where an outer hypervisor hides the CPU's fixes against
+  speculation, as on most hosted runners. There, a child may read hv's memory, or another partition's, through the CPU's
+  side channels.
 - **Boot authenticity:** whoever controls the boot medium controls hv.
 - **Resource channels:** every partition shares hv's deposit pool, its partition identifiers, its frame table, and
   the frames that VPs' run pages may take, so the root's calls on one child's behalf can change the outcomes of its

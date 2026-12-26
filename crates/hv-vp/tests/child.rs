@@ -322,9 +322,16 @@ impl<'a> Hv<'a> {
     /// external interrupts that are, from the highest.
     fn events(&self) -> (bool, Vec<u8>) {
         let slot = self.held_slot();
-        let nmi = slot.snapshot(Tracked::assume_new()).0.nmi;
+        let nmi = slot
+            .snapshot(Tracked::assume_new(), Tracked::assume_new())
+            .0
+            .nmi;
         let mut vectors = Vec::new();
-        while let Some(vector) = slot.snapshot(Tracked::assume_new()).0.interrupt {
+        while let Some(vector) = slot
+            .snapshot(Tracked::assume_new(), Tracked::assume_new())
+            .0
+            .interrupt
+        {
             let e = Injection::Interrupt { vector };
             slot.take(e, Tracked::assume_new(), Tracked::assume_new());
             vectors.push(vector);
@@ -1805,6 +1812,49 @@ fn a_stage_b_vps_count_runs_from_the_hosts_tsc_through_either_interface() {
 }
 
 #[test]
+fn a_running_vps_periodic_tick_takes_one_run_where_hvdrvs_timer_is_armed_for_the_next_end() {
+    // A periodic count of 10, two ticks a step, with vector 60H, as above: it ends each 40 cycles.
+    for (armed, late) in [
+        (840, false),
+        (879, false),
+        (880, false),
+        (881, true),
+        (0, true),
+    ] {
+        let mut local = x2apic(&[]);
+        local.rate = 1 << 63;
+        let script = [
+            with_edx_eax(0x2_0060, msr_exit(0x832, true), 2),
+            with_edx_eax(10, msr_exit(0x838, true), 2),
+            Run::exit(IO, 1),
+            Run::exit(IO, 1),
+        ];
+        let (mut cpu, mut rec) = child(script);
+        let mut hv = Hv::default();
+        stage_b(&mut rec, &hv, Some(local));
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        (hv.tsc, hv.armed) = (800, 840);
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        // The VP is active as the count's end passes, and its next run expires the timer.
+        (hv.tsc, hv.armed) = (841, armed);
+        if late {
+            assert_eq!(
+                run(&mut cpu, &mut rec, &mut hv),
+                (Stop::Interrupted, 0, false),
+                "armed at {armed}"
+            );
+            hv.armed = 880;
+        }
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv),
+            (exit(IO, 1), 0, true),
+            "armed at {armed}"
+        );
+        assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x60 }]);
+    }
+}
+
+#[test]
 fn an_eoi_that_a_stage_b_vps_xapic_store_broadcasts_ends_the_run_for_the_vmm() {
     // MOV [FEE000B0H], EBX.
     let code = [0x89, 0x1d, 0xb0, 0x00, 0xe0, 0xfe];
@@ -2014,18 +2064,29 @@ fn mov_to_cr(cr: u8) -> Run {
 }
 
 #[test]
-fn a_cr0_write_that_switches_paging_drops_the_vps_translations() {
+fn a_cr0_write_that_switches_paging_and_a_cr4_write_drop_the_vps_translations() {
     // Under the children's shared tag and under a tag of the VP's own: the flush drops exactly the
-    // VP's tag.
-    for tag in [CHILD_VP_TAG, own_tag(3)] {
-        let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(Exit::Hlt, 1)]);
-        rec.block.set_reg(Reg::Gpr(0), 0x8000_0011);
+    // VP's tag. The CR4 write sets PSE and PGE.
+    for (tag, cr, value) in [
+        (CHILD_VP_TAG, 0, 0x8000_0011),
+        (own_tag(3), 0, 0x8000_0011),
+        (CHILD_VP_TAG, 4, 0x90),
+        (own_tag(3), 4, 0x90),
+    ] {
+        let (mut cpu, mut rec) = child([mov_to_cr(cr), Run::exit(Exit::Hlt, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), value);
         rec.block.set_translation(0, tag);
         assert_eq!(
             run(&mut cpu, &mut rec, &mut Hv::default()).0,
             exit(Exit::Hlt, 1)
         );
-        assert_eq!(cpu.vp_flushes, [tag], "the VP's tag, {tag}");
+        assert_eq!(cpu.vp_flushes, [tag], "CR{cr}: the VP's tag, {tag}");
+        let (cr0, cr4) = rec.block.cr_ownership();
+        let read = match cr {
+            0 => cr0.visible(rec.block.reg(Reg::Cr0)),
+            _ => cr4.visible(rec.block.reg(Reg::Cr4)),
+        };
+        assert_eq!((read, rec.block.reg(Reg::Rip)), (value, 4), "CR{cr}");
     }
 }
 

@@ -149,8 +149,9 @@ read-only outside SMM, SMRR over TSEG on every CPU, and the lock bits that those
 other host bridge. The models leave SMM out, so hv also refuses to start unless the firmware promises, in its ACPI
 table WSMT, that its SMI handlers reach no memory of hv's for the root (#3121). With another flag of that table, it has
 to promise that no software moves the registers that ACPI's fixed tables name, among them those at which hv polices the
-root's sleep requests (#3085). And hv refuses to start unless VT-d
-supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and refuses units in
+root's sleep requests (#3085). The models also take it that a processor writes no memory by itself, so hv refuses to
+start where firmware left on a CPU feature that does, such as Processor Trace (#3158). And hv refuses to start unless
+VT-d supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and refuses units in
 caching mode (CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such
 locks, and its firmware makes no such promise, so an explicit, documented dev-only override lets hv start there,
 without that guarantee.

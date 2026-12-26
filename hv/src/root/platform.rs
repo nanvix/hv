@@ -174,15 +174,16 @@ impl Platform for Native {
 }
 
 /// Whether the root's write of `value`, `size` bytes at `port`, sets SLP_EN in PM1 control register
-/// `pm1`, in its second byte, as the port policy reads it (`hv_partition::root::io`).
+/// `pm1`, in its first or second byte, as the port policy reads it (`hv_partition::root::io`).
 fn sleeps(pm1: Option<Pm1>, port: u16, size: u32, value: u32) -> bool {
     let Some(pm1) = pm1 else {
         return false;
     };
-    let control = u32::from(pm1.port) + 1;
-    let port = u32::from(port);
-    pm1.len >= 2
-        && port <= control
-        && control - port < size
-        && (value >> ((control - port) * 8)) & io::SLP_EN != 0
+    let (first, port) = (u32::from(pm1.port), u32::from(port));
+    let sets = |control: u32| {
+        port <= control
+            && control - port < size
+            && (value >> ((control - port) * 8)) & io::SLP_EN != 0
+    };
+    pm1.len >= 2 && (sets(first) || sets(first + 1))
 }

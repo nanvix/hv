@@ -14,7 +14,7 @@ use crate::command::{self, POLLS, Timeout};
 use crate::descriptor::{self, Descriptor};
 use crate::fault::{self, Fault, Records};
 use crate::qi::{self, Queue};
-use crate::regs::{Bus, IRE, PRS, QIE, Regs, SLOTS, Status};
+use crate::regs::{Bus, EPM, IRE, PRS, QIE, Regs, SLOTS, Status};
 use hv_paging::mem::TableMem;
 use vstd::prelude::*;
 
@@ -128,11 +128,12 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
     /// Takes over the unit whose registers `bus` reaches, on a platform whose DMAR reports
     /// `haw_field` (the host address width minus one), and makes it translate with the root table
     /// at `rta`. It checks that the unit can reach the root table, `frame`, and `status`, below
-    /// 2^HAW. It masks the unit's fault events and drops the faults that it recorded, turns
-    /// interrupt remapping off and firmware's queue off, starts hv's queue in `frame` of `mem`
-    /// with waits that write `status`, points the unit at `rta`, invalidates its context-cache
-    /// and IOTLB globally, turns translation on, and then turns off the protected memory regions
-    /// that firmware may have enabled.
+    /// 2^HAW. It waits for a write of PMEN_REG that firmware may have left pending, masks the
+    /// unit's fault events and drops the faults that it recorded, turns interrupt remapping off and
+    /// firmware's queue off, starts hv's queue in `frame` of `mem` with waits that write `status`,
+    /// points the unit at `rta`, invalidates its context-cache and IOTLB globally, turns
+    /// translation on, and then turns off the protected memory regions that firmware may have
+    /// enabled.
     ///
     /// # Safety
     ///
@@ -156,6 +157,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
                 &&& unit.wf()
                 &&& unit.hw().rta == rta
                 &&& !unit.hw().ire
+                &&& unit.spec_caps().plmr || unit.spec_caps().phmr ==> !unit.hw().prs
             },
     {
         if haw_field < 11 {
@@ -171,6 +173,10 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         let mut regs = Regs::new(bus, haw);
         let caps = Caps::new(haw_field, regs.ver(), regs.cap(), regs.ecap());
         let records = check(&caps)?;
+        // hv's first command waits for a write of PMEN_REG that firmware left pending (§6.9).
+        if !wait_pmr(&mut regs) {
+            return Err(Error::Timeout);
+        }
         regs.mask_fault_events();
         drop_faults(&mut regs, &records);
         if regs.status() & IRE != 0 {
@@ -216,11 +222,15 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
             queue.lemma_kept(before, regs.hw());
         }
         // Protected memory regions that firmware enabled go off once hv's tables protect memory.
+        let ghost before = regs.hw();
         if caps.plmr || caps.phmr {
             regs.disable_pmr();
-            if !wait_pmr_off(&regs) {
+            if !wait_pmr(&mut regs) {
                 return Err(Error::Timeout);
             }
+        }
+        proof {
+            queue.lemma_kept(before, regs.hw());
         }
         Ok(Unit { regs, caps, queue, records })
     }
@@ -321,6 +331,7 @@ fn wait_ire_off<B: Bus>(regs: &mut Regs<B>) -> (done: bool)
         !old(regs).hw().srtp,
         old(regs).hw().te == old(regs).hw().tes,
         old(regs).hw().qie == old(regs).hw().qies,
+        old(regs).hw().epm == old(regs).hw().prs,
         !old(regs).hw().ire,
     ensures
         kept(old(regs).hw(), final(regs).hw()),
@@ -333,6 +344,7 @@ fn wait_ire_off<B: Bus>(regs: &mut Regs<B>) -> (done: bool)
             !regs.hw().srtp,
             regs.hw().te == regs.hw().tes,
             regs.hw().qie == regs.hw().qies,
+            regs.hw().epm == regs.hw().prs,
             !regs.hw().ire,
             regs.hw().te == old(regs).hw().te,
             kept(old(regs).hw(), regs.hw()),
@@ -395,13 +407,30 @@ fn wait_fetched<B: Bus>(regs: &Regs<B>) -> bool {
     false
 }
 
-/// Waits until the unit no longer enforces its protected memory regions (PMEN_REG.PRS).
-fn wait_pmr_off<B: Bus>(regs: &Regs<B>) -> bool {
+/// Waits until PMEN_REG.PRS has followed EPM: until the unit's protected memory regions, if it has
+/// any, are on or off as last asked.
+fn wait_pmr<B: Bus>(regs: &mut Regs<B>) -> (done: bool)
+    requires
+        gcmd_idle(old(regs).hw()),
+    ensures
+        kept(old(regs).hw(), final(regs).hw()),
+        final(regs).hw().te == old(regs).hw().te,
+        final(regs).hw().rta == old(regs).hw().rta,
+        final(regs).hw().epm == old(regs).hw().epm,
+        done ==> idle(final(regs).hw()),
+{
     let mut polls = 0;
     while polls < POLLS
+        invariant
+            gcmd_idle(regs.hw()),
+            kept(old(regs).hw(), regs.hw()),
+            regs.hw().te == old(regs).hw().te,
+            regs.hw().rta == old(regs).hw().rta,
+            regs.hw().epm == old(regs).hw().epm,
         decreases POLLS - polls,
     {
-        if regs.pmr_status() & PRS == 0 {
+        let pmen = regs.pmr_status();
+        if (pmen & EPM != 0) == (pmen & PRS != 0) {
             return true;
         }
         polls += 1;
@@ -415,6 +444,7 @@ fn wait_qie_off<B: Bus>(regs: &mut Regs<B>) -> (done: bool)
         !old(regs).hw().srtp,
         old(regs).hw().te == old(regs).hw().tes,
         old(regs).hw().ire == old(regs).hw().ires,
+        old(regs).hw().epm == old(regs).hw().prs,
         !old(regs).hw().qie,
     ensures
         kept(old(regs).hw(), final(regs).hw()),
@@ -427,6 +457,7 @@ fn wait_qie_off<B: Bus>(regs: &mut Regs<B>) -> (done: bool)
             !regs.hw().srtp,
             regs.hw().te == regs.hw().tes,
             regs.hw().ire == regs.hw().ires,
+            regs.hw().epm == regs.hw().prs,
             !regs.hw().qie,
             regs.hw().te == old(regs).hw().te,
             kept(old(regs).hw(), regs.hw()),
