@@ -46,10 +46,11 @@ impl RegisterName {
     /// shadow or a halt held back when it exited, such as a single step over `MOV SS`. hv sets the
     /// single-step bit itself when it completes an instruction for a VP whose RFLAGS.TF is set, as
     /// the processor would, and no other write changes the register implicitly. With an interrupt
-    /// shadow, VM entry needs the single-step bit set exactly when RFLAGS.TF is (and the guest's
-    /// IA32_DEBUGCTL.BTF clear), so `DISPATCH_VP` fails with `INVALID_REGISTER_VALUE` otherwise. A
-    /// VMM that saves and restores a VP's registers saves and restores this one too. It resets to
-    /// zero, and INIT clears it.
+    /// shadow, VM entry on Intel needs the single-step bit set exactly when RFLAGS.TF is (and the
+    /// guest's IA32_DEBUGCTL.BTF clear), so `DISPATCH_VP` fails with `INVALID_REGISTER_VALUE`
+    /// otherwise. On AMD, with an interrupt shadow, it fails so if the register holds a single step,
+    /// or a breakpoint that DR7 enables. A VMM that saves and restores a VP's registers saves and
+    /// restores this one too. It resets to zero, and INIT clears it.
     pub const PENDING_DEBUG_EXCEPTION: Self = Self(0x0001_0007);
 
     pub const RAX: Self = Self(0x0002_0000);
