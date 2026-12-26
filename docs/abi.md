@@ -214,7 +214,7 @@ run page) or hv returns the CPU with nothing for the VMM (interrupted: hvdrv tak
 dispatches again). hv returns that way, for example, when a physical interrupt arrives, and at three bounds that keep a
 child from holding a CPU in hv: after it reflects an exception whose exit interrupted another event's delivery, which
 stays pending for the next dispatch, after 64 exits in a row that it handled itself, and at a second NMI's exit in a
-row (provisional). `DispatchVp` fails before
+row. `DispatchVp` fails before
 finalization and for a running or shut-down VP, and with `FEATURE_UNAVAILABLE` where children can't run: on a host
 where hv can't switch a child's state, since its CPUs share no VMX capabilities for children, lack `XSAVEC`
 or `XSAVES`, lack `IA32_TSC_AUX` (neither `RDTSCP` nor `RDPID`), which hv switches too, have protection keys without XSAVE's `PKRU` component, or can't hold the XSAVE components that a child

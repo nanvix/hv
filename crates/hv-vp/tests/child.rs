@@ -261,6 +261,8 @@ struct Hv<'a> {
     /// A vector for the VP that another CPU sends it before the kick that makes the VP exit for an
     /// NMI this many times, so that it waits for the VP as hv handles that exit.
     waits: Option<(u32, u8)>,
+    /// The cycles of the root's TSC that pass at each NMI exit.
+    nmi_takes: u64,
 }
 
 /// The notification of the tests' APIC buses: the CPU that it kicked, at most once.
@@ -504,6 +506,7 @@ impl Host<Block> for Hv<'_> {
         if let Some((_, vector)) = self.waits.take_if(|&mut (nmis, _)| nmis == self.nmis) {
             self.send(vector);
         }
+        self.tsc += self.nmi_takes;
     }
 
     fn reopen(&mut self) -> bool {
@@ -809,6 +812,62 @@ fn a_vp_takes_what_a_kick_came_for_in_the_same_run() {
         assert_eq!(ran, (exit(IO, 1), nmis, true));
         assert_eq!(injected, [Injection::Interrupt { vector: 0x51 }]);
         assert_eq!(hv.nmis, nmis, "hv serves its requests after an NMI exit");
+    }
+}
+
+#[test]
+fn a_count_that_ends_at_a_kicks_exit_interrupts_the_vp_once_in_the_same_run() {
+    // The guest starts a count of 10, two ticks a step, with vector 60H, one-shot or periodic. The
+    // clock ticks once every two cycles of the root's TSC, so the count ends 40 cycles later, where
+    // hvdrv's timer is armed. A kick's exit takes that long, or a cycle less, and the kick may bring
+    // 51H too, a vector of a lower class. The VP takes `first` in the kick's run, and `later` once
+    // it has written its EOI.
+    for lvt in [0x60, 0x2_0060] {
+        for (takes, sends, first, later) in [
+            (39, false, vec![], vec![]),
+            (39, true, vec![0x51], vec![]),
+            (40, false, vec![0x60], vec![]),
+            (40, true, vec![0x60], vec![0x51]),
+        ] {
+            let (mut cpu, mut rec) = child([
+                with_edx_eax(lvt, msr_exit(0x832, true), 2),
+                with_edx_eax(10, msr_exit(0x838, true), 2),
+                Run::exit(Exit::Nmi, 0),
+                Run::exit(IO, 1),
+                Run::exit(IO, 1),
+                with_edx_eax(0, msr_exit(0x80b, true), 2),
+                Run::exit(IO, 1),
+            ]);
+            let mut hv = Hv {
+                tsc: 800,
+                nmi_takes: takes,
+                sends: sends.then_some((1, 0x51)),
+                ..Hv::default()
+            };
+            let mut local = x2apic(&[]);
+            local.rate = 1 << 63;
+            stage_b(&mut rec, &hv, Some(local));
+            rec.block.set_reg(Reg::Rflags, IF | 2);
+            // hvdrv's timer isn't armed, so the run ends before the entry after the count's start.
+            let started = run(&mut cpu, &mut rec, &mut hv);
+            assert_eq!(started, (Stop::Interrupted, 2, true));
+            hv.armed = 840;
+            let kicked = run(&mut cpu, &mut rec, &mut hv);
+            assert_eq!(kicked, (exit(IO, 1), 1, true));
+            let took = |rec: &Record<Block>, vectors: &[u8]| {
+                let vectors = vectors
+                    .iter()
+                    .map(|&vector| Injection::Interrupt { vector });
+                let case = (lvt, takes, sends);
+                assert_eq!(rec.block.injected, vectors.collect::<Vec<_>>(), "{case:?}");
+            };
+            took(&rec, &first);
+            // The next run, at the same time, brings nothing more.
+            assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+            took(&rec, &first);
+            assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+            took(&rec, &[first, later].concat());
+        }
     }
 }
 

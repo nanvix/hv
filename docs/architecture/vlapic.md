@@ -531,8 +531,7 @@ receivers alone leaves the sender running.
   or coalescing an NMI. This is the same operation as a timer rearm; it does not depend on shootdown membership.
   The NMI makes the VP exit, and the CPU serves the mark in its NMI handler, as for the shootdown's kicks. The run
   then goes on, without a return to the root: it plans the next entry, which injects the vector. So an IPI to a running
-  CPU takes about half of the time that it took before, measured nested
-  ([#2892](https://github.com/nanvix/hv/issues/2892)).
+  CPU takes about half of the time that it took before, measured nested ([performance](../perf.md#results)).
 - **What still ends the run.** Before each plan, the run opens the gate if a kick closed it, and only then looks whether
   hv owes the root an NMI, an INIT or a SIPI on that CPU, or whether a remote TLB flush marked the VP. Either ends the
   run **interrupted**. A look that came first could miss work whose closed gate the run then opens, as hv-vp's
@@ -545,8 +544,8 @@ receivers alone leaves the sender running.
   the same entry ([ending a dispatch](partitions-and-world-switch.md#ending-a-dispatch)). The next dispatch then plans
   with what that kick came for. A VP that takes each kick's interrupt exits for its EOI in between, so its run goes on.
   But a VP that sends IPIs without end can keep the other one from most of its running where VM exits are slow, as under
-  another hypervisor (#2892): each IPI costs the other one exits, and a kick between the plan and the entry costs it the
-  entry too.
+  another hypervisor ([performance](../perf.md#results)): each IPI costs the other one exits, and a kick between the
+  plan and the entry costs it the entry too.
 - **A kick for something else does no harm.** One that finds the CPU back in the root is still hv's: its mark explains
   the NMI, which never reaches the root. One that finds the CPU running another VP only has hv plan that VP's entry
   again. NMIs don't queue past one, so a kick can absorb a root NMI that arrives with it, such as the watchdog's, as the
