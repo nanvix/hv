@@ -24,8 +24,10 @@
 //! them as the child reads them, through their shadows. Under `record::spec::determined`'s ties
 //! between the two, the bits that `mov_to_cr0_faults` and `mov_to_cr4_faults` read agree
 //! (`lemma_state`). A stage B VP's accesses to CR8 are its vLAPIC's (hv-spec's `Exit::Apic`), so
-//! CR8's lemmas hold over the record's registers alone. The lemmas take the records that hv's
-//! handler goes through (`child::cr_served`), which `switch::effected` gives them.
+//! CR8's lemmas hold over the record's registers alone. For those accesses, `lemma_cr8_answered`
+//! ties hv's answer to a MOV from CR8 to hv-spec's `exit::cr8_read`, and `lemma_cr8_source` a MOV
+//! to CR8's operand to `exit::cr8_source`, over the stage B model too. The lemmas take the records
+//! that hv's handler goes through (`child::cr_served`), which `switch::effected` gives them.
 
 use vstd::arithmetic::power2::{lemma_pow2_adds, lemma2_to64, lemma2_to64_rest, pow2};
 use vstd::prelude::*;
@@ -39,6 +41,7 @@ use hv_spec::abi::{field, long_mode, reg_value};
 use hv_spec::exit::ExitInfo as Report;
 use hv_spec::exit::handled::cr as model;
 use hv_spec::exit::handled::cr::{child_cr4_features, cr_effect};
+use hv_spec::exit::{cr8_gpr, cr8_read, cr8_source};
 use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -398,6 +401,84 @@ pub proof fn lemma_cr8_written<B: ControlBlock>(
     lemma_completed_held(mid, after, len);
     lemma_redo(held(mid, f), m);
     reveal(cr_effect);
+}
+
+/// A stage B VP's MOV to CR8 from general register `gpr`, which exit `m` reports (`cr8_gpr`),
+/// writes the value that hv reads (`child::spec::source`) by hv-spec's `cr8_source` of the VP's
+/// model with any APIC side `l` and the PIC's vector `pic`: the vLAPIC's registers include neither
+/// the general register nor what 64-bit mode reads.
+pub proof fn lemma_cr8_source<B: ControlBlock>(
+    rec: Record<B>,
+    l: LocalView,
+    pic: Option<u8>,
+    gpr: u8,
+    m: Report,
+)
+    requires
+        gpr < 16,
+        cr8_gpr(m) == gpr as nat,
+    ensures
+        cr8_source(rec.view_b(l, pic).regs, m) == child::source(rec.block.guest(), gpr),
+{
+    lemma_agrees_b(rec, l, pic, gpr);
+    reveal(cr8_source);
+}
+
+/// hv's answer `v` to a stage B VP's MOV from CR8 to general register `gpr`, `len` bytes long,
+/// from record `before` to `after`, with `v` in the register (`mid`) and then the instruction
+/// completed (`child::spec::gpr_answered`), with IA32_DEBUGCTL at 0, as a child's always is, is
+/// hv-spec's `cr8_read` of `v` for exit `m`, which reports the register (`cr8_gpr`) and the length,
+/// where `before`'s registers hold the delivery that the exit cut short (`cut_held`): of the
+/// registers that `before` holds, and of its stage B model with any APIC side `l` and the PIC's
+/// vector `pic`.
+pub proof fn lemma_cr8_answered<B: ControlBlock>(
+    before: Record<B>,
+    mid: Record<B>,
+    after: Record<B>,
+    gpr: u8,
+    v: u64,
+    len: u8,
+    m: Report,
+    l: LocalView,
+    pic: Option<u8>,
+)
+    requires
+        mid == (Record { block: mid.block, ..before }),
+        after == (Record { block: after.block, ..before }),
+        child::gpr_answered(before.block, mid.block, after.block, gpr, v, len),
+        before.block.guest().reg(Reg::DebugCtl) == 0,
+        m.instruction_length == len as nat,
+        cut_held(held(before, before.limits.features), m),
+        gpr < 16,
+        cr8_gpr(m) == gpr as nat,
+    ensures
+        held(after, after.limits.features) == cr8_read(
+            held(before, before.limits.features),
+            v as nat,
+            m,
+        ),
+        after.view_b(l, pic).regs == cr8_read(before.view_b(l, pic).regs, v as nat, m),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let (f, regs) = (before.limits.features, held(before, before.limits.features));
+    let r = model::gpr(gpr as nat);
+    assert forall|i: nat|
+        #![trigger names().contains(i)]
+        names().contains(i) && i != r implies held(mid, f)[i] == regs[i] by {
+        if i != XSAVE_REST {
+            lemma_loc(i);
+        }
+    }
+    assert(names().contains(r));
+    lemma_loc(r);
+    assert(held(mid, f) =~= regs.insert(r, v as int));
+    assert(cut_held(held(mid, f), m));
+    assert(completes(mid, after, len));
+    lemma_completed(mid, after, len, m, l, pic);
+    assert(!vlapic_names().contains(r) && !apic_names().contains(r));
+    lemma_side_insert(regs, l, r, v as int);
+    reveal(cr8_read);
 }
 
 /// hv's MOV to CR0 from general register `gpr`, of `len` bytes, where the processor doesn't fault,
