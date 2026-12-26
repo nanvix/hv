@@ -14,10 +14,12 @@ use core::cell::UnsafeCell;
 use core::slice;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use hv_intrinsics::hardware::machine::{Aps, Core, Handle};
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
 use hv_smp::topology::{self, Leaves, Level, UnknownTopology};
 use hv_svm::processor::Runner;
+use vstd::prelude::Ghost;
 
 use crate::gdt::{self, CpuTables};
 use crate::log::error;
@@ -87,6 +89,12 @@ pub struct PerCpu {
     pub seen_at: [AtomicU64; MAX_CPUS],
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
+    /// The CPU's hold on the hardware, through which it executes the VM instructions that change
+    /// what it counts on (`hv_intrinsics::hardware::machine::Core`), until its VMX or SVM state
+    /// takes it (`take_core`). The bootstrap processor's comes from `machine::start`
+    /// (`install_bsp`), and each AP's from the APs' holds (`list`), before the CPU runs. Only the
+    /// CPU itself takes it, or puts it back, before it comes online.
+    core: UnsafeCell<Option<Core>>,
     /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
     /// once, before it comes online, and so before another CPU reads it. Only the CPU itself
     /// changes it, once the bootstrap processor has published the capabilities that the CPUs share
@@ -111,7 +119,8 @@ pub struct PerCpu {
 }
 
 // SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
-// tables, which only that CPU uses, through its VMX state, which it sets once before another CPU
+// tables, which only that CPU uses, through its hold on the hardware, which only that CPU takes or
+// puts back, before it comes online, through its VMX state, which it sets once before another CPU
 // reads it and changes only once no other CPU reads it, through its SVM state, which it sets once
 // before another CPU reads it and changes only once no other CPU reads it, and through its SVM
 // processor, which only that CPU uses.
@@ -137,11 +146,40 @@ impl PerCpu {
             seen: [const { AtomicU64::new(0) }; MAX_CPUS],
             seen_at: [const { AtomicU64::new(0) }; MAX_CPUS],
             mailbox: Mailbox::new(),
+            core: UnsafeCell::new(None),
             vmx: UnsafeCell::new(None),
             svm: UnsafeCell::new(None),
             runner: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),
         }
+    }
+
+    /// Takes the CPU's hold on the hardware (`hv_intrinsics::hardware::machine::Core`), for its VMX
+    /// or SVM state to keep, unless it's taken.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, before it comes online: no other CPU reaches
+    /// the hold.
+    #[allow(dead_code, reason = "VMX's and SVM's starts are to take the hold")]
+    pub unsafe fn take_core(&self) -> Option<Core> {
+        // SAFETY: as the caller guarantees, only this CPU reaches its hold now.
+        unsafe { (*self.core.get()).take() }
+    }
+
+    /// Puts back the CPU's hold on the hardware, `core`, which `take_core` took, where its VMX or
+    /// SVM state didn't keep it.
+    ///
+    /// # Safety
+    ///
+    /// As for `take_core`, and `core` is the hold that the CPU took.
+    #[allow(
+        dead_code,
+        reason = "VMX's and SVM's starts give the hold back where they don't keep it"
+    )]
+    pub unsafe fn put_core(&self, core: Core) {
+        // SAFETY: as the caller guarantees, only this CPU reaches its hold now.
+        unsafe { *self.core.get() = Some(core) };
     }
 
     /// The CPU in VMX root operation, if it entered it.
@@ -312,6 +350,25 @@ impl PerCpu {
 static mut CPUS: [PerCpu; MAX_CPUS] = [const { PerCpu::new() }; MAX_CPUS];
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// A handle on hv's hold on the hardware (`hv_intrinsics::hardware::machine::Handle`), which
+/// [`install_bsp`] sets once, before any other CPU runs.
+struct Machine(UnsafeCell<Option<Handle>>);
+
+// SAFETY: only the bootstrap processor writes it, once, in `install_bsp`, before another CPU runs
+// and before anything reads it.
+unsafe impl Sync for Machine {}
+
+static MACHINE: Machine = Machine(UnsafeCell::new(None));
+
+/// A handle on hv's hold on the hardware, for the code that runs on any CPU without the CPU's
+/// `Core`, such as the NMI handler's INVEPT (`shootdown`).
+#[allow(dead_code, reason = "the VM instructions' callers are to use it")]
+pub fn handle() -> Handle {
+    // SAFETY: `install_bsp` set it before anything else ran, and nothing writes it again.
+    let handle = unsafe { *MACHINE.0.get() };
+    handle.expect("install_bsp sets the handle before anything runs")
+}
+
 /// The listed CPUs, by index.
 pub fn cpus() -> &'static [PerCpu] {
     let count = COUNT.load(Ordering::Acquire);
@@ -320,17 +377,24 @@ pub fn cpus() -> &'static [PerCpu] {
     unsafe { slice::from_raw_parts(&raw const CPUS as *const PerCpu, count) }
 }
 
-/// Lists the bootstrap processor, which runs this code, as CPU 0, and installs its data.
+/// Lists the bootstrap processor, which runs this code, as CPU 0, with its hold on the hardware,
+/// `core`, and installs its data, and the handle on the hardware ([`handle`]).
 ///
 /// # Safety
 ///
-/// Only the bootstrap processor runs, and it calls this once, first.
-pub unsafe fn install_bsp() {
+/// Only the bootstrap processor runs, and it calls this once, first, with the hold that
+/// `machine::start` gave it.
+pub unsafe fn install_bsp(core: Core) {
+    // SAFETY: nothing reads the handle yet.
+    unsafe { *MACHINE.0.get() = Some(core.handle()) };
     let cpus = &raw mut CPUS;
     // SAFETY: nothing else references the table yet.
     let bsp = unsafe { &raw mut (*cpus)[0] };
     // SAFETY: as above.
-    unsafe { (*bsp).apic_id = apic_id() };
+    unsafe {
+        (*bsp).apic_id = apic_id();
+        (*bsp).core = UnsafeCell::new(Some(core));
+    }
     COUNT.store(1, Ordering::Release);
     // SAFETY: the entry stays in place for good, and the caller guarantees that this is its CPU.
     // The static IST stacks serve until hv's page tables map the CPU's own.
@@ -351,13 +415,15 @@ pub unsafe fn adopt_stacks() {
 /// Lists `processors`, the MADT's enabled ones by x2APIC ID, after the bootstrap processor, each
 /// once and at most [`MAX_CPUS`] in all, with their roles, where `smt` says whether `hv.toml` turns
 /// SMT on: SMT is on only where CPUID also gives the SMT level (`hv_smp::topology::smt_on`), and
-/// `hv_smp::topology::list` and `hv_smp::topology::runs_root_smt` decide. Returns how many more
-/// processors there were, and whether SMT is on.
+/// `hv_smp::topology::list` and `hv_smp::topology::runs_root_smt` decide. Each listed AP takes its
+/// hold on the hardware from `aps`. Returns how many more processors there were, and whether SMT
+/// is on.
 ///
 /// # Safety
 ///
-/// The bootstrap processor calls this once, after [`install_bsp`] and before it starts any AP.
-pub unsafe fn list(processors: &[u32], smt: bool) -> (usize, bool) {
+/// The bootstrap processor calls this once, after [`install_bsp`] and before it starts any AP,
+/// with the APs' holds that `machine::start` gave it.
+pub unsafe fn list(processors: &[u32], smt: bool, aps: &mut Aps) -> (usize, bool) {
     let (bsp, bits) = (apic_id(), thread_bits());
     if let Err(why) = bits {
         error!("{why}");
@@ -375,6 +441,9 @@ pub unsafe fn list(processors: &[u32], smt: bool) -> (usize, bool) {
             (*cpu).index = index as u32;
             (*cpu).apic_id = id;
             (*cpu).role = role(id, bsp, bits, smt);
+            // The hold of the processor whose x2APIC ID is `id`, which the ghost CPU names: hv
+            // lists each once, and not the bootstrap processor (docs/TRUSTED.md, "The machine").
+            (*cpu).core = UnsafeCell::new(Some(aps.take(Ghost::assume_new())));
         }
     }
     COUNT.store(count, Ordering::Release);

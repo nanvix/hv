@@ -51,7 +51,7 @@ unsafe fn put(Tracked(w): Tracked<Writes>, encoding: u32, value: u64) -> (r: Res
         r is Ok ==> vmx::wrote(encoding, value),
 {
     // SAFETY: the caller guarantees that the value is sound.
-    unsafe { hardware::vmwrite(encoding, value)? };
+    unsafe { hardware::legacy::vmwrite(encoding, value)? };
     Ok(Tracked(Writes { fields: w.fields.insert(encoding, value) }))
 }
 

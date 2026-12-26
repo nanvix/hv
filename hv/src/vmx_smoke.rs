@@ -18,7 +18,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_intrinsics::cpu::cpuid;
-use hv_intrinsics::hardware::vmptrld;
+use hv_intrinsics::hardware::legacy::vmptrld;
 use hv_intrinsics::msr;
 use hv_intrinsics::vmx::{Switch, vmclear};
 use hv_virt::block::ControlBlock;

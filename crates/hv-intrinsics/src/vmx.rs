@@ -18,6 +18,7 @@
 use vstd::prelude::*;
 
 pub use crate::hardware::exit_rip;
+pub use crate::hardware::legacy::{invept, invvpid, vmclear, vmread, vmxoff, vmxon};
 
 verus! {
 

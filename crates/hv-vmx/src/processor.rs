@@ -35,7 +35,7 @@ use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::caps::VmxCaps;
 #[cfg(verus_only)]
 use hv_hwspec::vmx::controls::VmcsControls;
-use hv_intrinsics::hardware::vmptrld;
+use hv_intrinsics::hardware::legacy::vmptrld;
 use hv_intrinsics::vmx::vmclear;
 use hv_spec::exit as model;
 #[cfg(verus_only)]

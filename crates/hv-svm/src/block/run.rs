@@ -23,7 +23,7 @@ use core::sync::atomic::AtomicU32;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::exit::{VMEXIT_INVALID, VMEXIT_SHUTDOWN, save_defined};
-use hv_intrinsics::hardware::vmrun_guest;
+use hv_intrinsics::hardware::legacy::vmrun_guest;
 use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch};
 #[cfg(verus_keep_ghost)]
 use hv_virt::block::ControlBlock;

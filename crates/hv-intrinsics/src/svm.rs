@@ -20,6 +20,8 @@
 use core::sync::atomic::AtomicBool;
 use vstd::prelude::*;
 
+pub use crate::hardware::legacy::{clgi, vmsave};
+
 verus! {
 
 /// What a VMRUN through the trampoline did.

@@ -141,9 +141,9 @@ impl RegFile for CpuRegFile {
         // SAFETY: as the caller guarantees.
         let e = unsafe {
             if launched {
-                hardware::vmresume(gprs, gate, switch)
+                hardware::legacy::vmresume(gprs, gate, switch)
             } else {
-                hardware::vmlaunch(gprs, gate, switch)
+                hardware::legacy::vmlaunch(gprs, gate, switch)
             }
         };
         (e, Tracked::assume_new())

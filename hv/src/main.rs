@@ -79,6 +79,7 @@ use hv_acpi::lookup::{self, Tables};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
 use hv_boot::regions::Region;
+use hv_intrinsics::hardware::machine::Aps;
 use hv_intrinsics::{cpu, cr, hardware};
 use hv_mm::frames::Frames;
 use hv_mm::table::FrameTable;
@@ -125,15 +126,17 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
-    // hv takes the hardware, and the permission to the memory that the hardware doesn't own, which
-    // its invariants will rest on.
+    // hv takes the hardware into the machine's invariant, which keeps T1 at each VM instruction,
+    // with each processor's hold on it, and the permission to the memory that the hardware doesn't
+    // own, which its invariants will rest on.
     // SAFETY: only the bootstrap processor runs, and this is hv's only call; hvloader handed over
     // with CR3 pointing to the page tables in `boot.entry.page_tables`, which it allocated from
     // UEFI, so not at address 0.
-    let (_bsp, _hardware, _memory) =
-        unsafe { hardware::boot(boot.entry.page_tables.base, boot.entry.page_tables.size) };
-    // SAFETY: only the bootstrap processor runs, and this comes first.
-    unsafe { percpu::install_bsp() };
+    let (core, mut aps, _memory) = unsafe {
+        hardware::machine::start(boot.entry.page_tables.base, boot.entry.page_tables.size)
+    };
+    // SAFETY: only the bootstrap processor runs, this comes first, and `core` is its hold.
+    unsafe { percpu::install_bsp(core) };
     // SAFETY: no other processor runs yet, and only this code uses the IDT. `install_bsp` loaded
     // the TSS with the IST stacks.
     unsafe {
@@ -211,6 +214,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             &tables,
             boot.entry.identity_end,
             boot.settings.flags & Settings::SMT != 0,
+            &mut aps,
         );
         // hv drives one vendor's IOMMUs: VT-d's where the firmware lists a DMAR, and AMD-Vi's where
         // it lists an IVRS alone (docs/architecture/boot.md, "AMD-Vi first").
@@ -585,10 +589,10 @@ fn partitions<K: RootBackend, D: VendorDomain>(
 /// Lists the CPUs from the ACPI `tables`, with SMT on where `smt` says and CPUID gives the SMT
 /// level, calibrates the TSC with the timers that they name, and logs what it found. Refuses to
 /// start where the MADT lists more enabled processors than hv runs on, since a processor outside hv
-/// could run the root's code. Returns the enabled ones' x2APIC IDs, and whether the MADT lists one
-/// that the platform can turn on later, for `check_cpus`. The entry identity map, which ends at
-/// `identity_end`, must still be in place.
-fn survey(tables: &Tables, identity_end: u64, smt: bool) -> (Vec<u32>, bool) {
+/// could run the root's code. Each listed AP takes its hold on the hardware from `aps`. Returns the
+/// enabled ones' x2APIC IDs, and whether the MADT lists one that the platform can turn on later,
+/// for `check_cpus`. The entry identity map, which ends at `identity_end`, must still be in place.
+fn survey(tables: &Tables, identity_end: u64, smt: bool, aps: &mut Aps) -> (Vec<u32>, bool) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
@@ -615,7 +619,7 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) -> (Vec<u32>, bool) {
     enabled.extend(ids());
     let later = tables.madt.entries().any(|entry| entry.comes_later());
     // SAFETY: no AP runs yet.
-    let (more, smt_on) = unsafe { percpu::list(&enabled, smt) };
+    let (more, smt_on) = unsafe { percpu::list(&enabled, smt, aps) };
     if more != 0 {
         let max = percpu::MAX_CPUS;
         stop::fatal(|| error!("{}", More { more, max }));
