@@ -3,6 +3,7 @@
 
 extern crate std;
 
+use core::array;
 use std::vec::Vec;
 
 use hv_partition::root::cpuid::{self, Regs};
@@ -15,7 +16,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 
-use super::{Next, Platform, Policy, complete, handle};
+use super::{Next, Platform, Policy, SmiRegs, complete, handle};
 
 /// A control block that only records the guest state.
 pub(super) struct Block {
@@ -107,7 +108,8 @@ struct Cpu {
     log: Vec<&'static str>,
     out: Vec<(u16, u32, u32)>,
     config: Vec<(u16, u32, Option<u32>)>,
-    smi: Vec<(u16, u32, Option<u32>)>,
+    smi: Vec<(u16, u32, bool, SmiRegs)>,
+    answer: Option<SmiRegs>,
     xcr0: Option<u64>,
 }
 
@@ -153,9 +155,9 @@ impl Platform for Cpu {
         self.input
     }
 
-    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
-        self.smi.push((port, size, write));
-        self.input
+    fn smi(&mut self, port: u16, size: u32, write: bool, regs: SmiRegs) -> SmiRegs {
+        self.smi.push((port, size, write, regs));
+        self.answer.unwrap_or(regs)
     }
 }
 
@@ -575,33 +577,44 @@ fn config_ports_go_to_the_lock() {
     assert!(cpu.out.is_empty());
 }
 
+/// The firmware's SMI handler finds the root's registers at an access to the SMI command port, and
+/// the root gets what it leaves in them, but in RSP.
 #[test]
-fn smi_commands_go_to_hvs_glue() {
-    let mut cpu = Cpu {
-        input: 0x1234_5678,
-        ..Cpu::default()
-    };
+fn smi_commands_carry_the_roots_registers() {
+    let gpr: [u64; 16] = array::from_fn(|i| 0x5a5a_0000_0000_00f0 | (i as u64) << 32);
+    let answer: [u64; 16] = array::from_fn(|i| 0xa5a5_0000_1234_5678 | (i as u64) << 32);
+    let mut cpu = Cpu::default();
     let mut policy = policy();
     policy.io.smi = Some(io::Smi {
         port: 0xb2,
         s4bios: 0xf2,
     });
-    // ACPI_ENABLE. RAX stays, whatever the firmware's handler left there.
-    let mut block = root();
-    block.set_reg(Reg::Gpr(0), 0xaaaa_aaaa_bbbb_bbf0);
-    let command = io_exit(0xb2, 1, true, false);
-    assert_eq!(run_with(&mut block, command, 2, &policy, &mut cpu), ENTER);
-    assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_bbbb_bbf0);
-    assert_eq!(block.reg(Reg::Rip), RIP + 2);
-    // An IN gets the value in AL.
-    let read = io_exit(0xb2, 1, false, false);
-    assert_eq!(run_with(&mut block, read, 2, &policy, &mut cpu), ENTER);
-    assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_bbbb_bb78);
+    let mut access = |write, rflags, carry| {
+        let mut block = root();
+        for (n, value) in (0..).zip(gpr) {
+            block.set_reg(Reg::Gpr(n), value);
+        }
+        block.set_reg(Reg::Rflags, rflags);
+        cpu.answer = Some(SmiRegs { gpr: answer, carry });
+        let exit = io_exit(0xb2, 1, write, false);
+        assert_eq!(run_with(&mut block, exit, 2, &policy, &mut cpu), ENTER);
+        let after: [u64; 16] = array::from_fn(|i| block.reg(Reg::Gpr(i as u8)));
+        (after, block.reg(Reg::Rflags), block.reg(Reg::Rip))
+    };
+    let mut left = answer;
+    left[4] = gpr[4];
+    // An OUT with CF set, whose handler clears it, and an IN with CF clear, whose handler sets it.
+    assert_eq!(access(true, 0x247, false), (left, 0x246, RIP + 2));
+    assert_eq!(access(false, 0x246, true), (left, 0x247, RIP + 2));
+    let found = |write, carry| (0xb2, 1, write, SmiRegs { gpr, carry });
+    assert_eq!(cpu.smi, [found(true, true), found(false, false)]);
     // hv drops the S4BIOS request.
+    let mut block = root();
     block.set_reg(Reg::Gpr(0), 0xf2);
     let request = io_exit(0xb2, 1, true, false);
     assert_eq!(run_with(&mut block, request, 2, &policy, &mut cpu), ENTER);
-    assert_eq!(cpu.smi, [(0xb2, 1, Some(0xf0)), (0xb2, 1, None)]);
+    assert_eq!(block.reg(Reg::Gpr(0)), 0xf2);
+    assert_eq!(cpu.smi.len(), 2);
     assert!(cpu.out.is_empty() && cpu.config.is_empty());
 }
 

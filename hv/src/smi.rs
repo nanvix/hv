@@ -33,8 +33,9 @@
 //! longer is, or hv stops for another reason, such as a CPU that doesn't come, which hv then reports
 //! alone; and on the CPU that makes the access, as long as after one.
 //!
-//! The access has all of the CPU's general-purpose registers cleared but for the port and the value,
-//! and hv drops what a handler leaves there, but for the value that an IN reads.
+//! The access starts with the root's general-purpose registers, all but RSP, and CF, and the root gets
+//! back what the handler leaves there. So a driver of the root's that passes parameters in registers
+//! finds the handler as it would without hv.
 
 use core::arch::global_asm;
 use core::cell::UnsafeCell;
@@ -42,6 +43,7 @@ use core::mem::offset_of;
 use core::sync::atomic::Ordering;
 
 use hv_smp::lock::{TicketLock, Unconstrained};
+use hv_vp::root::SmiRegs;
 
 use crate::log::error;
 use crate::percpu::{self, PerCpu};
@@ -70,16 +72,17 @@ const SPINS: u32 = 0xa_0000;
 const APM_CNT: u16 = 0xb2;
 
 /// The general-purpose registers, as instructions number them, and RFLAGS.
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct Registers {
     gpr: [u64; 16],
     rflags: u64,
 }
 
-const RAX: usize = 0;
 const RDX: usize = 2;
-/// RFLAGS with every flag clear, whose bit 1 is always set.
+/// RFLAGS with every flag clear, whose bit 1 is always set, and CF.
 const RFLAGS_CLEAR: u64 = 1 << 1;
+const CF: u64 = 1 << 0;
 
 /// The access that the holder of [`COMMANDS`] makes: `size` bytes at `port`, an OUT if `write`,
 /// with the registers that it starts with, which it leaves as the firmware's handler did.
@@ -107,11 +110,12 @@ static COMMAND: Shared = Shared(UnsafeCell::new(Command {
     },
 }));
 
-/// Makes the root's access of `size` bytes (1, 2, or 4) at `port`, an IN if `write` is `None` and an
-/// OUT of `write` otherwise, that the port policy answers with `io::Outcome::Smi`, while every other
-/// CPU that runs hv waits in its NMI handler. Returns the IN's value in its low bits. If a CPU
-/// doesn't come to its NMI handler, hv stops, and makes no access.
-pub fn access(port: u16, size: u32, write: Option<u32>) -> u32 {
+/// Makes the root's access of `size` bytes (1, 2, or 4) at `port`, an OUT of AL, AX, or EAX if
+/// `write` and an IN into it otherwise, that the port policy answers with `io::Outcome::Smi`, while
+/// every other CPU that runs hv waits in its NMI handler. The firmware's SMI handler finds the root's
+/// registers `root` on this CPU, all but RSP. Returns what it leaves there. If a CPU doesn't come to
+/// its NMI handler, hv stops, and makes no access.
+pub fn access(port: u16, size: u32, write: bool, root: SmiRegs) -> SmiRegs {
     let lock = COMMANDS.lock();
     let me = percpu::current();
     for cpu in stop::others(me) {
@@ -134,18 +138,22 @@ pub fn access(port: u16, size: u32, write: Option<u32>) -> u32 {
             }
         });
     }
-    let mut gpr = [0; 16];
-    gpr[RAX] = u64::from(write.unwrap_or(0));
-    gpr[RDX] = u64::from(if port == APM_CNT { 0 } else { port });
+    let mut gpr = root.gpr;
+    // hv's instruction takes any other port from DX. The root's own may hold the port itself, so the
+    // root keeps its RDX unless the handler changes it.
+    if port != APM_CNT {
+        gpr[RDX] = gpr[RDX] & !0xffff | u64::from(port);
+    }
+    let rdx = gpr[RDX];
     // SAFETY: this CPU holds the lock, and its word isn't `ACCESS`.
     unsafe {
         *COMMAND.0.get() = Command {
             port,
             size,
-            write: write.is_some(),
+            write,
             registers: Registers {
                 gpr,
-                rflags: RFLAGS_CLEAR,
+                rflags: RFLAGS_CLEAR | if root.carry { CF } else { 0 },
             },
         }
     };
@@ -155,14 +163,20 @@ pub fn access(port: u16, size: u32, write: Option<u32>) -> u32 {
         stop::fatal(|| error!("SMI command: CPU {} takes no NMI", me.index));
     }
     // SAFETY: as above.
-    let value = unsafe { (*COMMAND.0.get()).registers.gpr[RAX] };
+    let Registers { mut gpr, rflags } = unsafe { (*COMMAND.0.get()).registers };
     // The firmware's handler may have taken long, which is no fault of hv's.
     watchdog::restart();
     for cpu in stop::others(me) {
         cpu.smi.store(RUNS, Ordering::Release);
     }
     lock.unlock();
-    value as u32
+    if gpr[RDX] == rdx {
+        gpr[RDX] = root.gpr[RDX];
+    }
+    SmiRegs {
+        gpr,
+        carry: rflags & CF != 0,
+    }
 }
 
 /// Does what the word of `cpu`, the CPU that runs this, asks of its NMI handler, which calls this

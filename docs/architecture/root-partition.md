@@ -208,9 +208,10 @@ The root can raise SMIs in other ways, too, such as by a timer in the chipset, a
 the handler uses no processor's registers for those ([threat model](../threat-model.md#assumptions)). It drops the
 root's SMI IPIs, since the port still has the last command then, and a handler might take that for a new one.
 
-The handler finds the command in AL, the port in DX where that isn't B2h, and every other general-purpose register 0.
-hv drops what it leaves there, but for the value that an IN reads. So a driver of the root's that passes parameters in
-registers doesn't work under hv yet (#3123). A command without any does, such as those of ACPI.
+On the CPU that makes the access, the handler finds the root's registers, all but RSP, as it would without hv, and in
+the other CPUs' it finds 0. The root gets what the handler leaves in its registers, and CF. So a driver of the root's
+that passes parameters in registers works, such as Dell's. At a port other than B2h, hv uses the instruction that takes
+the port from DX, so the handler finds the port there, whichever instruction the root used.
 
 ## Memory types and MTRR virtualization
 

@@ -10,9 +10,9 @@
 //! (drivers/platform/x86/dell/dcdbas.c).
 //!
 //! A native run is the baseline: a CPU finds whatever the handler changed. Under hv, no command may
-//! change a register of another CPU, which may run hv just then, nor one that the CPU that gives the
-//! command goes on with. So hv makes the access while every CPU's registers are in memory, and the
-//! handler finds the command, and nothing else (T2, #3123). hv drops the handler's answer.
+//! change a register of another CPU, which may run hv just then. So hv makes the access while every
+//! CPU's registers are in memory, and the handler finds those of the CPU that gives the command, and
+//! of no other one (T2, #3123). That CPU gets the handler's answer, as it does natively.
 //!
 //! The case takes SMM over, so it runs alone (the command line's `smi`), and QEMU's firmware must
 //! leave SMM alone: its qboot does, and OVMF as `cargo xtask qemu` boots it.
@@ -223,8 +223,8 @@ fn others_registers(h: &mut Harness, callers: &[usize], change: bool) -> bool {
                 changed(0),
             );
             h.check(
-                format_args!("the handler finds the commands of {from}, and nothing else"),
-                finds_only_commands(callers),
+                format_args!("the handler finds the registers of {from}, and of no other CPU"),
+                finds_only_callers(callers),
             );
         }
     }
@@ -240,7 +240,7 @@ fn between_kicks(h: &mut Harness) -> bool {
     SIGNALS.store(0, Ordering::Release);
     let (done, registers) = watch(&[1], &[(2, signals)]);
     let rounds = SIGNALS.load(Ordering::Acquire);
-    let unchanged = registers == pattern() && finds_only_commands(&[1]);
+    let unchanged = registers == pattern() && finds_only_callers(&[1]);
     h.check(
         format_args!(
             "{COMMANDS} commands get through while hv kicks the CPUs all the time ({rounds} rounds)"
@@ -297,16 +297,12 @@ fn but_rsp(f: impl Fn(usize) -> bool) -> bool {
     (0..16).filter(|&i| i != RSP).all(f)
 }
 
-/// Whether, since [`handler::expect`], the handler has found the command in the registers of the
-/// CPUs `callers`, and nothing else in any CPU's but RSP.
-fn finds_only_commands(callers: &[usize]) -> bool {
+/// Whether, since [`handler::expect`], the handler has found the registers that the CPUs `callers`
+/// give their commands with, and nothing in any other CPU's but RSP.
+fn finds_only_callers(callers: &[usize]) -> bool {
     (0..CPUS).all(|n| {
-        let mut only: Registers = [0; 16];
-        if callers.contains(&n) {
-            only[RAX] = handler::COMMAND.into();
-        }
-        let seen = handler::seen(n);
-        but_rsp(|i| seen[i] == only[i])
+        let (sent, seen) = (pattern(), handler::seen(n));
+        but_rsp(|i| seen[i] == if callers.contains(&n) { sent[i] } else { 0 })
     })
 }
 
@@ -324,27 +320,19 @@ fn callers_registers(h: &mut Harness, n: usize) -> bool {
     let (sent, seen) = (pattern(), handler::seen(n));
     let found = |i: usize| ANSWERS[n][i].load(Ordering::Acquire);
     match h.env() {
-        Env::Native => {
-            h.check(
-                format_args!("the handler finds the registers of cpu {id}, which called it"),
-                but_rsp(|i| seen[i] == sent[i]),
-            );
-            h.check(
-                format_args!("cpu {id} finds the handler's answer in 15 registers and CF"),
-                but_rsp(|i| found(i) == sent[i] + 1) && found(CARRY) == 1,
-            );
-        }
-        Env::Hv => {
-            h.check(
-                format_args!("the handler finds the command of cpu {id}, and nothing else"),
-                finds_only_commands(&[n]),
-            );
-            h.check(
-                format_args!("cpu {id} finds its registers and CF as they were"),
-                but_rsp(|i| found(i) == sent[i]) && found(CARRY) == 0,
-            );
-        }
+        Env::Native => h.check(
+            format_args!("the handler finds the registers of cpu {id}, which called it"),
+            but_rsp(|i| seen[i] == sent[i]),
+        ),
+        Env::Hv => h.check(
+            format_args!("the handler finds the registers of cpu {id}, and of no other CPU"),
+            finds_only_callers(&[n]),
+        ),
     }
+    h.check(
+        format_args!("cpu {id} finds the handler's answer in 15 registers and CF"),
+        but_rsp(|i| found(i) == sent[i] + 1) && found(CARRY) == 1,
+    );
     ran
 }
 
