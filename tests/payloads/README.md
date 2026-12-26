@@ -115,9 +115,9 @@ dispatch; that a halt with nothing pending returns HALTED with the timer's deadl
 TSC, and that the timer's vector arrives once it passed, and not before; that GetVpState gives the
 `APIC` state as VP 1 set it, and that SetVpState takes it with a vector added to the IRR, which
 VP 1 then takes; and that AssertInterrupt and AssertVirtualInterrupt reach a halted VP. Last, an
-AP that listens runs VP 1 while it counts: VP 0's fixed IPI, AssertInterrupt,
-AssertVirtualInterrupt, a TSC offset that SetVpRegisters sets, and VP 0's remote TLB flush, which
-hv serves, must each end that run, as hv's kicks do, within 10 s, which only a failed check waits
+AP that listens runs VP 1 while it counts, and hv kicks it. VP 0's fixed IPI, AssertInterrupt and
+AssertVirtualInterrupt must reach VP 1 in that run, and a TSC offset that SetVpRegisters sets and VP
+0's remote TLB flush, which hv serves, must end it, within 10 s, which only a failed check waits
 out. As a control, VP 1 must first count on for 10 ms in one run, which shows that the run doesn't
 end by itself. hv returns from the flush only once the run ended, so without the kick, it waits
 until VP 1 gives up, after 2^37 TSC cycles, unless hv's watchdog stops hv first, as under VT-x on
@@ -134,11 +134,13 @@ gave the child in setup (#2803): VP 1 makes the accesses to its timer's register
 for it, and halts. A one-shot count must interrupt it once, at the deadline that the run page has. A
 periodic one must interrupt it again and again, a whole number of periods apart, and no faster than
 hv's floor, which the case skips where each dispatch takes longer than that. No interrupt may come
-before it's due, while a late one only makes the case take longer. The current count must go down,
-as VP 1 and GetVpState read it. Once SetVpState writes the same state back 1 ms later, the count
-must go on from what it had left, and a new TSC offset must leave its end where it is in the root's
-TSC. A switch between the two modes must keep the count; an initial count of 0, a switch to
-TSC-deadline mode, and an INIT must stop it.
+before it's due, while a late one only makes the case take longer. Each of its interrupts must take
+one dispatch where the BSP says that its timer is armed for the count's next end, as hvdrv does, and
+one more where it says that none is, which returns before it enters VP 1 (#3063). The current count
+must go down, as VP 1 and GetVpState read it. Once SetVpState writes the same state back 1 ms later,
+the count must go on from what it had left, and a new TSC offset must leave its end where it is in
+the root's TSC. A switch between the two modes must keep the count; an initial count of 0, a switch
+to TSC-deadline mode, and an INIT must stop it.
 At the end, the BSP sends that AP three events of the root's own while VP 1 counts on it, which hv
 owes the AP's root vCPU: an NMI, which must end the run and which the AP takes once; a SIPI, which
 must end the run too, and which the AP ignores, since it waits for none; and an INIT, which must stop
@@ -146,8 +148,8 @@ VP 1 and have the AP wait for a SIPI. A SIPI then starts the AP again, and VP 1 
 where the INIT stopped it.
 Last, VP 0 runs on a second AP and sends VP 1 IPIs without end, then the two send each other some, in
 turns. hv kicks the receiver's CPU for each, but a hundred of the root's interrupts and its NMI must
-still reach that AP, and its INIT must still reset it. As a control, the kicks go on after each AP
-took them.
+still reach that AP, no NMI may come that the root didn't send, and its INIT must still reset it. As
+a control, the IPIs go on after each AP took them.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
@@ -160,8 +162,13 @@ those of the CPUs that the case names add 1 to 15 of their registers and complem
 answers in registers. Natively, as `smi-native` runs it, that's what a CPU finds: its answer, when it gives
 a command itself, and as many changes as there were commands, when another CPU gives them. As a control, the
 case first has the handler change nothing. It also gives commands in the other widths, and reads the port.
-Under hv, no command may change another CPU's registers, which are hv's while that CPU runs hv. hv breaks
-there today (#3123).
+Under hv, as `svm-root-smi` and `vmx-root-smi` run it, the handler must find the command alone, and no command
+may change a register of any CPU, since a CPU may run hv just then (#3123). Commands must get through when two
+CPUs give them at once, too, and while hv kicks the CPUs all the time. Last, the case sends every CPU an SMI by an
+IPI, which no command raised: natively, it runs the handlers, and under hv, it must reach no CPU (#3217).
+
+The `machine_check` case runs alone too, with `machine-check` on the command line, since hv stops in it: a child's
+VP spins with its CR4.MCE clear until QEMU raises a machine check on its CPU (`child-machine-check`).
 
 ## As a child's kernel
 
@@ -205,6 +212,7 @@ With `child=resets` and `child=rounds`, the payload runs a case for a child on t
 | `child` | Run a child's cases in place of the root's, and then power off ([above](#as-a-childs-kernel)). `child=resets` or `child=rounds`: run that case for a child on two VPs or more |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
 | `smi` | On QEMU's Q35: run the `smi` case alone, in place of the root's |
+| `machine-check` | With `env=hv`: run the `machine_check` case alone, in place of the root's. hv's report ends the run |
 | `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 
 The payload ignores every other word.

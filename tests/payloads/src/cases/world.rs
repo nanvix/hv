@@ -21,6 +21,8 @@
 //!   SVM's nested page faults report none, so the messages mark it invalid;
 //! - the instructions that hv answers itself in a child, such as RDPMC, MWAIT, and INVD, exit to
 //!   hv, by its own count, and the VP gets hv's answer (`own_exits`);
+//! - the VP's MOV to CR4 that changes MCE exits to hv, which keeps the bit set in the CR4 that the
+//!   VP runs with, and the VP and its VMM read what the VP wrote (`mce`);
 //! - DispatchVp refuses a VP with a single step pending in an interrupt shadow, which keeps its
 //!   registers and runs once its VMM ends the shadow (`shadow_debug`);
 //! - a VP that single-steps through its own #DB handler, an exit for every instruction, doesn't
@@ -58,6 +60,7 @@ use crate::harness::Harness;
 use crate::hypercall::{self, Frames};
 use crate::{apic, catch, irq, time, x86};
 
+mod mce;
 mod migration;
 mod own_exits;
 mod pkru;
@@ -365,6 +368,7 @@ pub fn run(h: &mut Harness) {
         pred_cmd(h, child);
         spec_ctrl(h, child);
         own_exits::run(h, child);
+        mce::run(h, child);
         shadow_debug::run(h, child);
         db_loop(h, child);
         paging(h, child);

@@ -74,7 +74,7 @@ pub(crate) proof fn lemma_same(r1: Regs, r2: Regs, n: nat)
 /// The guest state that a child's VP enters with (`record::spec::state_of`) reads none of the
 /// vLAPIC's registers: two register maps that differ only there give the same state, in any
 /// activity.
-proof fn lemma_state_apart(r1: Regs, r2: Regs, a: Activity, fixed: Fixed)
+pub(crate) proof fn lemma_state_apart(r1: Regs, r2: Regs, a: Activity, fixed: Fixed)
     requires
         apart(r1, r2),
     ensures

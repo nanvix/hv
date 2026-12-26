@@ -112,6 +112,16 @@ pub trait Platform {
             io::spec::handle(port, size, write, false, old(self).policy().io)
                 == io::Outcome::Config,
     ;
+
+    /// The root's access of `size` bytes at the SMI command port, an IN if `write` is `None` and an
+    /// OUT of `write` otherwise, which hv makes while every CPU that runs hv has its registers in
+    /// memory, since the firmware's SMI handler may change any CPU's (T2, #3123). It returns the
+    /// IN's value; the dispatcher ignores what it returns for an OUT.
+    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32
+        requires
+            size == 1 || size == 2 || size == 4,
+            io::spec::handle(port, size, write, false, old(self).policy().io) == io::Outcome::Smi,
+    ;
 }
 
 /// The root's policies on one CPU.
@@ -703,8 +713,12 @@ fn handle_io<B: ControlBlock, P: Platform>(
                 Ghost(Observed { native: none@.native, taken: false, input, read: 0 }),
             )
         },
-        io::Outcome::Config => {
-            let input = platform.config_port(port, size, value);
+        io::Outcome::Config | io::Outcome::Smi => {
+            let input = if matches!(out, io::Outcome::Config) {
+                platform.config_port(port, size, value)
+            } else {
+                platform.smi(port, size, value)
+            };
             if write {
                 complete(block, len);
                 (Next::Enter { raise: None }, none)

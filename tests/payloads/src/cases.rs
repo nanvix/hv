@@ -18,6 +18,7 @@ mod held;
 mod hypercall_page;
 mod ipi;
 mod isolation;
+mod machine_check;
 mod memory;
 mod msr;
 mod mtrr;
@@ -88,6 +89,9 @@ pub const BSP: [&[Case]; 3] = [
 
 /// The case that takes SMM over, in place of the root's (tests/scenarios/smi-native.toml).
 pub const SMI: &[Case] = &[("smi", smi::run)];
+/// The case that ends with hv's report of a machine check, in place of the root's
+/// (tests/scenarios/child-machine-check.toml).
+pub const MACHINE_CHECK: &[Case] = &[("machine_check", machine_check::run)];
 
 /// The cases of a child under OpenVMM, on its only VP, in place of the root's: what its VMM sends it
 /// (tests/scenarios/child-events.toml).

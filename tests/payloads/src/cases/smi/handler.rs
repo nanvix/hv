@@ -9,7 +9,7 @@
 //! same command, and then changes its own CPU's saved registers, if the case wants it to.
 //!
 //! Under TCG, an SMI that comes while a CPU runs a guest of SVM's leaves the guest's intercepts on
-//! in SMM, so the handler has no instruction that hv could intercept, such as PAUSE.
+//! in SMM, so the handler has no instruction that hv intercepts, such as PAUSE.
 
 use core::arch::{asm, global_asm};
 use core::mem::{offset_of, size_of};
@@ -111,7 +111,9 @@ pub enum Width {
     Word,
     Doubleword,
     /// As the second byte of a word, at the port below.
-    Above,
+    PortBelow,
+    /// As the third byte of a doubleword, two ports below.
+    TwoBelow,
 }
 
 /// Gives a command as `width` says.
@@ -131,8 +133,11 @@ pub unsafe fn command(width: Width) {
             Width::Doubleword => {
                 asm!("out {}, eax", const PORT, in("eax") u32::from(word), options(nostack, preserves_flags))
             }
-            Width::Above => {
+            Width::PortBelow => {
                 asm!("out dx, ax", in("dx") u16::from(PORT) - 1, in("ax") word << 8, options(nostack, preserves_flags))
+            }
+            Width::TwoBelow => {
+                asm!("out dx, eax", in("dx") u16::from(PORT) - 2, in("eax") u32::from(word) << 16, options(nostack, preserves_flags))
             }
         }
     }

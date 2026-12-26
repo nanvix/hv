@@ -55,9 +55,9 @@ pub enum Flush {
 /// checks and enters one partition, no unmap in another waits for it, so a check is only good until
 /// the CPU makes its next one. A check borrows the slot, and its token keeps the borrow. So a CPU's
 /// token is always of its latest check, and an older one doesn't compile, not even in hv's glue.
-/// Only `check_slot` makes a slot, for that glue, once for each CPU. The slot isn't a `Tracked` value,
-/// which plain Rust can make out of nothing (`Tracked::assume_new`): its field is private, so the
-/// glue has no other way to make one.
+/// `check_slot` is the one function that makes a slot, for that glue, once for each CPU. The slot
+/// isn't a `Tracked` value, which plain Rust can make out of nothing (`Tracked::assume_new`): its
+/// field is private, so the glue doesn't make another by mistake.
 pub struct CheckSlot {
     // Only ghost code reads it, and plain builds erase ghost code.
     #[allow(dead_code)]

@@ -192,8 +192,47 @@ fn linux_s_ap_trampoline_switches_to_ia32e_mode_through_hv() {
 }
 
 #[test]
-fn cr4_and_cr8_writes() {
-    assert!(mov_to_cr4(1 << 13) && mov_to_cr4(1 << 32) && !mov_to_cr4(0x20));
+fn a_cr4_write_follows_the_cpus_features_and_the_vps_mode() {
+    let (pae, mce, la57, vmxe, pcide) = (1 << 5, 1 << 6, 1 << 12, 1 << 13, 1 << 17);
+    let write = |s: &CrState, value| mov_to_cr4(s, value, 0x7ff | la57 | pcide, vmxe);
+    let legacy = CrState {
+        cr4: 0,
+        efer: 0,
+        cs_l: false,
+        ..state(ET)
+    };
+    let long = state(PE | ET | NE | PG);
+    let tagged = CrState {
+        cr3: 0x1005,
+        ..state(PE | ET | NE | PG)
+    };
+    for (s, value, why) in [
+        (&legacy, 1 << 20, "SMEP, which the CPUs lack"),
+        (&legacy, vmxe, "VMXE, which hv hides"),
+        (&legacy, pae | pcide, "PCIDE outside IA-32e mode"),
+        (&long, mce, "PAE cleared in IA-32e mode"),
+        (&long, pae | la57, "LA57 set in IA-32e mode"),
+        (&tagged, pae | pcide, "PCIDE set with a PCID in CR3"),
+    ] {
+        assert_eq!(write(s, value), Cr4Write::Gp, "{why}");
+    }
+    let keeps = CrState {
+        cr4: pae | pcide,
+        ..tagged
+    };
+    for (s, value) in [
+        (&legacy, mce | la57),
+        (&long, pae | pcide),
+        (&keeps, pae | pcide | mce),
+    ] {
+        // hv keeps MCE and VMXE set, and the child reads its own MCE from the shadow.
+        let (shadow, actual) = (value & mce, value | mce | vmxe);
+        assert_eq!(write(s, value), Cr4Write::Set { shadow, actual });
+    }
+}
+
+#[test]
+fn a_cr8_write_takes_four_bits() {
     assert_eq!(mov_to_cr8(15), Some(15));
     assert_eq!(mov_to_cr8(16), None);
 }

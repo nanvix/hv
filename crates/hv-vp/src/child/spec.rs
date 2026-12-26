@@ -13,12 +13,13 @@ use hv_abi_verus::policy::{
 };
 use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::bits::bit;
-use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
+use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults, mov_to_cr4_faults};
 use hv_hwspec::insn::Mode;
 use hv_hwspec::insn::mov::{Mov, encodes};
 use hv_hwspec::linear::Features;
 use hv_shootdown::partition::Kick;
 use hv_spec::abi::child;
+use hv_spec::exit::handled::cr::child_cr4_features;
 use hv_spec::exit::{ApicAccess, mov_size};
 use hv_spec::prim::CpuId;
 use hv_virt::block::ControlBlock;
@@ -40,7 +41,7 @@ use crate::directory::ipi::Trace;
 use crate::directory::ipi::spec::reported;
 use crate::directory::slot::Claim;
 use crate::directory::spec::key;
-use crate::exits::{IA32_PRED_CMD, OWNED_CR0, OWNED_CR4};
+use crate::exits::{IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, cr4_run};
 use crate::record::Record;
 use crate::root::hvctl::spec::operand;
 use crate::root::spec::{completed, cr_state, long_mode, with_edx_eax};
@@ -119,15 +120,15 @@ pub open spec fn gp() -> Handled {
     Handled::Raise { vector: 13, error_code: Some(0) }
 }
 
-/// If paging went on or off from guest `before` to `after` (CR0.PG), a CPU that may cache
-/// guest-linear translations under the VP tags `linear` holds none of guest `after`'s: hv drops
-/// them, as it completes the MOV to CR0 that switched paging itself, at least where the MOV would
-/// have. It's opaque, so that `child::handle_exit`'s query only passes it on.
+/// If paging went on or off from guest `before` to `after` (CR0.PG), or CR4 changed, whose bits
+/// say how the CPU translates, a CPU that may cache guest-linear translations under the VP tags
+/// `linear` holds none of guest `after`'s: hv drops them, as it completes the MOV to CR0 or CR4
+/// itself, at least where the MOV would have. It's opaque, so that `child::handle_exit`'s query
+/// only passes it on.
 #[verifier::opaque]
 pub open spec fn paging_flushed(before: Guest, after: Guest, linear: Set<u64>) -> bool {
-    before.reg(Reg::Cr0) & 0x8000_0000 != after.reg(Reg::Cr0) & 0x8000_0000 ==> !linear.contains(
-        after.vp_tag,
-    )
+    before.reg(Reg::Cr0) & 0x8000_0000 != after.reg(Reg::Cr0) & 0x8000_0000 || before.reg(Reg::Cr4)
+        != after.reg(Reg::Cr4) ==> !linear.contains(after.vp_tag)
 }
 
 /// A child's MOV of `value` to CR0, of `len` bytes, in guest `g` on a backend that keeps the bits
@@ -144,7 +145,6 @@ pub open spec fn write_cr0(g: Guest, value: u64, len: u8, fixed: Fixed) -> (Gues
         let after = cr0_after_mov(value);
         let owned = Guest {
             cr0_owned: Owned { mask: OWNED_CR0, shadow: after & OWNED_CR0 },
-            cr4_owned: Owned { mask: OWNED_CR4, shadow: 0 },
             ..completed(g, len)
         };
         (
@@ -161,13 +161,31 @@ pub open spec fn write_cr0(g: Guest, value: u64, len: u8, fixed: Fixed) -> (Gues
     }
 }
 
+/// A child's MOV of `value` to CR4, of `len` bytes, in guest `g` on a backend that keeps the bits
+/// `fixed` set, which exited because it changes a bit that hv owns (`exits::mov_to_cr4`): #GP where
+/// a processor faults without the features that hv hides (hv-spec's `child_cr4_features`); else the
+/// instruction completed, with the child running with the bits that hv owns as hv sets them
+/// (`exits::cr4_run`) and reading them from the shadow, and with the VP's guest-linear translations
+/// dropped (`Handled::Paging`), whichever bits the MOV changes, since a processor drops them for
+/// some.
+pub open spec fn write_cr4(g: Guest, value: u64, len: u8, fixed: Fixed) -> (Guest, Handled) {
+    if mov_to_cr4_faults(child_cr4_features(), cr_state(g), value) {
+        (g, gp())
+    } else {
+        let owned = Guest {
+            cr4_owned: Owned { mask: OWNED_CR4, shadow: value & OWNED_CR4 },
+            ..completed(g, len)
+        };
+        (owned.with_reg(Reg::Cr4, cr4_run(value, fixed.cr4)), Handled::Paging)
+    }
+}
+
 /// A child's MOV to or from control register `cr` (`op`), of `len` bytes, in guest `g` with task
 /// priority `cr8`, on a backend that keeps the bits `fixed` set, as the run handles it
 /// (`child::cr_access`): the guest and the task priority
 /// after it, and what hv did. A read of CR8 gives the task priority, and a write sets it, or raises
 /// #GP for a value beyond bits 3:0 (`exits::mov_to_cr8`); a write of CR0 goes as `write_cr0`
-/// says; a write of CR4 that sets a bit that hv owns raises #GP (`exits::mov_to_cr4`); the others
-/// go to the VMM.
+/// says, and one of CR4 as `write_cr4` does; the others go to the VMM.
 pub open spec fn cr_access(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: Fixed) -> (
     Guest,
     u8,
@@ -189,8 +207,8 @@ pub open spec fn cr_access(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: 
                 }
             } else if cr == 0 {
                 (write_cr0(g, value, len, fixed).0, cr8, write_cr0(g, value, len, fixed).1)
-            } else if cr == 4 && value & OWNED_CR4 != 0 {
-                (g, cr8, gp())
+            } else if cr == 4 {
+                (write_cr4(g, value, len, fixed).0, cr8, write_cr4(g, value, len, fixed).1)
             } else {
                 (g, cr8, Handled::Vmm)
             }
@@ -336,8 +354,8 @@ pub open spec fn gpr_answered<B: ControlBlock>(
 }
 
 /// Block `mid` is `before` once hv completed the instruction, `len` bytes long: the first step of
-/// a MOV to CR0 that hv takes (`child::write_cr0`), which lets the proofs name the record between
-/// its steps (`switch::cr_exit`).
+/// a MOV to CR0 or CR4 that hv takes (`child::write_cr0`, `write_cr4`), which lets the proofs name
+/// the record between its steps (`switch::cr_exit`).
 pub open spec fn completed_to<B: ControlBlock>(before: B, mid: B, len: u8) -> bool {
     mid.guest() == completed(before.guest(), len)
 }

@@ -12,7 +12,7 @@
 
 use core::cell::UnsafeCell;
 use core::slice;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
@@ -60,6 +60,11 @@ pub struct PerCpu {
     /// handler sets it, and the processor takes it with GIF clear before its next VMRUN takes an
     /// ASID (`hv_svm::cpu::Cpu::take_flush_request`), which then flushes every ASID.
     pub flush_asids: AtomicBool,
+    /// Whether the CPU is between the flag and the NMI of a kick that it sends (`smp::kick`), where
+    /// its NMI handler doesn't wait for another CPU (`smi`). Only the CPU itself touches it.
+    pub kicking: AtomicBool,
+    /// What an access of the root's to the SMI command port asks of the CPU's NMI handler (`smi`).
+    pub smi: AtomicU32,
     /// Whether the CPU runs hv's NMI handler, which may have interrupted any of hv's code, a lock's
     /// holder included. Only the CPU itself touches it.
     pub in_nmi: AtomicBool,
@@ -122,6 +127,8 @@ impl PerCpu {
             online: AtomicBool::new(false),
             kick: AtomicBool::new(false),
             flush_asids: AtomicBool::new(false),
+            kicking: AtomicBool::new(false),
+            smi: AtomicU32::new(0),
             in_nmi: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             in_hv_since: AtomicU64::new(0),

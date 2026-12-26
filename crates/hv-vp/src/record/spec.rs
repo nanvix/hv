@@ -19,7 +19,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
 use hv_virt::guest::spec::{Guest, GuestState};
-use hv_virt::guest::{Activity as Run, CHILD_CR0, Fixed, Owned, Reg, Segment};
+use hv_virt::guest::{Activity as Run, CHILD_CR0, CHILD_MCE, Fixed, Reg, Segment};
 use hv_virt::processor::Processor;
 
 use super::*;
@@ -29,7 +29,7 @@ use crate::apic::regs::spec::side_regs;
 use crate::child::spec_delivery_ok;
 use crate::directory::Records;
 use crate::directory::spec::vp_of;
-use crate::exits::{MsrRules, OWNED_CR0, OWNED_CR4, msr_values_ok};
+use crate::exits::{MsrRules, OWNED_CR0, OWNED_CR4, cr4_run, msr_values_ok};
 use crate::switch::alike::redo_wf;
 use crate::switch::children_filter;
 use crate::vps::blocks::{Blocks, filtered};
@@ -43,12 +43,13 @@ use crate::vps::xsave::spec::{features_hosted, xstate_ok};
 verus! {
 
 /// Guest `g`, a child's, exits only as hv's handling of its exits expects (`child::handle_exit`):
-/// hv owns exactly its bits of CR0 and CR4 (`OWNED_CR0`, `OWNED_CR4`), so the child's LMSW and
-/// CLTS never exit and, with CR4's shadow 0, its MOV to CR4 exits only where it sets one of them;
-/// and the children's filter decides its MSR and port exits (`switch::children_filter`).
+/// hv owns exactly its bits of CR0 and CR4 (`OWNED_CR0`, `OWNED_CR4`), so the child's LMSW and CLTS
+/// never exit and, with no bit but MCE in CR4's shadow, its MOV to CR4 exits only where it sets a
+/// bit that hv refuses (`exits::HIDDEN_CR4`) or changes MCE; and the children's filter decides its
+/// MSR and port exits (`switch::children_filter`).
 pub open spec fn child_exits(g: Guest) -> bool {
     &&& g.cr0_owned.mask == OWNED_CR0
-    &&& g.cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 })
+    &&& g.cr4_owned.mask == OWNED_CR4 && g.cr4_owned.shadow & !CHILD_MCE == 0
     &&& children_filter(g.filter)
 }
 
@@ -269,15 +270,14 @@ pub open spec fn table_value(regs: Regs, gdtr: bool) -> u128 {
 /// - the registers that the block holds as they are (`vps::regs::spec::plain`) read as `regs`
 ///   has them;
 /// - CR0 and CR4, which `regs` has as the VP sees them, with the bits that hv owns as hv sets
-///   them: CR0's CD and NW clear and its fixed bits set, and CR4's fixed bits set and its other
-///   owned bits clear;
+///   them: CR0's CD and NW clear and its fixed bits set, and CR4's as `exits::cr4_run` has them;
 /// - the segment and descriptor-table registers' fields, from their TLFS values;
 /// - IA32_DEBUGCTL, which no write to a child's registers reaches, 0, as are the registers that
 ///   don't exist.
 pub open spec fn reg_of(regs: Regs, r: Reg, fixed: Fixed) -> u64 {
     match r {
         Reg::Cr0 => (reg_value(regs, name::CR0.0 as nat) as u64 & !CHILD_CR0) | fixed.cr0,
-        Reg::Cr4 => (reg_value(regs, name::CR4.0 as nat) as u64 & !OWNED_CR4) | fixed.cr4,
+        Reg::Cr4 => cr4_run(reg_value(regs, name::CR4.0 as nat) as u64, fixed.cr4),
         Reg::DebugCtl => 0,
         Reg::Base(s) => segment_value(regs, s) as u64,
         Reg::Limit(s) => ((segment_value(regs, s) >> 64u128) as u32) as u64,
@@ -319,6 +319,13 @@ pub open spec fn state_of(regs: Regs, activity: Activity, fixed: Fixed) -> Guest
         shadow: interrupt & interrupt_state::INTERRUPT_SHADOW != 0,
         nmi_blocked: interrupt & interrupt_state::NMI_MASKED != 0,
     }
+}
+
+/// The guest states that hv's checks before each entry of a child's VP admit (`child::enter_planned`)
+/// on CPUs whose entry capabilities are `caps`: those that the backend's entry checks accept, but
+/// 32-bit PAE paging, which v0 refuses (`dispatch::pae_paging`).
+pub open spec fn admitted<P: Processor>(caps: P::EntryCaps) -> ISet<GuestState> {
+    ISet::new(|s: GuestState| P::accepts(caps, s) && !s.pae())
 }
 
 /// The registers and activities that hv can enter a child's VP with on CPUs whose entry
@@ -395,13 +402,13 @@ pub open spec fn settled<B: ControlBlock>(block: B, caps: Caps) -> bool {
 
 /// A record's view determines its guest state `g` (`proofs::lemma_state_of`), on a backend that
 /// keeps the bits `fixed` set: hv owns CR0's and CR4's bits as every child's block has it
-/// (`exits::OWNED_CR0`, `OWNED_CR4`), those bits are as hv sets them, with `fixed`'s set,
+/// (`exits::OWNED_CR0`, `OWNED_CR4`), those bits are as hv sets them, with `fixed`'s and MCE set,
 /// IA32_DEBUGCTL is 0, and the VP isn't halted. The registers that don't exist read 0 in every
 /// block (`ControlBlock::lemma_absent`).
 pub open spec fn determined(g: Guest, fixed: Fixed) -> bool {
     &&& g.cr0_owned.mask == OWNED_CR0 && g.cr4_owned.mask == OWNED_CR4
     &&& g.reg(Reg::Cr0) == (g.cr0_owned.visible(g.reg(Reg::Cr0)) & !CHILD_CR0) | fixed.cr0
-    &&& g.reg(Reg::Cr4) == (g.cr4_owned.visible(g.reg(Reg::Cr4)) & !OWNED_CR4) | fixed.cr4
+    &&& g.reg(Reg::Cr4) == cr4_run(g.cr4_owned.visible(g.reg(Reg::Cr4)), fixed.cr4)
     &&& g.reg(Reg::DebugCtl) == 0
     &&& g.activity != Run::Halted
 }

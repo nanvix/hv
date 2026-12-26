@@ -24,14 +24,20 @@ use vstd::prelude::*;
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::CrState;
 #[cfg(verus_keep_ghost)]
-use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults, xsetbv_faults};
+use hv_hwspec::cr::{
+    cr0_after_mov, cr4_supported, efer_after_mov_to_cr0, mov_to_cr0_faults, mov_to_cr4_faults,
+    xsetbv_faults,
+};
 use hv_partition::root::cr::{CR0_NE, CR0_PG, CR4_SMXE, CR4_VMXE};
 use hv_partition::root::exits::{self, Effect};
+#[cfg(verus_keep_ghost)]
+use hv_spec::exit::handled::cr::child_cr4_features;
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, CHILD_MCE};
 
 use crate::switch::CHILD_XSTATE;
 use crate::vps::blocks::Blocks;
+use crate::vps::xsave::{bit_set, gate};
 
 pub mod cpuid;
 #[cfg(test)]
@@ -46,10 +52,30 @@ verus! {
 /// leave it to the processor in VMX non-root operation. A child reads them from its shadow.
 pub const OWNED_CR0: u64 = CHILD_CR0 | CR0_NE | CR0_PG;
 
-/// The CR4 bits that hv owns for children: the children's own (`CHILD_CR4`), and VMXE and SMXE.
-/// Their shadow is always 0, and the children's CPUID hides each one's feature: they're exactly the
-/// enables whose features hv-abi's offer leaves out (`CR4_FEATURES`, checked at build time).
-pub const OWNED_CR4: u64 = CHILD_CR4 | CR4_VMXE | CR4_SMXE;
+/// The CR4 bits that hv refuses a child: the children's own (`CHILD_CR4`), and VMXE and SMXE. The
+/// children's CPUID hides each one's feature: they're exactly the enables whose features hv-abi's
+/// offer leaves out (`CR4_FEATURES`, checked at build time).
+pub const HIDDEN_CR4: u64 = CHILD_CR4 | CR4_VMXE | CR4_SMXE;
+
+/// The CR4 bits that hv owns for children: those that it refuses them (`HIDDEN_CR4`), whose shadow
+/// is always 0, and MCE (`CHILD_MCE`), whose shadow is what the child wrote.
+pub const OWNED_CR4: u64 = HIDDEN_CR4 | CHILD_MCE;
+
+/// The CR4 that a child runs with where it reads `value`, on a backend that keeps the bits `fixed`
+/// set (`ControlBlock::fixed`): `value`, but for the bits that hv owns, of which MCE and `fixed`
+/// are set and the others clear.
+pub open spec fn spec_cr4_run(value: u64, fixed: u64) -> u64 {
+    (value & !OWNED_CR4) | CHILD_MCE | fixed
+}
+
+/// `spec_cr4_run`, for hv's code.
+#[verifier::when_used_as_spec(spec_cr4_run)]
+pub fn cr4_run(value: u64, fixed: u64) -> (r: u64)
+    ensures
+        r == cr4_run(value, fixed),
+{
+    (value & !OWNED_CR4) | CHILD_MCE | fixed
+}
 
 /// What hv does with a child's MOV to CR0 that exits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,15 +160,73 @@ pub fn mov_to_cr0(s: &CrState, value: u64, fixed: u64) -> (r: Cr0Write)
     Cr0Write::Set { shadow: after & OWNED_CR0, actual, efer, paging }
 }
 
-/// What hv does with a child's MOV to CR4 of `value` that exits: whether it raises #GP. It exits
-/// only if it sets a bit that hv owns (`OWNED_CR4`), whose shadow is 0 and whose feature the
-/// child's CPUID hides, so it faults as on a processor without the feature. A write that sets none
-/// of them doesn't exit; were one to, hv leaves it to the VMM.
-pub fn mov_to_cr4(value: u64) -> (gp: bool)
+/// The CR4 bits that a child's MOV may set: bits 10:0, and the enables of the features that hv
+/// offers children and hv's CPUs have (hv-spec's `exit::handled::cr::child_cr4_features`), by
+/// their CPUID (`Blocks::cpuid`).
+pub fn cr4_settable<B: ControlBlock, M: Blocks<B>>() -> (r: u64)
     ensures
-        gp == (value & OWNED_CR4 != 0),
+        r == cr4_supported(child_cr4_features()),
 {
-    value & OWNED_CR4 != 0
+    let (one, seven, more) = (M::cpuid(1, 0), M::cpuid(7, 0), M::cpuid(7, 1));
+    let umip = gate(bit_set(seven[2], 2), 0x800);
+    let la57 = gate(bit_set(seven[2], 16), 0x1000);
+    let fsgsbase = gate(bit_set(seven[1], 0), 0x1_0000);
+    let pcide = gate(bit_set(one[2], 17), 0x2_0000);
+    let osxsave = gate(bit_set(one[2], 26), 0x4_0000);
+    let smep = gate(bit_set(seven[1], 7), 0x10_0000);
+    let smap = gate(bit_set(seven[1], 20), 0x20_0000);
+    let pke = gate(bit_set(seven[2], 3), 0x40_0000);
+    let lass = gate(bit_set(more[0], 6), 0x800_0000);
+    let lam = gate(bit_set(more[0], 26), 0x1000_0000);
+    proof {
+        assert(0x7ff | (umip | la57 | 0 | 0 | fsgsbase | pcide | osxsave | 0 | smep | smap) | pke
+            | 0 | 0 | 0 | lass | lam | 0 == 0x7ff | umip | la57 | fsgsbase | pcide | osxsave | smep
+            | smap | pke | lass | lam) by (bit_vector);
+    }
+    0x7ff | umip | la57 | fsgsbase | pcide | osxsave | smep | smap | pke | lass | lam
+}
+
+/// What hv does with a child's MOV to CR4 that exits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cr4Write {
+    /// The instruction raises #GP, and nothing changes.
+    Gp,
+    /// The child runs with CR4 `actual`, and reads its owned bits from `shadow`.
+    Set { shadow: u64, actual: u64 },
+}
+
+/// What hv does with a child's MOV to CR4 of `value` from state `s`, which exited because it
+/// changes a bit that hv owns, where it may set the bits `settable` (`cr4_settable`), on a backend
+/// that keeps CR4's bits `fixed` set (`ControlBlock::fixed`): #GP where hv-hwspec's model says that
+/// a processor faults without the features that hv hides; else the new CR4, with its owned bits in
+/// the shadow, and as hv sets them in the CR4 that the child runs with (`cr4_run`). The bits of CR0
+/// and CR4 that decide this are the child's own, so `s` may hold the ones that it runs with.
+pub fn mov_to_cr4(s: &CrState, value: u64, settable: u64, fixed: u64) -> (r: Cr4Write)
+    requires
+        settable == cr4_supported(child_cr4_features()),
+    ensures
+        mov_to_cr4_faults(child_cr4_features(), *s, value) ==> r is Gp,
+        !mov_to_cr4_faults(child_cr4_features(), *s, value) ==> r == (Cr4Write::Set {
+            shadow: value & OWNED_CR4,
+            actual: cr4_run(value, fixed),
+        }),
+{
+    proof {
+        crate::child::proofs::lemma_cr4_taken(value);
+        assert(HIDDEN_CR4 == 0x1_0388_6000) by (compute_only);
+        assert(value & 0x1_0388_6000u64 == 0 ==> value & (1u64 << 23u64) == 0) by (bit_vector);
+        assert(1u64 << 5u64 == 0x20 && 1u64 << 10u64 == 0x400) by (bit_vector);
+        assert(1u64 << 12u64 == 0x1000 && 1u64 << 17u64 == 0x2_0000) by (bit_vector);
+    }
+    let ia32e = s.efer & 0x400 != 0;
+    let la57 = (value & 0x1000 != 0) != (s.cr4 & 0x1000 != 0);
+    let pcide = value & 0x2_0000 != 0 && s.cr4 & 0x2_0000 == 0;
+    if value & !settable != 0 || (ia32e && (value & 0x20 == 0 || la57)) || (pcide && (!ia32e
+        || s.cr3 & 0xfff != 0)) {
+        Cr4Write::Gp
+    } else {
+        Cr4Write::Set { shadow: value & OWNED_CR4, actual: cr4_run(value, fixed) }
+    }
 }
 
 /// What hv does with a child's MOV to CR8 of `value`: the task priority that the VP's record holds
@@ -374,8 +458,9 @@ pub fn write_debugctl(value: u64) -> (ok: bool)
 /// Each CR4 enable but PCE, whose RDPMC every processor has, with the feature that it turns on: the
 /// enable's bit, the children's CPUID offer of the feature's leaf and register (hv-abi's
 /// `LEAF_*_OFFERED`), and the feature's bit there. hv-spec's `abi::registers::cr4_allowed` gates
-/// the enables that a VMM may set on the same bits, so a change to the offer moves both: this table
-/// moves `OWNED_CR4`, and `cr4_allowed` needs the same change, or a VMM couldn't set back a CR4
+/// the enables that a VMM may set on the same bits, and its `child_cr4_features` those that a
+/// child's own MOV may set where it exits, so a change to the offer moves all three: this table
+/// moves `HIDDEN_CR4`, and the other two need the same change, or a VMM couldn't set back a CR4
 /// that its child set itself. CET has two features, shadow stacks and indirect branch tracking, and
 /// an offer of only one of them, such as AMD's shadow stacks alone, fails the build on purpose: it
 /// needs a decision first, whether the child gets CR4.CET and which S_CET and U_CET bits it sets.
@@ -414,17 +499,17 @@ const CR4_FEATURES: [(u32, u32, u32); 28] = {
     ]
 };
 
-// hv owns exactly the CR4 enables whose features the children's CPUID offer leaves out: owning one
-// whose feature it offers would refuse a child that uses the feature, and leaving one unowned whose
+// hv refuses exactly the CR4 enables whose features the children's CPUID offer leaves out: refusing
+// one whose feature it offers would stop a child that uses the feature, and leaving one out whose
 // feature it hides would let a child turn on what its CPUID says it lacks.
 const _: () = {
     let mut covered = 0u64;
     let mut i = 0;
     while i < CR4_FEATURES.len() {
         let (enable, offer, feature) = CR4_FEATURES[i];
-        assert!((offer & (1 << feature) != 0) == (OWNED_CR4 & (1 << enable) == 0));
+        assert!((offer & (1 << feature) != 0) == (HIDDEN_CR4 & (1 << enable) == 0));
         covered |= 1 << enable;
         i += 1;
     }
-    assert!(OWNED_CR4 & !covered == 0);
+    assert!(HIDDEN_CR4 & !covered == 0);
 };

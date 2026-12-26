@@ -37,7 +37,7 @@ use hv_virt::guest::{CHILD_CR0, Fixed, Reg, Segment};
 
 use super::spec::*;
 use super::*;
-use crate::exits::OWNED_CR4;
+use crate::exits;
 use crate::record::Record;
 use crate::record::spec::determined;
 use crate::vps::regs::Loc;
@@ -80,9 +80,10 @@ pub open spec fn cr0_run(v: int, fixed: Fixed) -> int {
 }
 
 /// The CR4 that a child that reads CR4 as `v` runs with, on a backend that keeps the bits `fixed`
-/// set: the fixed bits set (VMX: VMXE, which VMX operation needs), and hv's other bits clear.
+/// set (`exits::cr4_run`): the fixed bits set (VMX: VMXE, which VMX operation needs), and MCE, so
+/// that a machine check exits, and hv's other bits clear.
 pub open spec fn cr4_run(v: int, fixed: Fixed) -> int {
-    (((v as u64) & !OWNED_CR4) | fixed.cr4) as int
+    exits::cr4_run(v as u64, fixed.cr4) as int
 }
 
 /// The place in the record's `msrs` of MSR `index`, one of `SWITCHED_MSRS`.

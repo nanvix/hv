@@ -34,7 +34,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 #[cfg(verus_only)]
-use hv_virt::guest::spec::{Guest, real_mode};
+use hv_virt::guest::spec::{Guest, child_fixed, real_mode};
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
 #[cfg(verus_only)]
@@ -58,7 +58,9 @@ use crate::child::proofs::lemma_kept;
 #[cfg(verus_only)]
 use crate::directory::MAX_VPS;
 use crate::directory::Records;
-use crate::exits::{OWNED_CR0, OWNED_CR4};
+#[cfg(verus_keep_ghost)]
+use crate::exits::HIDDEN_CR4;
+use crate::exits::{OWNED_CR0, OWNED_CR4, cr4_run};
 #[cfg(verus_only)]
 use crate::inputs::lemma_kept_idle;
 use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
@@ -477,12 +479,13 @@ fn write_cr0<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     }
 }
 
-/// Sets CR4 of the VP whose record is `rec` to `v`, which sets none of the bits that hv owns:
-/// the child runs with the bits that the backend keeps set (VMX: VMXE; SVM: none), and reads them
-/// clear.
+/// Sets CR4 of the VP whose record is `rec` to `v`, which sets none of the bits that hv refuses a
+/// child: the bits that hv owns go to their shadow, as a child's own MOV to CR4 does
+/// (`exits::mov_to_cr4`), and the child runs with MCE and the bits that the backend keeps set
+/// (VMX: VMXE; SVM: none).
 fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     requires
-        v & OWNED_CR4 == 0,
+        v & HIDDEN_CR4 == 0,
     ensures
         moved(*old(rec), *final(rec), Loc::Cr4, v as int),
         final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
@@ -490,8 +493,8 @@ fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
 {
     let (cr0, _) = rec.block.cr_ownership();
     let fixed = B::fixed();
-    rec.block.set_reg(Reg::Cr4, (v & !OWNED_CR4) | fixed.cr4);
-    rec.block.set_cr_ownership(cr0, Owned { mask: OWNED_CR4, shadow: 0 });
+    rec.block.set_reg(Reg::Cr4, cr4_run(v, fixed.cr4));
+    rec.block.set_cr_ownership(cr0, Owned { mask: OWNED_CR4, shadow: v & OWNED_CR4 });
     proof {
         B::lemma_fixed();
         lemma_cr4_written(v, fixed.cr4);
@@ -895,7 +898,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         features_hosted(r),
         agrees(reset_vp(run_page), RESET_FEATURES, r),
         table_ok(Map::empty(), r),
-        real_mode(r.block.guest(), B::spec_fixed()),
+        real_mode(r.block.guest(), child_fixed(B::spec_fixed())),
         r.apic == (side is Some),
         r.side == side,
 {

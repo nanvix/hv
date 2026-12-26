@@ -1,0 +1,36 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# svm-root-smi's twin under VMX, on the KVM lane's Intel jobs: WHPX has no SMM.
+timeout-secs = 300
+debug-exit = 0x20
+vmx = true
+smp = 4
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/root-smi/hv.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = [
+    "hv: vmx: 4 of 4 online CPUs in VMX operation, 4 to run guests",
+    "hv: starting the root",
+]
+com2 = [
+    "payloads: booted through the Linux boot protocol",
+    "PASS: smi: QEMU has each command reach every CPU",
+    "PASS: smi: 100 commands from cpu 1, answered with nothing, change nothing",
+    "PASS: smi: 100 commands from cpu 1 change none of the BSP's registers",
+    "PASS: smi: 200 commands from cpu 1 and cpu 2 run the handler as often on every CPU",
+    "PASS: smi: 200 commands from cpu 1 and cpu 2 change none of the BSP's registers",
+    "PASS: smi: the handler finds the commands of cpu 1 and cpu 2, and nothing else",
+    "PASS: smi: 100 commands get through while hv kicks the CPUs all the time",
+    "PASS: smi: the handler finds the command of cpu 0, and nothing else",
+    "PASS: smi: cpu 0 finds its registers and CF as they were",
+    "PASS: smi: the port reads the last command, as a byte, a word, and a doubleword",
+    "PASS: smi: an SMI by an IPI of the root's reaches no CPU",
+    "PASS: smi: every CPU's handler came to each command",
+    "payloads: passed",
+]

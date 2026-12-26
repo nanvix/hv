@@ -92,7 +92,7 @@ verified, except those marked trusted (see [verification](verification.md)).
 |---|---|---|
 | Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader`, `hvloader-core` |
 | Entry and wiring | Entry (trusted assembly), per-CPU setup, and the glue that composes the components below; its unverified glue is trusted ("hv wiring") | `hv` |
-| Boot | BootInfo validation; the boot-time allocator; the checks of the platform's lock bits and of the x2APIC; Linux boot-protocol setup for the root | `hv-boot` |
+| Boot | BootInfo validation; the boot-time allocator; the checks of the platform's lock bits, of the CPU features that write memory by themselves, and of the x2APIC; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing: the DMAR first, and AMD-Vi's IVRS; the root's ACPI view without either | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
 | Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT and NPT formats, shared with VT-d where they match | `hv-paging` |

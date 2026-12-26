@@ -26,7 +26,9 @@ mod gdt;
     feature = "test-mce",
     feature = "test-dma",
     feature = "test-takeover",
-    feature = "test-firmware-loop"
+    feature = "test-firmware-loop",
+    feature = "test-smi-stop",
+    feature = "test-smi-lock"
 ))]
 mod hooks;
 #[cfg(not(feature = "test-root"))]
@@ -49,6 +51,7 @@ mod shootdown;
 #[cfg(feature = "test-shootdown")]
 mod shootdown_smoke;
 mod sipi;
+mod smi;
 mod smp;
 mod stacks;
 mod stats;
@@ -224,6 +227,9 @@ extern "C" fn main(boot_info: u64) -> ! {
             &memory,
             hiding.hidden,
         );
+        #[cfg(feature = "test-smi-lock")]
+        hooks::lock_smi_switch();
+        locks::check_smi_switch(io.pm1a.map(|pm1| pm1.port), boot.unsafe_settings);
         (processors, later, iommus, hiding, io)
     };
     let table = iommus.table(&regions, &layout, hiding.ones);

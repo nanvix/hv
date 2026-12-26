@@ -136,8 +136,9 @@ stateDiagram-v2
   accesses, and HLT);
 - for a child's block, hv's ownership of the CR0 and CR4 bits that a child must not change itself: CR0's CD and NW,
   which set how the CPU caches memory and which VM transitions never load, and the CR4 enables of Key Locker, CET,
-  PKS, user interrupts, and FRED, whose state neither the transitions nor hv switch for children. The backend fixes
-  whether a block is a child's when it creates the block.
+  PKS, user interrupts, and FRED, whose state neither the transitions nor hv switch for children; and its ownership of
+  CR4.MCE, with the bit set, so that a machine check in the child exits. The backend fixes whether a block is a child's
+  when it creates the block.
 
 **What a run promises:**
 - it changes only the guest's own registers, activity, and blocking, and consumes the injection: delivered, or
@@ -151,9 +152,9 @@ stateDiagram-v2
   intercepts writes of the MSR and HLT, a triple fault exits, an INIT exits from a VMX guest, and an SVM guest has no
   activity but its block's. The backend checks both in the state that the exit saved. Should a check fail, it puts
   back the state from before the entry and reports an unsupported exit, which shuts the VP down. By the SDM, only a
-  machine check that the CPU can't deliver to a VMX guest gets there: the guest's CR4.MCE is clear (Vol. 3A §7.15), or
-  an earlier machine check is still in progress (Vol. 3B §18.3.1.2). It puts the CPU in the shutdown state, which the
-  next NMI's exit saves;
+  machine check that the CPU can't deliver to a VMX guest gets there. Since a child's CR4.MCE is always set, that's one
+  that comes while an earlier machine check is still in progress (Vol. 3B §18.3.1.2). It puts the CPU in the shutdown
+  state, which the next NMI's exit saves;
 - an NMI's exit and a machine check's are reported as what they are, or the processor says that it gave the exit up
   (`Processor::given_up`), as where the state that the exit saved fails a check. hv acts on both all the same: VMX's
   exit consumes the NMI, so hv's handler still takes it, and a child's machine check stops hv. SVM's exit leaves the
@@ -194,7 +195,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
 | Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the guest-linear address where the backend reports it, and the instruction bytes once hv fetches them); in stage B, hv takes back a fault at the VP's APIC page while its vLAPIC is in xAPIC mode, and the vLAPIC serves an aligned 4-byte MOV ([vLAPIC](vlapic.md#the-assists-in-order)) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
-| NMIs | hv's mailbox work, or re-injection into the root | return to the root |
+| NMIs | hv's mailbox work, or re-injection into the root | hv's mailbox work, then the VP again, unless the root's NMI, INIT or SIPI or another VP's TLB flush waits ([kicks](vlapic.md#ipis-and-kicks)): then return to the root |
 | Gated entries | hv's mailbox work | return to the root |
 | The hypercall instruction | hv's dispatcher (#UD from root user mode) | the VMM (Hyper-V hypercalls), but #UD from hv for one that the TLFS refuses while hv keeps the partition's hypercall page ([enlightenments](enlightenments.md#the-opt-in)) |
 | Interrupt and NMI windows that hv asked for, the guest timer | inject what waits | inject what waits |
@@ -207,9 +208,11 @@ delivery that the exit interrupted. hv routes it by partition:
 Two rules bound how long a child can keep a CPU in hv, with its interrupts off (owner decision, 2026-12-02). After hv
 reflects an exception whose exit interrupted another event's delivery, as every exit of an exception-delivery loop does
 (CVE-2015-5307, CVE-2015-8104), it returns the CPU to the root instead of entering the child again, and injects the
-exception at the next dispatch. And after 64 exits of a child in a row that it handled itself, it returns the CPU to
-the root as well. Either way, DispatchVp returns as it does for a physical interrupt, and the root dispatches the VP
-again.
+exception at the next dispatch. And after 64 exits of a child in a row that it handled itself, a kick's NMI among them,
+it returns the CPU to the root as well. It also returns at a second kick's exit in a row, so that one of the root's
+interrupts usually waits through two of them at most, not 64 ([ending a
+dispatch](partitions-and-world-switch.md#ending-a-dispatch)). Each time, DispatchVp returns as it does for a physical
+interrupt, and the root dispatches the VP again.
 
 ```mermaid
 flowchart LR
@@ -218,10 +221,12 @@ flowchart LR
     C -- "yes" --> E["enter, run until an exit"]
     E --> X{"route the exit"}
     X -- "handle" --> H["serve it from the VP's state and policy"]
-    X -- "deliver, drop" --> L{"a child's 64th exit in a row<br/>that hv handled?"}
+    X -- "deliver, drop, a child's NMI" --> L{"a child's 64th exit in a row<br/>that hv handled, or its<br/>second kick's in a row?"}
     H -- "otherwise" --> L
     H -- "a child's exception that<br/>cut a delivery short" --> Y["return to the root, which<br/>dispatches the VP again"]
-    L -- "no" --> P
+    L -- "no" --> W{"at a child: does the root's NMI, INIT<br/>or SIPI, or another VP's flush, wait?"}
+    W -- "no" --> P
+    W -- "yes" --> Y
     L -- "yes" --> Y
     X -- "to the root" --> T["return to the root VP with the exit message"]
     X -- "root's NMI, hypercall" --> N["mailbox work, or the dispatcher"]

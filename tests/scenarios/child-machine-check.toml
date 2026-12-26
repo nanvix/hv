@@ -1,0 +1,41 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# A machine check while a child runs (docs/architecture/crash-diagnostics.md, "Machine checks"). The
+# root is the test payload (tests/payloads, `machine-check`). Its child spins on CPU 0, with its own
+# CR4.MCE clear, as hv creates each VP, and QEMU then raises a machine check there. hv must stop, and
+# report the VP and the bank that holds the error: hv keeps the bit set where the child runs. With
+# the bit clear there, QEMU resets the machine, where an Intel processor would shut down, and hv says
+# nothing (#3183).
+#
+# Only KVM delivers QEMU's machine check to a guest whose hypervisor is itself a guest.
+timeout-secs = 120
+debug-exit = 0x11
+vmx = true
+smp = 2
+kvm-only = true
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/child-machine-check/hv.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+# A memory scrubber's uncorrected error on CPU 0, the one that runs the child, as QEMU passes one on
+# from its host: the bank, its status, the global status, the address, and the bank's MISC register.
+[monitor]
+after = "payloads: the child's VP spins"
+command = "mce 0 9 0xbd000000000000c0 0x5 0x1234000 0x8c"
+
+[serial]
+com1 = [
+    "hv: starting the root",
+    "hv: error: fatal error; hv stops",
+    "hv: error: world: a machine check while VP 0 of partition 1 ran",
+    "hv: error: machine check: MCG_STATUS 0x5, ",
+    "hv: error: machine check: bank 9: status 0xbd000000000000c0, address 0x1234000, misc 0x8c",
+]
+com2 = [
+    "PASS: machine_check: a child's VP starts with its CR4.MCE clear",
+    "payloads: the child's VP spins",
+]

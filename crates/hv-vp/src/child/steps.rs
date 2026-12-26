@@ -57,7 +57,7 @@ use crate::apic::access::{Access, Outcome};
 use crate::apic::plan::spec::accepts_pic;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
-use crate::record::spec::child_guest;
+use crate::record::spec::{child_guest, determined};
 #[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
 #[cfg(verus_keep_ghost)]
@@ -273,10 +273,13 @@ pub enum Step<B> {
     Served(Served<B>),
     /// hv returns the CPU to the root on its own, for this reason, with the VP as it was, and with what
     /// the entry was to inject if hv planned one that ran nothing: hv-spec's `Exit::Yield`
-    /// (`switch::unplanned`), if hv was interrupted. The root reads an entry that the entry checks refuse
-    /// (`Stop::Invalid`) as an exit, for the VP's invalid state (#3031). That they refused it is
-    /// `child::enter_planned`'s code. `Reach` says how far hv got with an entry before.
+    /// (`switch::unplanned`). `Reach` says how far hv got with an entry before.
     Yield(Stop, Reach),
+    /// hv's checks refused the entry that it planned, so the VP didn't run, and hv returns the CPU to
+    /// the root (`Stop::Invalid`) with the VP as a yield leaves it (`refused`): hv-spec's
+    /// `Exit::EntryRefused` (`switch::refused`). Why they refused it, the run's contract says
+    /// (`child::turned_away`).
+    Refused,
     /// hv stops the machine, for this reason (`halts`), so the VP no longer matters: at the entry
     /// that it planned, if `true`, which reached the processor, or at an exit.
     Halt(Stop, bool),
@@ -291,7 +294,8 @@ pub enum Step<B> {
 
 /// How far hv got with an entry before it returned the CPU to the root on its own (`Step::Yield`).
 pub enum Reach {
-    /// hv began none: it had handled its last exit, or the partition is closing (`Host::refresh`).
+    /// hv began none: it had handled its last exit, or found before the entry what ends the run
+    /// (`Host::reopen`, `HeldBus::is_stale`), or the partition is closing (`Host::refresh`).
     Unasked,
     /// hv checked what the CPU caches for the VP (`Host::refresh`), and then planned no entry.
     Checked,
@@ -310,6 +314,7 @@ impl<B: ControlBlock> Step<B> {
             Step::Accessed(_) | Step::Halted(..) => None,
             Step::Shut(_) | Step::Reflected(_) => Some(Stop::Shutdown),
             Step::Forwarded(_, stop) | Step::Yield(stop, _) | Step::Halt(stop, _) => Some(stop),
+            Step::Refused => Some(Stop::Invalid),
             Step::Finished(stop) => stop,
         }
     }
@@ -318,13 +323,13 @@ impl<B: ControlBlock> Step<B> {
     /// step (`super::calls`): each entry that hv planned has its check, whose token goes unused if
     /// hv then doesn't make the entry, and the read of the VMM's windows that its plan opens; each
     /// entry that hv makes tells the host first, and each exit that reached the processor tells it
-    /// after (`entered`); an NMI's exit, which hv forwards, goes to hv's NMI handler; and an exit
-    /// that hv served has the calls that it asks for (`own::spec::calls`).
+    /// after (`entered`); an NMI's exit, after which the VP runs on, goes to hv's NMI handler; and
+    /// an exit that hv served has the calls that it asks for (`own::spec::calls`).
     pub open spec fn calls(self, made: Seq<Call>) -> Seq<Call> {
         match self {
             Step::Planned(_, w) => made.push(Call::Refresh).push(Call::Windows(w)),
             Step::Yield(_, Reach::Checked) => made.push(Call::Refresh).push(Call::Unused),
-            Step::Yield(_, Reach::Planned) => made.push(Call::Unused),
+            Step::Yield(_, Reach::Planned) | Step::Refused => made.push(Call::Unused),
             Step::Yield(_, Reach::Gated) => made.push(Call::Entering),
             Step::Yield(_, Reach::Unasked) => made,
             Step::Served(Served { exited: e, .. }) => own::spec::calls(
@@ -334,12 +339,12 @@ impl<B: ControlBlock> Step<B> {
             ),
             Step::Ran(m) => entered(made, m.nmi),
             Step::Halt(_, true) => entered(made, false),
-            Step::Forwarded(e, _) => if e.info.exit is Nmi {
+            Step::Passed(e) => if e.info.exit is Nmi {
                 made.push(Call::Nmi)
             } else {
                 made
             },
-            Step::Passed(_) | Step::Halt(_, false) => made,
+            Step::Forwarded(..) | Step::Halt(_, false) => made,
             Step::Untaken(_) | Step::Given(_) | Step::PicBack(_) | Step::Probed(_) => made,
             Step::Accessed(_) | Step::Halted(..) => made,
             Step::Shut(_) | Step::Reflected(_) | Step::Finished(_) => made,
@@ -417,9 +422,9 @@ impl<B: ControlBlock> Step<B> {
             },
             Step::Yield(stop, reach) => {
                 &&& (reach is Planned || reach is Gated) == from.phase is Planned
-                &&& stop is Interrupted || stop is Invalid && from.phase is Planned
-                &&& yielded(from, to)
+                &&& stop is Interrupted && yielded(from, to)
             },
+            Step::Refused => refused(from, to),
             Step::Halt(stop, entry) => halts(stop, entry, from),
             Step::Finished(stop) => finished(stop, from, to),
         }
@@ -705,12 +710,14 @@ pub open spec fn may_be_page(e: Exit) -> bool {
     e matches Exit::NestedFault { final_translation: true, reserved: false, .. }
 }
 
-/// Exit `e` is one for which hv may have nothing to do, so that the VP just runs on: one of hv's own
-/// windows, an INIT, or a nested fault that the partition's tables no longer cause. Nothing here shows
-/// that they don't, which is the host's word (`Host::spurious`), nor that a window is hv's own, and not
-/// one that the VMM asked for (#3292).
+/// Exit `e` is one for which hv may have nothing to do for the VP, so that the VP just runs on: an
+/// NMI, which hv serves for the CPU (`Host::nmi`), one of hv's own windows, an INIT, or a nested
+/// fault that the partition's tables no longer cause. Nothing here shows that they don't, which is
+/// the host's word (`Host::spurious`), nor that a window is hv's own, and not one that the VMM
+/// asked for (#3292).
 pub open spec fn passes(e: Exit) -> bool {
-    e is InterruptWindow || e is NmiWindow || e is TimerExpired || e is Init || e is NestedFault
+    ||| e is Nmi || e is InterruptWindow || e is NmiWindow || e is TimerExpired
+    ||| e is Init || e is NestedFault
 }
 
 /// hv finished the exit at point `from`, once it did its work for it under a stage B VP's lock (`Own`), and
@@ -760,6 +767,15 @@ pub open spec fn yielded<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool 
     &&& to.rec.block == rec.block || replanned(rec.block.guest(), to.rec.block.guest())
     &&& to.left == from.left
     &&& to.phase is Out
+}
+
+/// hv's checks refused the entry that hv planned at point `from` (`enter_planned`), and hv leaves the
+/// VP at `to` as it does where it returns on its own (`yielded`): active, for hv-spec, and with a
+/// control block that the record's view gives back (`determined`).
+pub open spec fn refused<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
+    let g = to.rec.block.guest();
+    &&& from.phase is Planned && yielded(from, to)
+    &&& g.activity@ is Active && determined(g, B::spec_fixed())
 }
 
 /// The steps of a VP's run, from the point where it started (`start`), on the CPU that `on` names,
@@ -846,6 +862,11 @@ impl<B: ControlBlock> Steps<B> {
         self.steps.len() > 0 && self.steps.last().0 matches Step::Yield(_, Reach::Gated)
     }
 
+    /// The run's last step says that hv's checks refused its entry (`Step::Refused`).
+    pub closed spec fn refused(self) -> bool {
+        self.steps.len() > 0 && self.steps.last().0 is Refused
+    }
+
     /// The record of the point where the run is.
     pub closed spec fn rec(self) -> Record<B> {
         self.at(self.steps.len() as int).rec
@@ -926,16 +947,20 @@ impl<B: ControlBlock> Steps<B> {
             )
     }
 
-    /// Each step's fact holds from the point where the one before it ended, no step but the last
-    /// one ends the run, and an access to the xAPIC page names the CPU's runs right before it
-    /// (`dated`).
+    /// Step `i`'s fact holds from the point where the one before it ended, it ends the run only if
+    /// it's the last one, and if it's an access to the xAPIC page, it names the CPU's runs right
+    /// before it (`dated`). Opaque, so that a query with the run's list in it unfolds only the steps
+    /// that it asks for.
+    #[verifier::opaque]
+    spec fn step_ok(self, i: int) -> bool {
+        &&& self.steps[i].0.ok(self.at(i), self.steps[i].1)
+        &&& i + 1 < self.steps.len() ==> self.steps[i].0.stop() is None
+        &&& dated(self.steps[i].0, self.before(i).now())
+    }
+
+    /// Each step is right (`step_ok`).
     spec fn ok(self) -> bool {
-        forall|i: int|
-            0 <= i < self.steps.len() ==> {
-                &&& (#[trigger] self.steps[i]).0.ok(self.at(i), self.steps[i].1)
-                &&& i + 1 < self.steps.len() ==> self.steps[i].0.stop() is None
-                &&& dated(self.steps[i].0, self.before(i).now())
-            }
+        forall|i: int| 0 <= i < self.steps.len() ==> #[trigger] self.step_ok(i)
     }
 
     /// The run's steps are right (`Steps::ok`), and lead to the point with record `rec`, the run
@@ -981,6 +1006,7 @@ impl<B: ControlBlock> Steps<B> {
         ensures
             r.calls() == step.calls(self.calls()),
             r.gated() == (step matches Step::Yield(_, Reach::Gated)),
+            r.refused() == step is Refused,
     {
         hide(Step::calls);
         assert(r.steps.drop_last() =~= self.steps);
@@ -998,6 +1024,34 @@ impl<B: ControlBlock> Steps<B> {
     {
         assert(r.steps.drop_last() =~= self.steps);
         assert(r.at(self.steps.len() as int) == self.at(self.steps.len() as int));
+    }
+
+    /// Step `i` of steps `r`, which are these with `step` added, is right (`step_ok`). Apart from
+    /// `push`, which needs it of each one.
+    proof fn lemma_step_ok(self, r: Self, step: Step<B>, to: Point<B>, i: int)
+        requires
+            self.ok(),
+            0 < self.steps.len() ==> self.steps.last().0.stop() is None,
+            step.ok(self.at(self.steps.len() as int), to),
+            dated(step, self.now()),
+            r.steps == self.steps.push((step, to)),
+            r.start == self.start,
+            r.on == self.on,
+            0 <= i < r.steps.len(),
+        ensures
+            r.step_ok(i),
+    {
+        reveal(Steps::step_ok);
+        assert(r.at(i) == self.at(i));
+        if i < self.steps.len() {
+            assert(self.step_ok(i));
+            assert(self.steps[i] == r.steps[i]);
+            assert(r.steps.take(i) =~= self.steps.take(i));
+            assert(r.before(i) == self.before(i));
+        } else {
+            assert(r.steps.take(i) =~= self.steps);
+            assert(r.before(i) == self);
+        }
     }
 
     /// `add`, but for the calls that the step asks for, and its entry. Apart from it, so that this query
@@ -1027,24 +1081,9 @@ impl<B: ControlBlock> Steps<B> {
                 &&& r.did() == did
             }),
     {
-        hide(Step::ok);
-        hide(Steps::entries);
-        hide(dated);
         let r = Steps { start: self.start, on: self.on, steps: self.steps.push((step, to)) };
-        assert forall|i: int| 0 <= i < r.steps.len() implies {
-            &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
-            &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None
-            &&& dated(r.steps[i].0, r.before(i).now())
-        } by {
-            assert(r.at(i) == self.at(i));
-            if i < self.steps.len() {
-                assert(self.steps[i] == r.steps[i]);
-                assert(r.steps.take(i) =~= self.steps.take(i));
-                assert(r.before(i) == self.before(i));
-            } else {
-                assert(r.steps.take(i) =~= self.steps);
-                assert(r.before(i) == self);
-            }
+        assert forall|i: int| 0 <= i < r.steps.len() implies #[trigger] r.step_ok(i) by {
+            self.lemma_step_ok(r, step, to, i);
         }
         r
     }
@@ -1069,6 +1108,7 @@ impl<B: ControlBlock> Steps<B> {
             r.calls() == step.calls(self.calls()),
             r.entries() == step.entries(Point { rec, left, phase }, to, self.entries()),
             r.gated() == (step matches Step::Yield(_, Reach::Gated)),
+            r.refused() == step is Refused,
             r.ends(to.rec, to.left, to.phase, step.stop()),
             r.rec() == to.rec,
             step.stop() is None ==> (to.phase matches Phase::Exited { info, held, carried, did }
@@ -1108,6 +1148,17 @@ impl<B: ControlBlock> Steps<B> {
                     &&& dated(step, self.before(i).now())
                 },
     {
+        assert forall|i: int| 0 <= i < self.steps.len() implies {
+            let (step, to) = #[trigger] self.steps[i];
+            &&& step.ok(self.at(i), to)
+            &&& self.at(i + 1) == to
+            &&& i + 1 < self.steps.len() ==> step.stop() is None
+            &&& i + 1 == self.steps.len() ==> step.stop() == stop
+            &&& dated(step, self.before(i).now())
+        } by {
+            reveal(Steps::step_ok);
+            assert(self.step_ok(i));
+        }
     }
 
     /// The entries of the run's first `i` steps (`upto`) are the first ones of the run's. Step `i`

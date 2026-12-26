@@ -12,37 +12,40 @@
 //! - `lemma_cr0_written`: a MOV to CR0 where the processor doesn't fault completes, and then sets
 //!   CR0, which the child reads through its shadow, and IA32_EFER (`child::spec::write_cr0`), as
 //!   `cr_effect`'s `cr0_written`;
+//! - `lemma_cr4_written`: a MOV to CR4 where the processor doesn't fault completes, and then sets
+//!   CR4, which the child reads through its shadow (`child::spec::write_cr4`), as `cr_effect`'s
+//!   `cr4_written`;
 //! - `lemma_cr_refused`: the accesses that hv refuses with #GP(0), as `raised`: a MOV to CR8 of a
-//!   value of 16 or more, to CR0 where the processor faults, and to CR4 that sets a bit that hv
-//!   owns (`exits::OWNED_CR4`, which is hv-spec's `CR4_REFUSED`);
+//!   value of 16 or more, and to CR0 or CR4 where the processor faults, for CR4 without the
+//!   features that hv hides (hv-spec's `child_cr4_features`);
 //! - `lemma_cr_vmm`: the accesses that hv leaves to the VMM keep the registers, as `redo` does.
 //!
-//! hv decides a MOV to CR0 from CR0 and CR4 as the child runs with them, and hv-spec from them as
-//! the child reads them, through their shadows. Under `record::spec::determined`'s ties between the
-//! two, the bits that `mov_to_cr0_faults` reads agree (`lemma_state`). A stage B VP's accesses to
-//! CR8 are its vLAPIC's (hv-spec's `Exit::Apic`), so CR8's lemmas hold over the record's registers
-//! alone. The lemmas take the records that hv's handler goes through (`child::cr_served`), which
-//! `switch::effected` gives them.
+//! hv decides a MOV to CR0 or CR4 from CR0 and CR4 as the child runs with them, and hv-spec from
+//! them as the child reads them, through their shadows. Under `record::spec::determined`'s ties
+//! between the two, the bits that `mov_to_cr0_faults` and `mov_to_cr4_faults` read agree
+//! (`lemma_state`). A stage B VP's accesses to CR8 are its vLAPIC's (hv-spec's `Exit::Apic`), so
+//! CR8's lemmas hold over the record's registers alone. The lemmas take the records that hv's
+//! handler goes through (`child::cr_served`), which `switch::effected` gives them.
 
 use vstd::arithmetic::power2::{lemma_pow2_adds, lemma2_to64, lemma2_to64_rest, pow2};
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::bits::bit;
-use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
+use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults, mov_to_cr4_faults};
 use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::xsave::XSAVE_REST;
 use hv_spec::abi::{field, long_mode, reg_value};
 use hv_spec::exit::ExitInfo as Report;
 use hv_spec::exit::handled::cr as model;
-use hv_spec::exit::handled::cr::cr_effect;
+use hv_spec::exit::handled::cr::{child_cr4_features, cr_effect};
 use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::CrOp;
 use hv_virt::exit::spec::cr_reported;
 use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{CHILD_CR0, Fixed, Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, CHILD_MCE, Fixed, Reg, Segment};
 use hv_virt::reflect::RFLAGS_RF;
 
 use crate::apic::history::LocalView;
@@ -87,13 +90,14 @@ pub open spec fn serves<B: ControlBlock>(
 
 /// Registers `regs` read as guest `g` has them where `cr_effect` reads them, for a MOV with general
 /// register `n`: the register, 64-bit mode, CR0 and CR4 as the child reads them (`Owned::visible`),
-/// IA32_EFER, CS.L, and the type in bits 3:0 of TR's attributes.
+/// CR3, IA32_EFER, CS.L, and the type in bits 3:0 of TR's attributes.
 spec fn agrees(regs: Regs, g: Guest, n: u8) -> bool {
     let (cs, tr) = (Segment::Cs, Segment::Tr);
     &&& reg_value(regs, model::gpr(n as nat)) == g.reg(Reg::Gpr(n)) as int
     &&& long_mode(regs) == root::long_mode(g)
     &&& reg_value(regs, name::CR0.0 as nat) == g.cr0_owned.visible(g.reg(Reg::Cr0)) as int
     &&& reg_value(regs, name::CR4.0 as nat) == g.cr4_owned.visible(g.reg(Reg::Cr4)) as int
+    &&& reg_value(regs, name::CR3.0 as nat) == g.reg(Reg::Cr3) as int
     &&& reg_value(regs, name::EFER.0 as nat) == g.reg(Reg::Efer) as int
     &&& (field(reg_value(regs, name::CS.0 as nat) as nat, 125, 2) == 1) == (g.reg(
         Reg::Attributes(cs),
@@ -146,8 +150,9 @@ proof fn lemma_agrees_held<B: ControlBlock>(rec: Record<B>, n: u8)
     let g = rec.block.guest();
     let (cs, tr) = (Segment::Cs, Segment::Tr);
     assert(names().contains(model::gpr(n as nat)) && names().contains(name::CR0.0 as nat)
-        && names().contains(name::CR4.0 as nat) && names().contains(name::EFER.0 as nat)
-        && names().contains(name::CS.0 as nat) && names().contains(name::TR.0 as nat));
+        && names().contains(name::CR4.0 as nat) && names().contains(name::CR3.0 as nat)
+        && names().contains(name::EFER.0 as nat) && names().contains(name::CS.0 as nat)
+        && names().contains(name::TR.0 as nat));
     rec.block.lemma_regs_fit();
     assert(Reg::Limit(cs).fits(g.reg(Reg::Limit(cs))));
     assert(Reg::Selector(cs).fits(g.reg(Reg::Selector(cs))));
@@ -188,6 +193,7 @@ proof fn lemma_agrees_b<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Opti
     lemma_view_b_regs(rec, l, pic, model::gpr(n as nat));
     lemma_view_b_regs(rec, l, pic, name::CR0.0 as nat);
     lemma_view_b_regs(rec, l, pic, name::CR4.0 as nat);
+    lemma_view_b_regs(rec, l, pic, name::CR3.0 as nat);
     lemma_view_b_regs(rec, l, pic, name::CS.0 as nat);
     lemma_view_b_regs(rec, l, pic, name::TR.0 as nat);
     assert(!vlapic_names().contains(efer) && !apic_names().contains(efer));
@@ -196,10 +202,10 @@ proof fn lemma_agrees_b<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Opti
 
 /// For registers `regs` that read as guest `g` has them (`agrees`), whose CR0 and CR4 are tied to
 /// their shadows as `determined` ties a child's, on a backend that keeps the bits `fixed` set, a
-/// MOV of `value` to CR0 faults by hv-spec's state (`cr::cr_state`) exactly where it does by hv's
-/// (`root::spec::cr_state`), and sets IA32_EFER alike: the bits that the processor reads, CR0.PG
-/// and CR4's PAE (5), PCIDE (17), and CET (23), agree, as hv owns neither PG's actual bit nor PAE
-/// nor PCIDE, and keeps CET clear in both.
+/// MOV of `value` to CR0 or CR4 faults by hv-spec's state (`cr::cr_state`) exactly where it does by
+/// hv's (`root::spec::cr_state`), and one to CR0 sets IA32_EFER alike: the bits that the processor
+/// reads, CR0's WP (16) and PG and CR4's PAE (5), LA57 (12), PCIDE (17), and CET (23), agree, as hv
+/// owns neither PG's actual bit nor any of the others but CET, which it keeps clear in both.
 proof fn lemma_state(regs: Regs, g: Guest, n: u8, fixed: Fixed, value: u64)
     requires
         agrees(regs, g, n),
@@ -216,29 +222,39 @@ proof fn lemma_state(regs: Regs, g: Guest, n: u8, fixed: Fixed, value: u64)
             root::cr_state(g),
             value,
         ),
+        mov_to_cr4_faults(child_cr4_features(), model::cr_state(regs), value) == mov_to_cr4_faults(
+            child_cr4_features(),
+            root::cr_state(g),
+            value,
+        ),
 {
     let (s, t) = (model::cr_state(regs), root::cr_state(g));
     let (vis0, act0, vis4, act4) = (s.cr0, t.cr0, s.cr4, t.cr4);
-    let (f0, f4) = (fixed.cr0, fixed.cr4);
-    assert(CHILD_CR0 == 0x6000_0000 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
-    assert(1u64 << 5u64 == 0x20 && 1u64 << 17u64 == 0x2_0000 && 1u64 << 23u64 == 0x80_0000 && 1u64
-        << 31u64 == 0x8000_0000) by (bit_vector);
-    assert((vis0 & 0x8000_0000 != 0) == (act0 & 0x8000_0000 != 0)) by (bit_vector)
+    let (f0, f4, shadow) = (fixed.cr0, fixed.cr4, g.cr4_owned.shadow);
+    assert(CHILD_CR0 == 0x6000_0000 && OWNED_CR4 == 0x1_0388_6040) by (compute_only);
+    assert(CHILD_MCE == 0x40) by (compute_only);
+    assert(1u64 << 5u64 == 0x20 && 1u64 << 12u64 == 0x1000 && 1u64 << 16u64 == 0x1_0000 && 1u64
+        << 17u64 == 0x2_0000 && 1u64 << 23u64 == 0x80_0000 && 1u64 << 31u64 == 0x8000_0000)
+        by (bit_vector);
+    assert((vis0 & 0x8000_0000 != 0) == (act0 & 0x8000_0000 != 0) && (vis0 & 0x1_0000 != 0) == (act0
+        & 0x1_0000 != 0)) by (bit_vector)
         requires
             act0 == (vis0 & !0x6000_0000u64) | f0,
             f0 & !0x20u64 == 0,
     ;
-    assert((vis4 & 0x20 != 0) == (act4 & 0x20 != 0) && (vis4 & 0x2_0000 != 0) == (act4 & 0x2_0000
-        != 0) && vis4 & 0x80_0000 == 0 && act4 & 0x80_0000 == 0) by (bit_vector)
+    assert((vis4 & 0x20 != 0) == (act4 & 0x20 != 0) && (vis4 & 0x1000 != 0) == (act4 & 0x1000 != 0)
+        && (vis4 & 0x2_0000 != 0) == (act4 & 0x2_0000 != 0) && vis4 & 0x80_0000 == 0 && act4
+        & 0x80_0000 == 0) by (bit_vector)
         requires
-            act4 == (vis4 & !0x1_0388_6000u64) | f4,
-            vis4 == (act4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64),
+            act4 == (vis4 & !0x1_0388_6040u64) | 0x40 | f4,
+            vis4 == (act4 & !0x1_0388_6040u64) | (shadow & 0x1_0388_6040u64),
+            shadow & !0x40u64 == 0,
             f4 & !0x2000u64 == 0,
     ;
-    assert(bit(s.cr0, 31) == bit(t.cr0, 31));
+    assert(bit(s.cr0, 31) == bit(t.cr0, 31) && bit(s.cr0, 16) == bit(t.cr0, 16));
     assert(bit(s.cr4, 5) == bit(t.cr4, 5) && bit(s.cr4, 17) == bit(t.cr4, 17));
-    assert(bit(s.cr4, 23) == bit(t.cr4, 23));
-    assert(s.efer == t.efer && s.cs_l == t.cs_l && s.tr_16bit == t.tr_16bit);
+    assert(bit(s.cr4, 12) == bit(t.cr4, 12) && bit(s.cr4, 23) == bit(t.cr4, 23));
+    assert(s.efer == t.efer && s.cs_l == t.cs_l && s.tr_16bit == t.tr_16bit && s.cr3 == t.cr3);
 }
 
 /// hv's MOV of `value` to CR0 that doesn't fault, of `len` bytes, from record `before` to `after`
@@ -252,7 +268,6 @@ proof fn lemma_cr0_held<B: ControlBlock>(
     len: u8,
 )
     requires
-        child_exits(before.block.guest()),
         completes(before, mid, len),
         after == (Record { block: after.block, ..before }),
         !mov_to_cr0_faults(root::cr_state(before.block.guest()), value),
@@ -440,6 +455,67 @@ pub proof fn lemma_cr0_written<B: ControlBlock>(
     reveal(cr_effect);
 }
 
+/// hv's MOV to CR4 from general register `gpr`, of `len` bytes, where the processor doesn't fault,
+/// from record `before` to `after` through `mid`, where it completed (`child::spec::write_cr4`), is
+/// hv-spec's `cr_effect`, of the registers that `before` holds, and of its stage B model with any
+/// APIC side `l` and the PIC's vector `pic`.
+#[verifier::spinoff_prover]
+pub proof fn lemma_cr4_written<B: ControlBlock>(
+    before: Record<B>,
+    mid: Record<B>,
+    after: Record<B>,
+    gpr: u8,
+    len: u8,
+    m: Report,
+    l: LocalView,
+    pic: Option<u8>,
+)
+    requires
+        serves(before, m, 4, CrOp::Write { gpr }, len),
+        completes(before, mid, len),
+        after == (Record { block: after.block, ..before }),
+        !mov_to_cr4_faults(
+            child_cr4_features(),
+            root::cr_state(before.block.guest()),
+            child::source(before.block.guest(), gpr),
+        ),
+        after.block.guest() == child::write_cr4(
+            before.block.guest(),
+            child::source(before.block.guest(), gpr),
+            len,
+            B::spec_fixed(),
+        ).0,
+    ensures
+        held(after, after.limits.features) == cr_effect(m, held(before, before.limits.features)),
+        after.view_b(l, pic).regs == cr_effect(m, before.view_b(l, pic).regs),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let (g, f, f4) = (before.block.guest(), before.limits.features, B::spec_fixed().cr4);
+    let value = child::source(g, gpr);
+    let cr4 = name::CR4.0 as nat;
+    let (regs, w) = (held(before, f), before.view_b(l, pic));
+    B::lemma_fixed();
+    crate::vps::regs::proofs::lemma_cr4_written(value, f4);
+    assert forall|i: nat|
+        #![trigger names().contains(i)]
+        names().contains(i) && i != cr4 implies held(after, f)[i] == held(mid, f)[i] by {
+        if i != XSAVE_REST {
+            lemma_loc(i);
+        }
+    }
+    assert(names().contains(cr4));
+    assert(held(after, f) =~= held(mid, f).insert(cr4, value as int));
+    lemma_completed(before, mid, len, m, l, pic);
+    lemma_agrees_b(before, l, pic, gpr);
+    lemma_state(regs, g, gpr, B::spec_fixed(), value);
+    lemma_state(w.regs, g, gpr, B::spec_fixed(), value);
+    assert(!vlapic_names().contains(cr4) && !apic_names().contains(cr4));
+    lemma_side_insert(held(mid, f), l, cr4, value as int);
+    assert(after.view_b(l, pic).regs == mid.view_b(l, pic).regs.insert(cr4, value as int));
+    reveal(cr_effect);
+}
+
 /// hv's refusal with #GP(0), from record `before` to `after`, as `switch::handled::lemma_raised`
 /// takes it, of an access `op` to control register `cr`, `len` bytes long, that hv refuses
 /// (`child::spec::cr_access`'s `gp`), is hv-spec's `cr_effect`, of the registers that `before`
@@ -479,7 +555,7 @@ pub proof fn lemma_cr_refused<B: ControlBlock>(
         after.view_b(l, pic).regs == cr_effect(m, before.view_b(l, pic).regs),
 {
     let g = before.block.guest();
-    assert(OWNED_CR0 == 0xe000_0020 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(OWNED_CR0 == 0xe000_0020) by (compute_only);
     assert(0xe000_0020u64 & 1 == 0) by (bit_vector);
     lemma_raised(before, after, 13, Some(0u32), l, pic);
     if let CrOp::Write { gpr } = op {
@@ -522,10 +598,6 @@ pub proof fn lemma_cr_vmm<B: ControlBlock>(
     lemma_redo(held(rec, rec.limits.features), m);
     lemma_cut_held_b(rec, m, l, pic);
     lemma_redo(rec.view_b(l, pic).regs, m);
-    if let CrOp::Write { gpr } = op {
-        assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
-        lemma_agrees_b(rec, l, pic, gpr);
-    }
     reveal(cr_effect);
 }
 

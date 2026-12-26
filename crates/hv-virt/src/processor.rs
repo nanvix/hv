@@ -494,9 +494,10 @@ pub trait Processor {
     /// which carry its kicks to other CPUs, so none may reach a guest's own IDT. A child's block
     /// runs only with the intercepts that a child can't turn off, so no guest can hold the CPU in a
     /// loop of exception deliveries without an exit, and with hv owning the bits of CR0 and CR4
-    /// whose effects or state VM transitions don't switch (`Guest::child_owned`). And it reaches
-    /// IA32_SPEC_CTRL without an exit only on a CPU that switches the MSR (`switches_spec_ctrl`):
-    /// elsewhere, the child's value would stay for hv and for the next guest. The exit leaves
+    /// whose effects or state VM transitions don't switch, and CR4.MCE, which is set, so that a
+    /// machine check in the child exits (`Guest::child_owned`). And it reaches IA32_SPEC_CTRL
+    /// without an exit only on a CPU that switches the MSR (`switches_spec_ctrl`): elsewhere, the
+    /// child's value would stay for hv and for the next guest. The exit leaves
     /// the block valid, which a backend can make sure of without trusting the hardware: VMX checks
     /// the state that the exit saved and, should a check fail, puts back the guest state from
     /// before the entry and reports an unsupported exit. An exit that interrupts an NMI's delivery

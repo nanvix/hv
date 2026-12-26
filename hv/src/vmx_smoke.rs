@@ -24,7 +24,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::exit::Exit as VirtExit;
 use hv_virt::filter::FilterPolicy;
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, CHILD_MCE, Owned, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{BhbClear, Cpu, Mitigations, Region};
@@ -601,10 +601,11 @@ fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<(u64, u64)>) -> (u
                     shadow: 0,
                 },
                 Owned {
-                    mask: CHILD_CR4,
+                    mask: CHILD_CR4 | CHILD_MCE,
                     shadow: 0,
                 },
             );
+            block.set_reg(Reg::Cr4, block.reg(Reg::Cr4) | CHILD_MCE);
             block.set_reg(Reg::Dr(0), given);
             block.set_reg(Reg::Gpr(3), set);
             SET_RIP

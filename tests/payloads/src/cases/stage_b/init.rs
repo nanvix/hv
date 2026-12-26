@@ -5,8 +5,9 @@
 //! and kicks" and "INIT and SIPI"), which a guest sends to restart a CPU that isn't parked, as in a
 //! kexec after a crash or a firmware reset. VP 0 runs on the BSP, and `kicks`' AP makes every
 //! dispatch of VP 1. VP 0's INIT finds VP 1 on the AP in one of these ways:
-//! - VP 1 counts there, and hv's kick ends that run INTERRUPTED. The AP stops then, and the INIT
-//!   waits, latched, with VP 1 as it was;
+//! - VP 1 counts there, and the INIT ends that run INTERRUPTED: hv kicks the AP, and finds the INIT
+//!   before it enters VP 1 again. The AP stops then, and the INIT waits, latched, with VP 1 as it
+//!   was;
 //! - VP 1 halted there, so its dispatch returned HALTED. VP 0's dispatch ends INTERRUPTED, with VP 1
 //!   in its wake set, and the INIT waits likewise;
 //! - VP 1 counts there, VP 0 sends two INITs in a row, and the AP dispatches VP 1 again at once, as
@@ -44,14 +45,16 @@ pub(super) const ICR: u64 = 0x830;
 pub(super) const INIT: u64 = 0x4500;
 pub(super) const SIPI: u64 = 0x4600;
 /// The registers that the BSP sets for VP 1 before an INIT, with their values before and after it.
-/// INIT keeps CR0's CD and NW, which are clear here, where a reset would set them.
-const SET: [(RegisterName, u64, u64); 8] = [
+/// INIT keeps CR0's CD and NW, which are clear here, where a reset would set them. CR4 holds MCE,
+/// which hv keeps set where the VP runs, whatever the VP reads.
+const SET: [(RegisterName, u64, u64); 9] = [
     (RegisterName::RBX, MARKER, 0),
     (RegisterName::RBP, MARKER, 0),
     (RegisterName::R15, MARKER, 0),
     (RegisterName::CR0, 0x12, 0x10),
     (RegisterName::CR2, MARKER, 0),
     (RegisterName::CR3, (PML4 as u64) << 12, 0),
+    (RegisterName::CR4, 1 << 6, 0),
     (RegisterName::CR8, CLASS, 0),
     (RegisterName::DR0, MARKER, 0),
 ];

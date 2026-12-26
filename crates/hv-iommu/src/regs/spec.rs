@@ -11,14 +11,21 @@ use super::*;
 
 verus! {
 
-/// No command is in progress.
-pub open spec fn idle(hw: Hw) -> bool {
+/// No command of GCMD_REG is in progress.
+pub open spec fn gcmd_idle(hw: Hw) -> bool {
     !hw.srtp && hw.te == hw.tes && hw.qie == hw.qies && hw.ire == hw.ires
+}
+
+/// No command is in progress. A write of PMEN_REG's EPM is one too, until PRS has followed it
+/// (§6.9, §11.4.8.1).
+pub open spec fn idle(hw: Hw) -> bool {
+    gcmd_idle(hw) && hw.epm == hw.prs
 }
 
 /// The changes that the unit makes on its own: a command in progress may complete, and so may
 /// submitted descriptors, in order. A completed "set root table pointer" latches RTADDR_REG and
-/// sets RTPS, and TES, QIES, and IRES follow TE, QIE, and IRE (§6.5.2, §11.4.4, §11.4.5).
+/// sets RTPS, TES, QIES, and IRES follow TE, QIE, and IRE, and PMEN_REG.PRS follows EPM (§6.5.2,
+/// §11.4.4, §11.4.5, §11.4.8.1).
 pub open spec fn progress(pre: Hw, post: Hw) -> bool {
     &&& post.ver == pre.ver && post.cap == pre.cap && post.ecap == pre.ecap && post.haw == pre.haw
     &&& post.rtaddr == pre.rtaddr && post.te == pre.te && post.qie == pre.qie
@@ -26,6 +33,7 @@ pub open spec fn progress(pre: Hw, post: Hw) -> bool {
     &&& post.tes == pre.tes || post.tes == pre.te
     &&& post.qies == pre.qies || post.qies == pre.qie
     &&& post.ires == pre.ires || post.ires == pre.ire
+    &&& post.epm == pre.epm && (post.prs == pre.prs || post.prs == pre.epm)
     &&& (post.srtp == pre.srtp && post.rtps == pre.rtps && post.rta == pre.rta) || (pre.srtp
         && !post.srtp && post.rtps && post.rta == pre.rtaddr)
     &&& post.iqa == pre.iqa && post.tail == pre.tail && post.submitted == pre.submitted

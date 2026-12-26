@@ -4,11 +4,13 @@
 //! The root's writes to its x2APIC interrupt command register (ICR, MSR 830H), which hv
 //! intercepts. INIT and SIPI become hv-level signals for the root vCPUs that the IPI addresses:
 //! hv parks application processors itself, since nested VMX drops INIT and lacks the
-//! wait-for-SIPI state (docs/nested-probe.md). Every other IPI goes to the physical ICR once for
+//! wait-for-SIPI state (docs/nested-probe.md). A fixed IPI or an NMI goes to the physical ICR once for
 //! each root vCPU that it addresses, in physical destination mode, so shorthands, broadcasts, and
 //! logical destinations are expanded over the root's vCPUs. The root's IPIs thus never reach a
 //! CPU without a root vCPU, such as a parked SMT sibling, and the root never sends INIT or SIPI to
-//! a CPU itself. A logical destination names the logical x2APIC IDs that x2APIC mode derives from
+//! a CPU itself. hv drops an SMI, as it does a reserved delivery mode: the firmware's handler might
+//! take the root's last command for a new one, while a CPU runs hv (docs/threat-model.md, #3217). A
+//! logical destination names the logical x2APIC IDs that x2APIC mode derives from
 //! the x2APIC IDs (`ldr_of`). hv checks each root CPU's LDR against them at boot, and where one
 //! differs, it refuses the root's IPIs to logical IDs (`logical_ids`) with #GP instead.
 
@@ -93,7 +95,7 @@ pub fn write<S: Sink>(cpus: &[Option<u32>], sender: usize, icr: u64, amd: bool, 
         return Err(Reserved);
     }
     let mode = (icr >> 8u64) & 7;
-    if mode == 1 || mode == 3 || mode == 7 || (mode == 5 && icr & 0xc000 == 0x8000) {
+    if mode == 1 || mode == 2 || mode == 3 || mode == 7 || (mode == 5 && icr & 0xc000 == 0x8000) {
         return Ok(());
     }
     let source = cpus[sender].unwrap();
@@ -106,9 +108,9 @@ pub fn write<S: Sink>(cpus: &[Option<u32>], sender: usize, icr: u64, amd: bool, 
             cpus@[sender as int] == Some(source),
             icr_reserved_clear(icr),
             icr_delivery_mode(icr) is Some,
-            !init_deassert(icr),
+            !dropped(icr),
             mode == (icr >> 8u64) & 7,
-            mode != 1 && mode != 3 && mode != 7,
+            mode != 1 && mode != 2 && mode != 3 && mode != 7,
             i <= cpus.len(),
             sink.log() == start + deliveries(cpus@, source, icr, i as nat),
         decreases cpus.len() - i,

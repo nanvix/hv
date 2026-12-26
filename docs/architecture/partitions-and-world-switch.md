@@ -92,23 +92,43 @@ sequenceDiagram
 
 ## Ending a dispatch
 
-hv returns the CPU to the root when an exit needs the VMM or a physical interrupt arrives. An NMI ends a dispatch
-too: hv serves the cross-CPU requests that its kicks carry, and an NMI that no request explains becomes a pending
-virtual NMI of the root, which takes it when hv enters it again. So does a kick that arrives just before an entry:
-hv's entry gate holds the entry back, and hv returns without having run the child. hv also returns in two more
-cases, so that a child can never keep a physical CPU in hv:
+hv returns the CPU to the root when an exit needs the VMM or a physical interrupt arrives. An NMI doesn't end a
+dispatch by itself: hv serves the cross-CPU requests that its kicks carry, and enters the child again, unless one of
+these is waiting:
+- **something that hv owes the root on that CPU:** an NMI that no request explains, which becomes a pending virtual
+  NMI of the root, or an INIT or a SIPI for the CPU's root vCPU. The root takes it when hv enters it again;
+- **another VP's TLB flush,** which waits until this VP has left its run;
+- **an INIT or a SIPI for the VP itself,** which its next dispatch applies;
+- **a deadline of the VP's timer that `hvdrv`'s timer would miss,** as after a new TSC offset, so that `hvdrv` arms its
+  timer again.
+
+hv looks for the first two before it plans each entry, once it has opened the CPU's entry gate if it was closed, and
+finds the other two as it plans. Whoever has something for the VP or for the root there closes that gate before the
+kick ([kicks](vlapic.md#ipis-and-kicks)). If that happens between the plan and the entry, the closed gate holds the
+entry back, and hv returns without having run the child again. An unmap's kick closes no gate, since hv's NMI handler
+does its work. hv also returns in three more cases, so that neither a child nor whoever kicks its CPU can keep a
+physical CPU in hv:
 - **After it reflects an exception whose exit interrupted the delivery of another event**, as the exit's
   IDT-vectoring information reports. hv combines the two as the processor would
   ([exits](exits-and-interrupts.md#exit-routing)), leaves the result pending, and returns instead of re-entering the
   child. An exception during a double fault's delivery combines into a triple fault, which goes to the VMM like any
   other. A loop in which each delivery raises the next #AC or #DB (CVE-2015-5307, CVE-2015-8104) thus returns to
   the root at every turn, where Linux takes its pending interrupts and can reschedule.
-- **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth.
+- **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth. A kick's NMI is one of
+  them, so kicks without end can't keep a CPU in hv either.
+- **At a second kick's exit in a row**, with no other exit of the child's in between. An NMI goes before an interrupt:
+  if a kick and one of the root's interrupts wait for the same entry, the kick's exit comes first, and the interrupt
+  waits for the next entry. While another VP sends the child's VP IPIs without a pause, kick may follow kick. With this
+  return, the interrupt usually waits through two of their exits at most, not 64, which matters where an exit is slow,
+  as under another hypervisor. But the entry itself can make another exit in between, before the VP runs any code: a
+  nested fault as hv injects an event, or hv's own interrupt window. Then the row starts again, and the bound of 64
+  holds. A VP that takes an interrupt for each kick makes another exit in between, for its EOI. So this return costs it
+  something only where kicks come faster than it ends their interrupts, or bring none, as an unmap's do.
 
-Either way, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
+In each case, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
 about to inject, such as a reflected exception, stays pending, and the next dispatch continues from there. The same
-holds after an NMI or a held-back entry. `DispatchVp` reports all of these returns as `interrupted`, as after a
-physical interrupt, since they carry nothing for the VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop
+holds for the returns above. `DispatchVp` reports all of these returns as `interrupted`, as after a physical
+interrupt, since they carry nothing for the VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop
 dispatches the VP again once it has taken any pending interrupt and checked for signals and rescheduling. The
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
 debug trap, is reflected, and hv re-enters the child at once. A native INIT doesn't end a dispatch either: hv drops
@@ -267,6 +287,11 @@ model has no `DEBUGCTL`, whose BTF VM entry's checks read, and raises #GP for an
 Otherwise the VMM gets the write. A hidden CPUID bit doesn't stop a MOV to CR0 or CR4 on a CPU that has the
 feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't switch, and the CR4 enables of
 Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv switch: no child can turn them on.
+hv owns CR4.MCE as well, and keeps it set while a child runs, whatever the child writes, so that a machine check that
+hits the child exits to hv, which reports it ([machine checks](crash-diagnostics.md#machine-checks)). With the bit
+clear, an Intel CPU would shut down instead, and some of AMD's would report a shutdown, as for a triple fault. The
+child reads back its own value, and a MOV to CR4 that changes it exits: hv-vp completes it, or raises #GP, as the
+processor would without the features that hv hides, and drops the VP's guest-linear translations.
 hv owns PG too, so that every switch of paging, and of IA-32e mode with it, goes through hv as the root's do, rather
 than happen in VMX non-root operation. A child's MOV to CR0 that changes CD, NW,
 NE, or PG exits, and hv-vp applies it as the processor would: the child reads back what it wrote, while it runs with
@@ -299,7 +324,7 @@ anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV c
 takes, a CR0 and CR4 without the bits that hv keeps clear for a child (CR0's CD and NW, and CR4's SMXE and the bits
 of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, and keeps set the ones
 that the backend fixes: both under VMX, as VMX operation requires, and neither under SVM, where a child runs with its
-own NE), and an area that XRSTOR takes.
+own NE; and it keeps CR4.MCE set under both), and an area that XRSTOR takes.
 
 ## Speculation mitigations
 

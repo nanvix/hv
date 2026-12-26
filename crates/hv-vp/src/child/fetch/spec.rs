@@ -116,6 +116,7 @@ pub open spec fn fetched_at(
     exists|memo: Memo, r: Fetched|
         {
             &&& #[trigger] instruction(&memo, features, g, r)
+            &&& r.len <= MAX_INSTRUCTION_LEN
             &&& forall|gpa: u64| #[trigger]
                 memo.entry(gpa) matches Some(Some(v)) ==> word(gpa, cpu, runs, v)
             &&& bytes == r.bytes@.subrange(0, r.len as int)

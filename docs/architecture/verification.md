@@ -149,8 +149,9 @@ read-only outside SMM, SMRR over TSEG on every CPU, and the lock bits that those
 other host bridge. The models leave SMM out, so hv also refuses to start unless the firmware promises, in its ACPI
 table WSMT, that its SMI handlers reach no memory of hv's for the root (#3121). With another flag of that table, it has
 to promise that no software moves the registers that ACPI's fixed tables name, among them those at which hv polices the
-root's sleep requests (#3085). And hv refuses to start unless VT-d
-supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and refuses units in
+root's sleep requests (#3085). The models also take it that a processor writes no memory by itself, so hv refuses to
+start where firmware left on a CPU feature that does, such as Processor Trace (#3158). And hv refuses to start unless
+VT-d supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and refuses units in
 caching mode (CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such
 locks, and its firmware makes no such promise, so an explicit, documented dev-only override lets hv start there,
 without that guarantee.
@@ -429,8 +430,11 @@ unchanged.
 
 ## What the proofs don't cover
 
-- Microarchitectural side channels. The speculation mitigations are applied and tested, but not proven: T6 is about
-  architectural state.
+- Microarchitectural side channels: T6 is about architectural state. Of the speculation mitigations, it's proved that hv
+  chooses the ones that each CPU's enumeration calls for, that each run of a guest asks for the ones that hv's glue gave
+  its CPU, and, by hv-hwspec's models, what they do on AMD's processors where hv names no gap ([theorem
+  coverage](../theorem-coverage.md#t6-cpu-state-isolation)). That the glue gives each CPU the chosen ones, that hv's
+  trusted code applies them, and what they do on Intel's processors rest on review and tests.
 - Resource channels that the root's calls drive: hv's deposit pool, its partition identifiers, the frame table, and
   the frames of VPs' run pages. Through them, the root's calls on one partition's behalf can change the outcomes of
   its calls on another's. They carry only the root's decisions, never register state, and T6 leaves them out, as it

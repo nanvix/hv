@@ -296,8 +296,8 @@ medians of the later passes, with the lowest and the highest:
 
 - **What it shows.** hv completes a stage B child's accesses to its APIC, all of which go to OpenVMM in stage A.
   - Without the HV#1 interface, an IPI takes 0.37 times as long, and a tick costs the root about one hypercall less,
-    since hv completes the EOI. The write of the next deadline still returns to hvdrv, which arms a timer for it, and an
-    IPI to a CPU that runs still ends that CPU's run ([vLAPIC](architecture/vlapic.md)).
+    since hv completes the EOI. The write of the next deadline still returned to hvdrv, which arms a timer for it (until
+    #3063, below), and an IPI to a CPU that runs still ended that CPU's run (until #2950, below).
   - With the interface, an IPI takes 0.48 times as long, but a tick costs the root as many hypercalls as before. hv
     completes the EOI there too, but OpenVMM keeps the synthetic timers, and raises their interrupts with a hypercall.
   - Disk and network are as fast in both stages, within the passes' spread.
@@ -314,6 +314,76 @@ medians of the later passes, with the lowest and the highest:
   The 368 s are #2715's slowdown, which this child has shown only in stage A. In the rehearsal of the new default, lane
   run 51261001543, it took 50 s in stage B and 70 s in stage A, on one such runner. The lane doesn't measure, so take
   these as single runs, with hv's dev build.
+
+**An IPI to a CPU that runs, without a return to the root, nested (2026-12-24).** hv kicks a CPU that runs a stage B
+VP to give it an interrupt. Until #2950, the kick ended the VP's run: hv returned to the root, hvdrv dispatched the
+VP again, and only then did hv inject the interrupt. Now hv enters the VP again itself. It returns to the root at a
+second kick's exit in a row (#3015), and still where a kick comes between its plan and the entry, which that kick holds
+back ([vLAPIC](architecture/vlapic.md#ipis-and-kicks)).
+
+One local build of hv, from #3015's ca74b5c6a, had three rules for that, which its children got by turns: hv returns
+at each kick's exit, as before; it goes on after each one, up to the bound of 64 exits; or it returns at the second
+one in a row, as it does now. The host, the packages and the timing program were those of the set above, nested
+under QEMU/WHPX, with hv's release build. 72 minimal Linux children ran in two boots. By the roots' own boot times,
+these had the fast cores, so compare the three rules only with each other. The table gives the medians, over 12
+children each, of each child's median and of its 90th percentile. In the last two rows, hv timed the kicked CPU
+itself:
+
+| Metric | HV#1 | Returns at each one | Goes on after each | Returns at the second, as now |
+|---|---|---|---|---|
+| An IPI to a CPU that runs, until it's done (`membarrier`) | No | 70 µs, 74 µs | 43 µs, 50 µs | 43 µs, 50 µs |
+| | Yes | 50 µs, 52 µs | 23 µs, 27 µs | 23 µs, 24 µs |
+| A round trip between threads on two CPUs, both asleep between the messages | No | 161 µs, 176 µs | 160 µs, 171 µs | 160 µs, 171 µs |
+| | Yes | 119 µs, 129 µs | 122 µs, 131 µs | 120 µs, 128 µs |
+| How late a 20 ms sleep ends | No | 185 µs, 258 µs | 184 µs, 261 µs | 183 µs, 260 µs |
+| | Yes | 303 µs, 412 µs | 300 µs, 437 µs | 305 µs, 362 µs |
+| From the kick's exit to the VP's next entry | No | 27 µs, 28 µs | 1.0 µs, 1.0 µs | 1.0 µs, 1.0 µs |
+| | Yes | 27 µs, 28 µs | 1.0 µs, 1.0 µs | 1.0 µs, 1.0 µs |
+
+The price is the root's, where a VP gets kicks without a pause. In the root payloads' `stage_b` case, one VP sends
+IPIs to another one, which counts in a loop of its own between them. Meanwhile, the root sends the second VP's CPU
+100 interrupts, one after the other. An NMI goes before an interrupt, so if a kick and one of these wait for the
+same entry, the interrupt waits for the next one. Two lane runs, 51565638186 on Intel and 51572497260 on AMD, booted
+hv with each rule by turns on the same runners, 12 times each, with hv's dev build: e5967626e (main), a01785e3c
+(#2950), and ca74b5c6a. The table gives the slowest of the 100 interrupts, as the median over all storms, with the
+lowest and the highest:
+
+| Runners | Returns at each one | Goes on after each | Returns at the second, as now |
+|---|---|---|---|
+| Xeon 6975P-C, three runners, 36 storms | 4.0 ms (3.8 to 5.5) | 9.0 ms (3.8 to 58.4) | 6.8 ms (3.8 to 7.1) |
+| Xeon 6973P-C, one runner, 12 storms | 4.2 ms (3.4 to 6.2) | 5.5 ms (3.5 to 12.3) | 5.6 ms (3.4 to 6.5) |
+| EPYC 7763, three runners, 36 storms | 0.7 ms (0.5 to 0.9) | 1.0 ms (0.6 to 2.8) | 1.0 ms (0.6 to 1.2) |
+| EPYC 9V45, three runners, 36 storms | 0.5 ms (0.3 to 0.8) | 0.8 ms (0.4 to 2.8) | 0.6 ms (0.4 to 1.8) |
+| EPYC 9V74, two runners, 24 storms | 0.6 ms (0.4 to 0.7) | 0.8 ms (0.5 to 1.1) | 0.6 ms (0.5 to 0.9) |
+
+- **What it shows.**
+  - An IPI to a CPU that runs takes 39% less time without the HV#1 interface, and 53% less with it. The limit makes
+    no difference: where hv goes on after each kick, a second one came in a row in 1% of a child's kicks (the median),
+    and in 4.5% at most. On the same host's slow cores, a prototype without the limit had saved 45% and 60%, over 80
+    children (2026-12-23).
+  - A CPU that sleeps gains nothing, as the round trips and the sleeps show: nobody kicks it, since the interrupt
+    wakes the VP's thread in the root.
+  - The limit is there for the storm. Without it, one of the root's interrupts waited for 58.4 ms, through dozens of
+    kicks' exits. With it, none in the table took longer than 7.1 ms.
+  - In the storm, the kicked VP takes more of the IPIs: on average 10.1% on Intel, and 3.0% with a return at each
+    kick's exit. On AMD, it's 5.9% against 1.6%, but the storms there differ widely, and it took less than 1% in 17
+    of 96 storms (27 with a return at each one). The limit takes nothing from that gain: without it, it's 10.2% and
+    4.5%.
+  - But its own code gets no further. For each IPI sent, its loop made 135 to 1,176 steps, against 136 to 1,222. So
+    a VP can still keep another VP of its child from most of its running, by IPIs alone.
+- **On other runners,** and in two later runs with the limit (51655674403, main's 99c0aeccb with #2950, and
+  51737719657, main's f228cb879 with it), the slowest interrupt took 5.5 ms on a Xeon Platinum 8573C and 11.1 ms on a
+  Xeon Platinum 8370C. On a Xeon 6973P-C it took 6.9 ms, on one EPYC 9V45 2.4 ms, and in a third run with the limit
+  (51568912355) 1.8 ms on an EPYC 7763, all more than in the table. In the lane's earlier runs, without the limit, it
+  took up to 9.2 ms on the 8573C (4.6 ms with a return at each kick's exit), and up to 20.4 ms on the 8370C (11.0 ms).
+  On the 8370C without SMT, the kicked VP took less than 2% of the IPIs in four of nine storms, one of them with the
+  limit, and at most 13% (3% with a return at each kick's exit). With SMT, in four storms before the limit, it took 1%
+  to 2%, and its loop made 11 to 56 steps for each IPI.
+- **What it can't say.** What any of this costs on hardware (#2053), where an exit costs far less. The lane
+  validates rather than measures (PLAN §7.6), and each of these slowest interrupts is a single sample. It also can't
+  say what several senders cost. If they kick one VP at once, every second kick in a row returns to the root, as
+  each one did before. #2405 has to look at that again, since kicks will often be in a row once an EOI doesn't exit
+  any more.
 
 ## Known costs
 
@@ -489,6 +559,50 @@ by the time it arms its timer, as for one that hv reports as passed (above), so 
 - **What it can't say.** The Intel runner's runs vary, and it's the only one of its kind here. hv's counters count exits
   by reason, not interrupts by source, so why two of its three pairs save more than one exit per tick is open. Bare
   metal is deferred to v2 (#2053).
+
+**A stage B VP's next deadline (expected by hvdrv, measured 2026-12-24).** Once a VP's deadline had passed, hvdrv had
+no timer armed until hv told it the next one. So hv returned once more for each tick, so that hvdrv could arm it: before
+it entered the VP where a periodic count goes on by itself, and in the other modes as soon as the guest set its next
+deadline. hvdrv now expects the next deadline of a VP that ticks at a steady pace, and arms its timer for it as the last
+one passes, so that return is gone (#3063, [hvdrv](hvdrv.md#the-devhv-interface)).
+
+- **What's checked.** hvdrv's host tests check when it expects a deadline, and which one (`beat.rs`). Its test against
+  its fake hv checks that hvdrv says, at 20 ticks of a running VP, that its timer is armed for the next one. The VP then
+  stops its own timer and halts, and hvdrv's must wake its thread, once.
+- **How it was measured.** On the KVM lane (runs 51644721184, 51658319846, and 51671870040), nested, with hv under KVM
+  on six runners of five models. A test build of hvdrv expected deadlines in half of the turns, of 8 s each and in an
+  order that evens out drifts, so both ways ran within the same boot, over three boots in each mode on each runner. The
+  child had 1 VP in stage B without `--hv`, and ticked at 100 Hz (`nohz=off`), on hv's TSC-deadline timer or on its
+  periodic one. While busy, it read the TSC in a loop, and the time that it lost, over its ticks, is a tick's cost.
+  While idle, that's the CPU time of its service, over its ticks. The gain compares the turns within each boot, and its
+  95% range is from a bootstrap over them, so it doesn't say how boots differ. hvdrv armed its timer 2 µs before a
+  deadline in the first two runs, and 1 µs before it in the last one, as it does now: at least 99.97% of the deadlines
+  that kept the pace were within that. The harness isn't in the tree.
+
+| A tick's cost, before and after | TSC-deadline, busy | TSC-deadline, idle | Periodic, busy | Periodic, idle |
+| --- | --- | --- | --- | --- |
+| Xeon 6975P-C | 10.9 → 9.3 ms, 14% (8 to 20) | 11.3 → 10.1 ms, 9% (4 to 14) | 9.4 → 8.5 ms, 9% (4 to 15) | 9.9 → 7.4 ms, 26% (20 to 32) |
+| Xeon Platinum 8573C | 7.5 → 6.8 ms, 9% (6 to 12) | 5.8 → 4.5 ms, 22% (19 to 25) | 6.3 → 5.4 ms, 13% (9 to 17) | 5.1 → 3.8 ms, 26% (23 to 28) |
+| EPYC 7763 | 2.09 → 1.79 ms, 15% (14 to 16) | 1.59 → 1.26 ms, 21% (16 to 26) | 1.88 → 1.60 ms, 15% (13 to 17) | 1.27 → 0.95 ms, 26% (22 to 29) |
+| EPYC 9V74 | 1.60 → 1.38 ms, 14% (13 to 15) | 0.98 → 0.75 ms, 24% (23 to 25) | 1.50 → 1.26 ms, 16% (14 to 18) | 0.93 → 0.68 ms, 27% (26 to 28) |
+| EPYC 9V74, 1 µs | 1.60 → 1.38 ms, 14% (13 to 15) | 1.06 → 0.83 ms, 22% (21 to 23) | 1.47 → 1.23 ms, 17% (14 to 19) | 0.92 → 0.68 ms, 28% (25 to 30) |
+| Xeon Platinum 8370C, 1 µs | 6.0 → 5.2 ms, 14% (10 to 19) | 5.1 → 4.0 ms, 22% (16 to 27) | 5.4 → 4.4 ms, 18% (16 to 21) | 4.1 → 3.2 ms, 21% (17 to 26) |
+
+- **What that says.** The root's VMCALLs that no exit of the child's explains went from about 1 for each tick to 0 in
+  periodic mode, and to at most 0.22 in TSC-deadline mode. A busy child kept more of its CPU for itself in TSC-deadline
+  mode: 14% in place of 3% on the 6975P-C, 32% in place of 25% on the 8573C, 48% in place of 40% on the 8370C, and 2 to
+  3 points more on the EPYCs. On average, no child got fewer ticks.
+- **Where it costs more.** The root's own tick comes at 100 Hz too, and moves slowly against the child's. Where it fell
+  into the return that's gone now, that return took it in. Now the child exits for it, which costs more. So on the first
+  two Xeons, there are stretches of up to three minutes in which a tick costs more with a deadline expected than
+  without: in 19 of the 6975P-C's 95 turns, by up to 2.8 ms against the turns next to them, each with fewer ticks for
+  the child, and in 3 of the 8573C's 91, by 0.8 ms. In each of them, the child exits for more of the root's interrupts
+  than next to them, by 0.3 to 1.2 for each tick. One of three TSC-deadline boots on the 6975P-C lost 11% while idle.
+  None of the EPYCs' turns in these runs cost more. On the 8370C, the two ticks moved against each other some 20 times
+  as fast: 4 of 96 turns cost more, by up to 0.8 ms, and no boot got fewer ticks.
+- **What it can't say.** What it saves on bare metal, where a tick costs microseconds (deferred to v2, #2053). By a
+  simulation that takes 0.5 µs for each entry and each exit of the child, 0.7 µs for each of the root's, and 2 µs for
+  the interrupt of the root's timer, it's about 8% of a busy child's tick there, some 1 µs.
 
 **A child's halts (by design, unmeasured).** hv forces HLT exiting for children on every platform, so that a child's
 VP never halts in its control block. In stage A, each HLT ends the dispatch: hv completes it, and the VMM gets

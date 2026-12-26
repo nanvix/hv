@@ -30,7 +30,7 @@ use crate::apic::history::LocalView;
 use crate::apic::regs::fold::lemma_side_class;
 use crate::apic::regs::setup::lemma_names;
 use crate::apic::regs::spec::{side_name, side_regs, tpr_class};
-use crate::exits::OWNED_CR4;
+use crate::exits::HIDDEN_CR4;
 use crate::record::Record;
 use crate::record::spec::{child_exits, determined};
 use crate::switch::alike::redo_wf;
@@ -501,13 +501,13 @@ pub open spec fn value<B: ControlBlock>(rec: Record<B>, n: nat) -> int {
 }
 
 /// Place `l` can hold `value` as it is: a 64-bit place holds 64 bits, a control-block register
-/// what it fits, CR4 none of the bits that hv owns, a table register no bits below its limit,
+/// what it fits, CR4 none of the bits that hv refuses, a table register no bits below its limit,
 /// CR8 four bits, the interruption state two, the pending interruption what a delivery gives
 /// (`pending_wf`), and the registers that v0 holds at zero only zero.
 pub open spec fn fits(l: Loc, value: int) -> bool {
     match l {
         Loc::Cr0 | Loc::Msr(_) | Loc::Mtrr(_) | Loc::Xcr0 => 0 <= value < 0x1_0000_0000_0000_0000,
-        Loc::Cr4 => 0 <= value < 0x1_0000_0000_0000_0000 && value as u64 & OWNED_CR4 == 0,
+        Loc::Cr4 => 0 <= value < 0x1_0000_0000_0000_0000 && value as u64 & HIDDEN_CR4 == 0,
         Loc::Block(r) => 0 <= value < 0x1_0000_0000_0000_0000 && r.fits(value as u64),
         Loc::Segment(_) | Loc::Xmm(_) | Loc::Event => 0 <= value
             < 0x1_0000_0000_0000_0000_0000_0000_0000_0000,

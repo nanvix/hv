@@ -31,6 +31,7 @@ use hv_ept::child as ept;
 use hv_ept::mtrr::Kind;
 use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
+use hv_hwspec::vmx::exit_info::EXIT_INVALID_GUEST_STATE;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
 use hv_paging::nested::{MemType, Nested};
@@ -69,10 +70,10 @@ use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same
 use crate::backend::{Backend, RootBackend};
 use crate::hypercall::PartitionTable;
 use crate::log::error;
-use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::ports::space::{self, ChildFormat};
-use crate::root::frame_kind;
+use crate::root::{self, frame_kind};
 use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, tsc, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
@@ -937,7 +938,24 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     fn exited(&mut self, info: &ExitInfo, _: &mut Tracked<Calls>) {
         watchdog::enter();
         watchdog::check();
-        stats::exit(false, K::stats_reason(info));
+        let counted = K::stats_reason(info);
+        stats::exit(false, counted);
+        if let Exit::Unsupported { reason } = info.exit {
+            // The run gives the VP up for it. Its VMM sees a triple fault, unless the exit was a
+            // machine check's, for which hv stops. An entry that the backend itself refused has no
+            // exit reason.
+            error!(
+                "world: partition {} VP {}: {} ({reason:#x}, exit reason {:#x})",
+                self.partition,
+                self.vp,
+                if info.reason != 0 && counted == Some(usize::from(EXIT_INVALID_GUEST_STATE)) {
+                    "the processor refused its entry, which passed hv's checks"
+                } else {
+                    "hv can't run it on"
+                },
+                info.reason,
+            );
+        }
     }
 
     fn nmi(&mut self, _: &mut Tracked<Calls>) {
@@ -946,6 +964,10 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // which takes the NMI, stops the CPU for good right after it takes the kick if another CPU
         // has reported a fatal error (`stop::park_if_stopping`).
         unsafe { K::take_nmi() };
+    }
+
+    fn reopen(&mut self) -> bool {
+        root::reopen(&percpu::cpus()[self.cpu])
     }
 
     fn covered(&self, msr: u32) -> bool {

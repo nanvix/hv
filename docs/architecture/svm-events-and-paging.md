@@ -470,7 +470,8 @@ processor model, and `o1` takes them from a cache model generic over the backend
   write the same frames (`lemma_may_write_kept`, which is `lemma_translate_kept` under each root), so a run of writes
   that miss the tables is judged against the memory before it. hv-partition does so over a trace of such writes
   (`cpus_wrote`, `lemma_cpus_wrote`), and `lemma_system_writes` takes a trace whose steps are such writes, devices'
-  writes, or writes that miss every table (`memory_steps`), which the run loop doesn't supply yet (#3153).
+  writes, or writes that miss every table (`memory_steps`). That memory changes in no other way while no CPU holds the
+  partition table's lock is trusted (docs/TRUSTED.md, hv's run loop through a hold, its clause (5)).
 
 The invalidation protocol's steps keep their meaning. Each CPU's part of the protocol keeps the nested root that it
 took for each partition, the root of the block that it enters the partition with, under which its proofs show the

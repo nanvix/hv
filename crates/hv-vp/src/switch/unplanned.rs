@@ -3,15 +3,18 @@
 
 //! A VP's run that returns the CPU to the root before it planned an entry (`child::unplanned`) is
 //! hv-spec's `exit::to_root` for `Exit::Yield`, hv's own return, which keeps the VP's registers
-//! (T7). The run returns so for a partition that's closing (`Host::refresh`), or a stage B VP whose
-//! plan finds no APIC side, a VP that isn't active there, or a latched INIT or SIPI
-//! (`child::plan_b`). It then leaves the record and the run page's PIC vector as its
-//! iteration found them: as the run's start, or the last exit's handling, left them. So the record
-//! holds the VP as the yield leaves it: its view in stage A (`lemma_unplanned_a`), and in stage B
-//! its model with that APIC side and vector (`lemma_unplanned_b`), its PIC mark included. A stage A
-//! VP's run that ends at an entry that ran nothing, refused or gated, leaves its record as the yield
-//! leaves the VP right after the injection of what the plan took fresh (`lemma_late_a`), as a
-//! stage B VP's does (`stage_b::early::lemma_late_b`).
+//! (T7). The run returns so for something that hv owes the root on that CPU (`Host::reopen`),
+//! another VP's TLB flush (`HeldBus::is_stale`), a partition that's closing (`Host::refresh`), or a
+//! stage B VP whose plan finds no APIC side, a VP that isn't active there, or a latched INIT or
+//! SIPI (`child::plan_b`), and at one of its two bounds (`child::at_bound`). It then leaves the
+//! record and the run page's PIC vector as its iteration found them: as the run's start, or the
+//! last exit's handling, left them. So the record holds the VP as the yield leaves it: its view in
+//! stage A (`lemma_unplanned_a`), and in stage B its model with that APIC side and vector
+//! (`lemma_unplanned_b`), its PIC mark included. A stage A VP's run that ends at an entry that ran
+//! nothing, refused or gated, leaves its record as the yield leaves the VP right after the
+//! injection of what the plan took fresh (`lemma_late_a`), as a stage B VP's does
+//! (`stage_b::early::lemma_late_b`). Where hv's checks refused the entry, the return itself
+//! is hv-spec's `Exit::EntryRefused`, which leaves the VP the same way (`super::refused`).
 
 use vstd::prelude::*;
 

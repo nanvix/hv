@@ -47,7 +47,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::exit::{Exit, ExitInfo, GivenUp, HANDLED_LIMIT};
 use hv_virt::flush::{CheckSlot, Flush, Refreshed};
-use hv_virt::guest::{Owned, Reg, Segment};
+use hv_virt::guest::{CHILD_MCE, Owned, Reg, Segment};
 use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -488,6 +488,11 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         unsafe { K::take_nmi() };
     }
 
+    // The smoke test's processors have no gate, and hv runs no root yet that it could owe anything.
+    fn reopen(&mut self) -> bool {
+        true
+    }
+
     fn covered(&self, _: u32) -> bool {
         false
     }
@@ -626,6 +631,7 @@ fn child_block<K: SmokeBackend>(
     );
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(OWNED_CR0), owned(OWNED_CR4));
+    block.set_reg(Reg::Cr4, block.reg(Reg::Cr4) | CHILD_MCE);
     block.set_reg(Reg::Base(Segment::Cs), CODE_GPA);
     block
 }
@@ -817,9 +823,10 @@ fn stopped_for(stop: Stop, expected: Stop) -> bool {
     }
 }
 
-/// Dispatches the child's VP until hv returns for something other than a physical interrupt, an
-/// NMI, or a held-back entry, and checks that it's `expected`. A return that `expected` names as
-/// `Interrupted` counts only after `HANDLED_LIMIT` CPUIDs, the bound that it checks.
+/// Dispatches the child's VP until hv returns for something other than a physical interrupt, a
+/// held-back entry, or a second NMI in a row, and checks that it's `expected`. A return that
+/// `expected` names as `Interrupted` counts only after `HANDLED_LIMIT` CPUIDs, the bound that it
+/// checks: an NMI's exit counts towards it too, and leaves fewer.
 fn expect<K: SmokeBackend>(
     index: u32,
     processor: &mut K::Processor,
@@ -1049,8 +1056,8 @@ pub unsafe fn delivery_loop<K: SmokeBackend>(cpu: &PerCpu) {
 /// `delivery_loop`'s dispatches, on the CPU with index `index`, `processor`, which `binding`
 /// describes.
 fn loop_runs<K: SmokeBackend>(index: u32, processor: &mut K::Processor, binding: &mut Binding) {
-    // A physical interrupt, an NMI, or a held-back entry can end a dispatch too: only the
-    // dispatches that hv's bounds ended, after an exception's exit, count, and the others go again.
+    // A physical interrupt, a held-back entry, or a second NMI in a row can end a dispatch too: only
+    // the dispatches that ended after an exception's exit count, and the others go again.
     let mut runs = 0;
     for _ in 0..LOOP_RUNS * 16 {
         let ran = go_vp::<K>(index, processor, binding, 1);
@@ -1146,7 +1153,8 @@ fn given_up_runs(index: u32, processor: &mut Cpu, binding: &mut Binding) {
         vp.get_mut().block.set_reg(Reg::Rip, SPIN_IP);
         slot.park(vp);
         let ran = go::<Vmx>(index, processor, binding);
-        // A kick that comes before the child spins ends the run as any NMI does: try again.
+        // After a kick that comes before the child spins, the run goes on, and the next one finds the
+        // child there. A second one in a row before that ends the run: try again.
         tries += 1;
         if ran.stop != Stop::Interrupted || tries == 16 {
             break ran;

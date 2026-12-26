@@ -203,7 +203,7 @@ impl Partition {
                 mark.running.store(false, Ordering::Relaxed);
                 // At the deadline that the dispatch left, before a halted VP's thread sleeps.
                 if self.stage_b {
-                    vp.halt.set_deadline(vp.deadline());
+                    vp.halt.set_deadline(vp.deadline(), self.tsc_khz);
                     vp.arm(self.tsc_khz, offlined);
                 }
                 call

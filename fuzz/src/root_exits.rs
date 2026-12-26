@@ -337,6 +337,7 @@ enum Call {
     In(u16, u32),
     Out(u16, u32, u32),
     Config(u16, u32, Option<u32>),
+    Smi(u16, u32, Option<u32>),
 }
 
 /// The CPU under the root VP: it answers as the step says, records what hv asks of it, and asserts
@@ -414,6 +415,12 @@ impl Platform for Cpu<'_> {
     fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
         self.port_passes(port, size, write, io::Outcome::Config);
         self.calls.push(Call::Config(port, size, write));
+        self.step.input
+    }
+
+    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        self.port_passes(port, size, write, io::Outcome::Smi);
+        self.calls.push(Call::Smi(port, size, write));
         self.step.input
     }
 }
@@ -761,6 +768,13 @@ fn model_io(
             }
             vp.complete(len);
             (ENTER, vec![Call::Config(port, size, value)])
+        }
+        io::Outcome::Smi => {
+            if value.is_none() {
+                vp.set(Reg::Gpr(0), into(step.input));
+            }
+            vp.complete(len);
+            (ENTER, vec![Call::Smi(port, size, value)])
         }
         io::Outcome::Value(v) => {
             vp.set(Reg::Gpr(0), into(v));

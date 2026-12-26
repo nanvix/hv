@@ -17,9 +17,9 @@ use hv_virt::guest::Fixed;
 use hv_virt::guest::spec::Guest;
 
 use super::mtrr::spec::answered;
-use super::spec::{cr_access, handleable, host_handles, source, synthetic_msr};
+use super::spec::{cr_access, handleable, host_handles, synthetic_msr};
 use super::{handles, routed};
-use crate::exits::{IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
+use crate::exits::{IA32_DEBUGCTL, OWNED_CR0};
 use crate::record::spec::child_exits;
 use crate::switch::proofs::lemma_policy_exits;
 use crate::switch::spec::apic_msr;
@@ -57,8 +57,7 @@ pub proof fn lemma_msr_host(g: Guest, msr: u32, write: bool)
 
 /// A child's access `op` to control register `cr` that exits, in guest `g`, is one that the run
 /// handles (`spec::cr_access`): with hv's exact ownership of CR0's bits, LMSW and CLTS never exit,
-/// a read exits only from CR8, and with CR4's shadow 0, a MOV to CR4 exits only where it sets a bit
-/// that hv owns.
+/// a read exits only from CR8, and the run handles every MOV to a register whose bits hv owns.
 pub proof fn lemma_cr_host(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: Fixed)
     requires
         child_exits(g),
@@ -70,11 +69,6 @@ pub proof fn lemma_cr_host(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: 
     assert(OWNED_CR0 == 0xe000_0020) by (compute_only);
     let shadow = g.cr0_owned.shadow;
     match op {
-        CrOp::Write { gpr } => {
-            let v = source(g, gpr);
-            assert(v == g.cr_operand(gpr));
-            assert((v ^ 0) & OWNED_CR4 == v & OWNED_CR4) by (bit_vector);
-        },
         CrOp::Lmsw { source } => {
             let s = source as u64;
             assert((s ^ shadow) & 0xe000_0020u64 & 0xe == 0) by (bit_vector);
@@ -83,7 +77,7 @@ pub proof fn lemma_cr_host(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: 
         CrOp::Clts => {
             assert(0xe000_0020u64 & 8 == 0) by (bit_vector);
         },
-        CrOp::Read { .. } => {},
+        CrOp::Read { .. } | CrOp::Write { .. } => {},
     }
 }
 

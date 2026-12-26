@@ -88,7 +88,6 @@ fn sipi_all_excluding_self_skips_the_siblings() {
 #[test]
 fn physical_ipi_to_a_root_vcpu_is_sent_unchanged() {
     assert_eq!(emulate(0, 0xfb | to(2)), vec![Done::Send(0xfb | to(2))]);
-    assert_eq!(emulate(0, 0x200 | to(2)), vec![Done::Send(0x200 | to(2))]);
     assert_eq!(emulate(4, 0xc030 | to(2)), vec![Done::Send(0xc030 | to(2))]);
 }
 
@@ -192,6 +191,15 @@ fn delivery_status_bit_is_ignored_and_not_forwarded() {
 fn reserved_delivery_modes_are_dropped() {
     for mode in [0x100, 0x300, 0x700] {
         assert_eq!(emulate(0, mode | 0x30 | to(2)), vec![]);
+    }
+}
+
+#[test]
+fn smis_are_dropped_whomever_they_address() {
+    let shorthands = [0x4_0000, 0x8_0000, 0xc_0000];
+    let destinations = [to(2), to(0xffff_ffff), 0x800 | to(0b0101)];
+    for destination in destinations.into_iter().chain(shorthands) {
+        assert_eq!(emulate(0, 0x200 | destination), vec![]);
     }
 }
 

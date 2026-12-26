@@ -10,6 +10,9 @@
 //!   says in the root's TSC, and interrupts VP 1 once;
 //! - a periodic count interrupts VP 1 again and again, a whole number of periods apart, until VP 1
 //!   writes an initial count of 0, and no faster than hv's floor, however short its period;
+//! - each of those interrupts takes one dispatch where the BSP says that its timer is armed for the
+//!   count's next end, as hvdrv does, and one more, which returns before it enters VP 1, where it
+//!   says that none is;
 //! - the current count goes down at that frequency, as VP 1 reads it and as GetVpState gives it;
 //! - a count goes on from what it had left once SetVpState restores the state that GetVpState
 //!   saved, and a new TSC offset doesn't move its end;
@@ -24,6 +27,7 @@
 
 use core::mem::offset_of;
 
+use hv_abi::diag::StatsScope;
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::partition::Property;
 use hv_abi::register::RegisterName;
@@ -36,6 +40,7 @@ use super::{
     CODE, DATA, DEADLINE_US, LEADS, RUN, SHARED, read_state, resume, set_property, slot, started,
     state, tsc_frequency, woke,
 };
+use crate::cases::dispatch::stats_call;
 use crate::child::{dispatch, set_vp_registers, status};
 use crate::harness::Harness;
 use crate::{cmdline, hypercall, time, x86};
@@ -67,7 +72,8 @@ type Access = (u64, Option<u64>);
 /// How VP 1's dispatches ended.
 #[derive(Clone, Copy)]
 struct Ran {
-    /// The last one's outcome.
+    /// How many there were, and the last one's outcome.
+    calls: u64,
     outcome: Result<DispatchOutcome, Status>,
     /// The run page's deadline before the first one and after the last.
     due: u64,
@@ -98,6 +104,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
     );
     one_shot(h, child);
     periodic(h, child);
+    next_end(h, child);
     fast(h, child);
     let left = reads(h, child);
     restores(h, child);
@@ -214,6 +221,86 @@ fn pace(child: u64, count: u64) -> (u32, u32) {
         next = tick(child, due);
     }
     (ticks, paced)
+}
+
+/// The dispatches for the interrupts of a periodic count of 50 ms, or of double that for each time
+/// that too few of them came on time, as on a slow host.
+fn next_end(h: &mut Harness, child: u64) {
+    let mut count = RATE / 16 / 20;
+    let mut tries = 1;
+    let [armed, none] = loop {
+        let more = [true, false].map(|ahead| {
+            let more = unentered(child, count, ahead);
+            stops(child).then_some(more).flatten()
+        });
+        if !more.contains(&None) || tries == LEADS {
+            break more;
+        }
+        count *= 2;
+        tries += 1;
+    };
+    h.check(
+        format_args!(
+            "a periodic count's interrupt takes one dispatch where the root's timer is armed for \
+             the count's next end by then, as hvdrv's is ({armed:?} more for {PACED}, at try \
+             {tries})"
+        ),
+        armed == Some(0),
+    );
+    h.check(
+        format_args!(
+            "and one more where none is armed, which returns before it enters the VP ({none:?} for \
+             {PACED})"
+        ),
+        none == Some(u64::from(PACED)),
+    );
+}
+
+/// Starts a periodic count of `count` times 16 ticks, and has the halted VP 1 take [`PACED`] of its
+/// interrupts on time, before the count's next end. Once an end has passed, the BSP says that its
+/// timer is armed for the next one, if `ahead`, or that none is, and dispatches VP 1. Returns how
+/// many of the dispatches for these interrupts didn't enter VP 1, by hv's count of those that did,
+/// or `None` if an interrupt didn't come, or fewer than that came on time.
+fn unentered(child: u64, count: u64, ahead: bool) -> Option<u64> {
+    let entered = || stats_call(child, 1, StatsScope::VP.0).ok().map(|s| s[0]);
+    let period = cycles(16 * count);
+    let (mut ran, _) = list(
+        child,
+        [
+            (LVT, Some(PERIODIC)),
+            (DIVIDE, Some(BY_16)),
+            (INITIAL, Some(count)),
+        ],
+    );
+    let (mut timely, mut more) = (0, 0);
+    for _ in 0..TICKS {
+        // An interrupt that came before VP 1 halted doesn't count.
+        if ran.outcome == Ok(DispatchOutcome::HALTED) {
+            let end = ran.deadline;
+            if !time::wait_for(DEADLINE_US, || x86::rdtsc() >= end) {
+                return None;
+            }
+            // The period is rounded down to a cycle, and each end up, so this isn't after the next
+            // end. If the run page has that one afterwards, no other end has passed.
+            let next = end + period;
+            RUN[1].set_armed(if ahead { next } else { 0 });
+            let before = entered()?;
+            ran = go(child);
+            let calls = ran.calls - (entered()? - before);
+            if end > 1 && ran.deadline.wrapping_sub(next) <= 16 {
+                timely += 1;
+                more += calls;
+            }
+        }
+        if !took(&ran, 1) {
+            return None;
+        }
+        if timely == PACED {
+            return Some(more);
+        }
+        ran = go(child);
+    }
+    None
 }
 
 /// A periodic count of 10 ns, which hv slows down, since each interrupt costs the root: to 0.2 ms,
@@ -444,6 +531,7 @@ fn list<const N: usize>(child: u64, accesses: [Access; N]) -> (Ran, [u64; N]) {
 /// own at the run page's deadline, unless that has passed (1), and dispatches VP 1 again.
 fn go(child: u64) -> Ran {
     let mut ran = Ran {
+        calls: 0,
         outcome: Err(hypercall::RAISED),
         due: RUN[1].control().deadline,
         deadline: 0,
@@ -455,6 +543,7 @@ fn go(child: u64) -> Ran {
     };
     for _ in 0..16 {
         ran.outcome = dispatch(child, 1);
+        ran.calls += 1;
         ran.to = x86::rdtsc();
         ran.deadline = RUN[1].control().deadline;
         if ran.deadline > 1 && ran.deadline != ran.armed {

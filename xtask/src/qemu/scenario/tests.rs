@@ -405,6 +405,42 @@ fn a_screen_check_has_a_marker_a_color_and_a_share() {
 }
 
 #[test]
+fn a_monitor_command_has_a_marker_and_one_line() {
+    let parse =
+        |tables: &str| Scenario::parse(&format!("timeout-secs = 1\ndebug-exit = 0x10\n{tables}\n"));
+    let monitor = parse("[monitor]\nafter = \"spins\"\ncommand = \"nmi\"")
+        .unwrap()
+        .monitor;
+    let monitor = monitor.map(|monitor| (monitor.after, monitor.command));
+    assert_eq!(monitor, Some(("spins".to_owned(), "nmi".to_owned())));
+    let screen = "[screen]\nafter = \"x\"\ncolor = 0\nat-least = 0.5\n";
+    for (tables, message) in [
+        (
+            "[monitor]\nafter = \"\"\ncommand = \"nmi\"",
+            "can't be empty",
+        ),
+        ("[monitor]\nafter = \"x\"\ncommand = \"\"", "one line"),
+        (
+            "[monitor]\nafter = \"x\"\ncommand = \"nmi\\nquit\"",
+            "one line",
+        ),
+        (
+            "[monitor]\nafter = \"x\"\ncommand = \"nmi\\rquit\"",
+            "one line",
+        ),
+        (
+            &format!("{screen}[monitor]\nafter = \"x\"\ncommand = \"nmi\""),
+            "takes one command",
+        ),
+    ] {
+        let Err(error) = parse(tables) else {
+            panic!("{tables:?} parsed");
+        };
+        assert!(error.to_string().contains(message), "{tables:?}: {error}");
+    }
+}
+
+#[test]
 fn a_ladders_scenario_boots_its_own_stick_until_it_powers_off() {
     let head = "timeout-secs = 1\nshutdown = true\n[serial]\ncom2 = [\"reboot: Power down\"]\n\
         [root]\ndisk = \"target/images/root.raw\"\nboot = \"target/images/root-boot\"\n";

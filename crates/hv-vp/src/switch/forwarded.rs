@@ -83,7 +83,7 @@ pub open spec fn is_exit(apic: bool, e: HvExit, x: Exit) -> bool {
 /// that hv forwards, with any report `m`, is hv-spec's step for its exit `x` of it, from a state `s`
 /// that has the grounds for it. `x` is none that `exit::to_root` completes or shuts the VP down for,
 /// and a yield only for an entry that the backend held back. It's one for the VMM (`abi::for_vmm`), but
-/// for that yield, and for a physical interrupt and an NMI, which are the CPU's.
+/// for that yield, and for a physical interrupt, which is the CPU's.
 pub proof fn lemma_forwarded(s: State, cpu: CpuId, e: HvExit, m: Report) -> (x: Exit)
     requires
         s.cpus.contains_key(cpu),
@@ -97,7 +97,7 @@ pub proof fn lemma_forwarded(s: State, cpu: CpuId, e: HvExit, m: Report) -> (x: 
         is_exit(s.partitions[s.running(cpu).partition].apic, e, x),
         !(x is Hlt || x is TripleFault),
         x is Yield ==> e is Gated,
-        for_vmm(x) == !(e is ExternalInterrupt || e is Nmi || e is Gated),
+        for_vmm(x) == !(e is ExternalInterrupt || e is Gated),
 {
     reveal(routed);
     let apic = s.partitions[s.running(cpu).partition].apic;
