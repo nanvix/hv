@@ -683,7 +683,7 @@ fn check(
             assert_eq!(rcx & others, regs.rcx & others);
             Some(rcx)
         }
-        Return::Complete { rax, .. } => {
+        Return::Complete { rax } => {
             let result = CallResult(rax);
             let (status, reps) = (result.status(), result.reps_completed());
             assert_eq!(CallResult::new(status, reps), Some(result));

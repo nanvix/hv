@@ -337,14 +337,20 @@ fn reads(h: &mut Harness, child: u64, hz: u64) {
 }
 
 /// VP 1, from its own reset state, runs the code's first read, of the VP index, which returns its
-/// own index, not VP 0's, and stays at the OUT that follows it.
+/// own index, not VP 0's, and stays at the OUT that follows it. The DispatchVp that ran it leaves
+/// R8 as it was: the VP's index, which isn't 0 here, so that a cleared R8 shows.
 fn second_vp(h: &mut Harness, child: u64) {
-    let outcome = dispatch(child, 1);
+    let ran = fast(CallCode::DISPATCH_VP, child, 1);
+    let exited =
+        status(ran) == Status::SUCCESS && ran.is_ok_and(|regs| regs.rdx == DispatchOutcome::EXIT.0);
     let io = RUN[1].port_write(PORT);
     h.check(
         "VP 1's read of HV_X64_MSR_VP_INDEX returns its own index, 1",
-        outcome == Ok(DispatchOutcome::EXIT)
-            && io.is_some_and(|(_, rax, len)| len == 3 && rax & 0xffff_ffff == 1),
+        exited && io.is_some_and(|(_, rax, len)| len == 3 && rax & 0xffff_ffff == 1),
+    );
+    h.check(
+        "a DispatchVp that runs its VP returns the outcome in RDX, and leaves R8 as it was",
+        exited && ran.is_ok_and(|regs| regs.r8 == 1),
     );
 }
 

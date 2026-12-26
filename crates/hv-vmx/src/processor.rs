@@ -30,6 +30,8 @@
 //! translations, exactly as hv-virt says: each entry adds the block's root, and each flush removes
 //! what it names. `linear` does the same for the VPIDs under which it may cache combined ones.
 
+#[cfg(verus_only)]
+use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::caps::VmxCaps;
 #[cfg(verus_only)]
 use hv_hwspec::vmx::controls::VmcsControls;
@@ -37,6 +39,8 @@ use hv_intrinsics::vmx::{vmclear, vmptrld};
 use hv_spec::exit as model;
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
+#[cfg(verus_only)]
+use hv_virt::block::spec::IA32_XSS;
 use hv_virt::caps::Caps as Shared;
 #[cfg(verus_only)]
 use hv_virt::event::spec::len_fits;
@@ -50,7 +54,10 @@ use hv_virt::flush::{Flush, Refreshed};
 #[cfg(verus_only)]
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
-use hv_virt::guest::spec::GuestState;
+use hv_virt::guest::spec::{Guest, GuestState, ran};
+use hv_virt::held::Held;
+#[cfg(verus_only)]
+use hv_virt::held::keeps;
 use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
@@ -59,6 +66,8 @@ use crate::checks::{controls, guest, host};
 use crate::cpu::{Cpu, cached, copy_host, stall};
 use crate::exits;
 use crate::run;
+#[cfg(verus_only)]
+use crate::run::fields;
 #[cfg(verus_only)]
 use crate::run::soft_spec::own;
 use crate::view;
@@ -358,15 +367,21 @@ impl Cpu {
     /// instruction that fails although the shadow passed the checks leaves the VMCS's launch state
     /// unknown, so the processor stops there. `check` is the CPU's check of the tables that the guest
     /// runs on, which this uses up (T4). Of `run::run`'s contract, this one passes on only what
-    /// `enter` needs, which keeps `enter`'s proof apart from the rest.
-    fn run(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (outcome: Result<
-        run::Exit,
-        run::NotRun,
-    >)
+    /// `enter` needs, which keeps `enter`'s proof apart from the rest. The guest's writes of an MSR
+    /// exit by its block's filter, whose bitmaps the controls that `ready` wrote name.
+    fn run(
+        &mut self,
+        block: &mut Block,
+        check: Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> (outcome: Result<run::Exit, run::NotRun>)
         requires
             old(self).current == Some(old(block).vmcs.region),
             old(block).vmcs.checked.host == old(self).host,
             old(block).vmcs.checked.controls.eptp == vmcs::spec::ept_pointer(check@.root()),
+            old(block).vmcs.checked.controls.io_bitmaps(),
+            old(block).vmcs.checked.controls.msr_bitmaps(),
+            old(block).filter.named_by(old(block).vmcs.checked.controls),
         ensures
             *final(self) == (Cpu { soft: final(self).soft, ..*old(self) }),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
@@ -393,6 +408,13 @@ impl Cpu {
                 final(self).soft,
                 own(final(block).vmcs, old(block).child),
             ),
+            run::soft_spec::passes(
+                old(self).spec_runs(),
+                final(self).spec_runs(),
+                old(held)@,
+                final(held)@,
+            ),
+            keeps(old(held)@, final(held)@, (old(block).guest().filter.msr)(IA32_XSS, true)),
     {
         proof {
             use_type_invariant(&*self);
@@ -407,11 +429,13 @@ impl Cpu {
             run::run(
                 &self.caps,
                 &mut block.vmcs,
+                &block.filter,
                 self.gate,
                 &mut switch,
                 &mut self.soft,
                 block.child,
                 check,
+                held,
             )
         };
         block.spec_ctrl = switch.guest_spec_ctrl;
@@ -419,7 +443,20 @@ impl Cpu {
             stall();
         }
         proof {
+            if (old(block).guest().filter.msr)(IA32_XSS, true) {
+                let c = old(block).vmcs.checked.controls;
+                proofs::exits::lemma_writes_exit(c, old(block).filter, IA32_XSS);
+            }
             proofs::lemma_ran_once(*old(self), *old(block), *self, *block, outcome, before, switch);
+            proofs::lemma_passes(
+                *old(self),
+                *old(block),
+                *self,
+                *block,
+                outcome,
+                old(held)@,
+                held@,
+            );
         }
         outcome
     }
@@ -488,7 +525,7 @@ impl Cpu {
         }
         proof {
             assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
-            proofs::lemma_put_back(prepared, *block);
+            proofs::lemma_put_back(prepared, *block, None);
         }
     }
 
@@ -542,6 +579,9 @@ impl Cpu {
                 Ok(exit) => Some(exit),
                 Err(_) => None,
             }),
+            spec::read_with(r.2@) matches Some(v) ==> v.checked.guest == old(
+                block,
+            ).vmcs.checked.guest && v.unchecked == old(block).vmcs.unchecked,
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
             spec::concluded(prepared, *final(block), r.0),
@@ -551,6 +591,7 @@ impl Cpu {
                 outcome,
                 final(block).spec_ctrl,
                 r.0.exit,
+                r.2@,
             ),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
@@ -558,6 +599,16 @@ impl Cpu {
                 outcome,
                 own(final(block).vmcs, prepared.child),
                 r.0.exit,
+                r.2@,
+            ),
+            spec::fields_concluded(
+                prepared.guest(),
+                old(block).vmcs,
+                outcome,
+                final(block).guest(),
+                final(block).vmcs,
+                r.0.interrupted,
+                r.2@,
             ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
@@ -565,6 +616,7 @@ impl Cpu {
     {
         proof {
             reveal(spec::soft_concluded);
+            reveal(spec::fields_concluded);
             reveal(spec::took);
         }
         let ghost entered = *block;
@@ -654,6 +706,9 @@ impl Cpu {
                 Ok(exit) => Some(exit),
                 Err(_) => None,
             }),
+            spec::read_with(r.2@) matches Some(v) ==> v.checked.guest == old(
+                block,
+            ).vmcs.checked.guest && v.unchecked == old(block).vmcs.unchecked,
             r.0.exit is Unsupported ==> spec::gave(*self, *final(block), r.1@, r.2@),
             r.0.exit is CrAccess ==> fits(final(block).guest(), r.0.exit),
             spec::concluded(prepared, *final(block), r.0),
@@ -663,6 +718,7 @@ impl Cpu {
                 outcome,
                 final(block).spec_ctrl,
                 r.0.exit,
+                r.2@,
             ),
             spec::soft_concluded(
                 own(prepared.vmcs, prepared.child),
@@ -670,6 +726,16 @@ impl Cpu {
                 outcome,
                 own(final(block).vmcs, prepared.child),
                 r.0.exit,
+                r.2@,
+            ),
+            spec::fields_concluded(
+                prepared.guest(),
+                old(block).vmcs,
+                outcome,
+                final(block).guest(),
+                final(block).vmcs,
+                r.0.interrupted,
+                r.2@,
             ),
             self.spec_valid(final(block)),
             r.0.reports(r.1@),
@@ -677,6 +743,7 @@ impl Cpu {
     {
         proof {
             reveal(spec::soft_concluded);
+            reveal(spec::fields_concluded);
             reveal(spec::gave);
         }
         let ghost entered = *block;
@@ -725,6 +792,8 @@ impl Cpu {
                     if prepared.child {
                         proofs::lemma_child_kept(prepared, *block);
                     }
+                    run::fields::lemma_same(entered.vmcs, post.vmcs);
+                    run::fields::lemma_same_trans(entered.vmcs, post.vmcs, block.vmcs);
                 }
                 return (info, Ghost(report), Ghost(gave));
             }
@@ -736,6 +805,7 @@ impl Cpu {
         let info = self.restore(block, saved, planned, reason, Ghost(prepared), Ghost(entered));
         proof {
             lemma_report(info);
+            proofs::lemma_put_back(prepared, *block, planned);
             proofs::lemma_took_put_back(gave, info.report(), info, *block);
             if let Gave::Unfit(v, s, _) = gave {
                 assert(Block { vmcs: v, spec_ctrl: s, ..*block } == taken);
@@ -870,6 +940,7 @@ impl Cpu {
             }),
             r matches Some(info) ==> {
                 &&& final(block).guest() == old(block).guest()
+                &&& run::fields::same(old(block).vmcs, final(block).vmcs)
                 &&& self.spec_valid(final(block))
                 &&& crate::block::spec::canonical_guest(final(block).vmcs.checked.guest)
                 &&& info.wf()
@@ -907,6 +978,7 @@ impl Cpu {
         if crate::block::canonicalize(&mut block.vmcs.checked.guest) && self.passes(block) {
             proof {
                 assert(block.guest().regs =~= decoded.guest().regs);
+                run::fields::lemma_canonicalized(decoded.vmcs, block.vmcs);
                 let read = Block { vmcs: decoded.vmcs, ..*block };
                 assert(read.guest().regs =~= decoded.guest().regs);
             }
@@ -982,6 +1054,7 @@ impl Cpu {
         ensures
             spec::took(final(block).gave@, final(block).exit_report@, *r, *final(block)),
             spec::said(final(block).gave@, r.exit, self.spec_gave_up_on()),
+            spec::same_end(gave@, final(block).gave@),
             *final(block) == (Block {
                 exit_report: final(block).exit_report,
                 gave: final(block).gave,
@@ -1048,7 +1121,8 @@ impl Cpu {
             final(block).guest() == old(block).guest(),
             final(block).guest().cr_exit_ok(r.exit),
             r == (ExitInfo { exit: r.exit, ..info }),
-            r.exit == info.exit || r.exit is Unsupported && info.exit.entered(),
+            r.exit == info.exit || r.exit is Unsupported && info.exit is CrAccess,
+            spec::same_end(gave@, final(block).gave@),
             r.wf(),
             r.reports(final(block).exit_report@),
             r.exit.described(final(block).exit_report@),
@@ -1109,6 +1183,78 @@ impl Processor for Cpu {
     /// hv-hwspec's `tlb::proofs::lemma_fill_keeps_within` and its neighbors show the update.
     open spec fn linear(&self) -> Set<u64> {
         self.spec_linear()
+    }
+
+    type Run = run::Run;
+
+    open spec fn runs(&self) -> Seq<run::Run> {
+        self.spec_runs()
+    }
+
+    open spec fn found(e: run::Run, r: HwReg) -> int {
+        (e.found)(r)
+    }
+
+    open spec fn left(e: run::Run, r: HwReg) -> int {
+        (e.left)(r)
+    }
+
+    /// Whether hv switches IA32_SPEC_CTRL (`Mitigations::spec_ctrl`).
+    type On = bool;
+
+    open spec fn runs_on(&self) -> bool {
+        self.spec_mitigations().spec_ctrl is Some
+    }
+
+    open spec fn switches_spec_ctrl(on: bool) -> bool {
+        on
+    }
+
+    open spec fn exact(on: bool, r: HwReg) -> bool {
+        fields::exact(on, r)
+    }
+
+    /// Always: a VM entry loads what the VMCS holds, and hv-vmx's code what the shadow does.
+    open spec fn loads(on: bool, g: Guest, r: HwReg) -> bool {
+        true
+    }
+
+    /// Never: `enter` makes one run at most.
+    open spec fn goes_on(on: bool, e: run::Run, f: run::Run) -> bool {
+        false
+    }
+
+    open spec fn takes(on: bool, e: run::Run, g: Guest) -> bool {
+        fields::takes(on, e, g)
+    }
+
+    proof fn lemma_exact(on: bool, g: Guest, r: HwReg) {
+    }
+
+    /// `enter`'s own contracts on the registers that hv-vmx's code and the VM transitions switch, with
+    /// what each run is of (`spec::entry_ran`).
+    open spec fn own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) -> bool {
+        &&& self.runs_on() == cpu.runs_on()
+        &&& spec::entry_ran(*cpu, *before, *self, *after, info.exit)
+        &&& spec::soft_switched(*cpu, *before, *self, *after, info.exit)
+        &&& spec::fields_switched(*cpu, *before, *self, *after, info.interrupted)
+        &&& ran(before.guest(), after.guest())
+    }
+
+    proof fn lemma_own(&self, cpu: &Self, before: &Block, after: &Block, info: ExitInfo) {
+        proofs::lemma_own(self.runs_on(), *cpu, *before, *self, *after, info);
+    }
+
+    proof fn lemma_held(on: bool, g: Guest, h: Guest, r: HwReg) {
+        proofs::lemma_same_due(g, h, r);
+    }
+
+    open spec fn passes(&self, cpu: &Self, before: Held, after: Held) -> bool {
+        run::soft_spec::passes(cpu.spec_runs(), self.spec_runs(), before, after)
+    }
+
+    proof fn lemma_passes(&self, cpu: &Self, before: Held, after: Held) {
+        reveal(run::soft_spec::passes);
     }
 
     /// Always: a VMX guest runs IRET natively, and the processor tracks NMI blocking itself, which
@@ -1199,6 +1345,10 @@ impl Processor for Cpu {
         self.shared
     }
 
+    fn spec_ctrl_switched(&self) -> (b: bool) {
+        self.mitigations.spec_ctrl.is_some()
+    }
+
     fn check(&self, block: &Block) -> (ok: bool) {
         self.passes(block)
     }
@@ -1258,10 +1408,23 @@ impl Processor for Cpu {
     }
 
     #[verifier::spinoff_prover]
-    fn enter(&mut self, block: &mut Block, check: Tracked<Refreshed<'_>>) -> (info: ExitInfo)
+    fn enter(
+        &mut self,
+        block: &mut Block,
+        check: Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> (info: ExitInfo)
         ensures
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             spec::entry_ran(*old(self), *old(block), *final(self), *final(block), info.exit),
+            spec::fields_switched(
+                *old(self),
+                *old(block),
+                *final(self),
+                *final(block),
+                info.interrupted,
+            ),
+            spec::recorded(*old(self), *final(self), *final(block)),
             spec::soft_switched(*old(self), *old(block), *final(self), *final(block), info.exit),
             // An unsupported exit has its reason (`spec::gave`), which the block keeps.
             info.exit is Unsupported ==> spec::gave(
@@ -1277,6 +1440,9 @@ impl Processor for Cpu {
         }
         let ghost entered = block.vmcs.checked.controls;
         self.ready(block);
+        proof {
+            proofs::exits::lemma_bitmaps_on(*self, *old(block));
+        }
         let ghost prepared = *block;
         let saved = save(block);
         let controls = &block.vmcs.checked.controls;
@@ -1286,7 +1452,7 @@ impl Processor for Cpu {
             controls.entry_instruction_length,
         );
         let ghost entering = *self;
-        let ran = self.run(block, check);
+        let ran = self.run(block, check, held);
         let ghost (left, after) = (*self, *block);
         let (info, report, gave) = self.conclude(block, ran, saved, planned, Ghost(prepared));
         proof {
@@ -1312,6 +1478,7 @@ impl Processor for Cpu {
                 ran,
                 info.exit,
                 r.exit,
+                gave@,
             );
             proofs::lemma_entry_ran(
                 *old(self),
@@ -1324,7 +1491,8 @@ impl Processor for Cpu {
                 *block,
                 ran,
                 info.exit,
-                r.exit,
+                r,
+                gave@,
             );
         }
         r

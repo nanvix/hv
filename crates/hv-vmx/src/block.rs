@@ -798,11 +798,19 @@ impl ControlBlock for Block {
         vmcs::spec::transitions_switch(r) || vmcs::spec::code_switches(r, spec_ctrl)
     }
 
+    open spec fn held(g: Guest, r: HwReg) -> int {
+        crate::run::fields::child_due(g, r)
+    }
+
     open spec fn untouched(r: HwReg) -> bool {
         vmcs::spec::transitions_spare(r) && !vmcs::spec::code_switches(r, true)
     }
 
     open spec fn switches_syscall() -> bool {
+        false
+    }
+
+    fn syscall_in_block() -> (r: bool) {
         false
     }
 

@@ -167,7 +167,7 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
         if !cpu.check(block) {
             return Stop::Invalid;
         }
-        let info = cpu.enter(block, Tracked::assume_new());
+        let info = cpu.enter(block, Tracked::assume_new(), &mut Tracked::assume_new());
         match fresh {
             Some(Injection::Interrupt { vector }) => {
                 pending.interrupts.remove(&vector);

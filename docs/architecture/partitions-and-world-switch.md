@@ -222,34 +222,41 @@ descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's
 them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches `SPEC_CTRL` at every entry and exit,
 so hv always runs with its own, wherever the CPUs have the register. Where hv leaves it alone, a child's accesses to it
 exit (`ChildFilter`), and the root's raise #GP (its MSR policy's `Config`), so no partition's value stays in it for the
-next, even on a nested host that lets the register work though CPUID doesn't list it. hv raises #GP for a child's
-accesses where the child's MSR policy holds the register, as a CPU without it does, and its VMM gets them otherwise.
+next, even on a nested host that lets the register work though CPUID doesn't list it. hv-vp's dispatch runs no child
+that reaches the register on a CPU that doesn't switch it. hv raises #GP for a child's accesses where the child's MSR
+policy holds the register, as a CPU without it does, and its VMM gets them otherwise.
 The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches: its `run` loads a child's before
 each of the child's entries and saves them after the exit, and the root gets its own back at its next entry. The VMX
-backend proves that each guest finds its own there, and in the general registers but RSP: what it left, or what hv has
-set since. SVM's hardware switches CR2 and DR6 itself. hv switches the rest that a child can reach in software: the
-other general registers, XCR0, the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU), the
-syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use. Each dispatch reads the MSRs
-and writes LSTAR and CSTAR always, since they hold the root's kernel addresses, and the others only where the CPU
-doesn't already hold their value, through hv-vp's verified `switch::msrs`, which proves that the CPU holds the VP's
-values as the VP runs and the root's after it; `leave` takes the VP's `IA32_XSS` from its record, since a child's
-accesses to it exit. XSETBV runs only where XCR0 holds another value.
+backend proves that each guest finds its own there, in the general registers, and in the registers that VM entries and
+exits switch: what it left, or what hv has set since. SVM's hardware switches CR2 and DR6 itself, and the SVM backend
+proves the same of every register that it switches. It changes RIP, RFLAGS, DR6, and `DEBUGCTL` itself around a run, for
+the events that it injects, its single steps, and the instructions that it completes, and proves that this is exactly
+what each exit asks for. Of a general register, both backends speak of the bits that the guest's mode has. hv switches
+the rest that a child can reach in software: the other general registers, XCR0, the XSAVE components that a child may
+enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`, which XSAVES
+and XRSTORS use. Each dispatch reads the MSRs and writes LSTAR and CSTAR always, since they hold the root's kernel
+addresses, and the others only where the CPU doesn't already hold their value, through hv-vp's verified `switch::msrs`,
+which proves that the CPU holds the VP's values as the VP runs and the root's after it; `leave` takes the VP's
+`IA32_XSS` from its record, since a child's accesses to it exit. XSETBV runs only where XCR0 holds another value.
 Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
 below.
 
 The backend and hv-vp share this work. The backend switches what the processor's transitions move, and, with its own
 code around them, the other general registers, `SPEC_CTRL`, CR2, DR0 to DR3, and DR6. hv-vp switches XCR0, the XSAVE
-components, and the MSRs that the backend leaves alone, around a child's runs. Under SVM, the processor's
-transitions switch CR2 and DR6 too, but not `DEBUGCTL`, which is the trampoline's there. VMLOAD and VMSAVE move the
-syscall MSRs and `KERNEL_GS_BASE`, which are thus the backend's ([SVM backend](svm-backend.md)). On either backend,
-hv-vp's proofs show that each register on its list of those that a child reaches without an exit is the backend's to
-switch or hv-vp's, and that the backend leaves hv-vp's alone (T6). What the processor's transitions switch is
-derived from hv-hwspec's model of them, for the controls that hv enters with. What hv's own code switches is a list,
-so the proofs say who is responsible for each register, and not that the code switches it. They also check that what
-the switch must load into each register that a child reaches is its VP's value in hv-spec's model, read from the
-VP's record as GetVpRegisters reads it. The model leaves out `SPEC_CTRL` and `DEBUGCTL`, which the ABI doesn't name,
-so those two hold the VP's own values: `DEBUGCTL` from its control block, and `SPEC_CTRL` from the backend, which
-keeps it beside the block.
+components, and the MSRs that the backend leaves alone, around a child's runs. Under SVM, the processor's transitions
+switch CR2 and DR6 too, but not `DEBUGCTL`, which is the trampoline's there. VMLOAD and VMSAVE move the syscall MSRs and
+`KERNEL_GS_BASE`, which are thus the backend's ([SVM backend](svm-backend.md)). On either backend, hv-vp's proofs show
+that each register on its list of those that a child reaches without an exit is the backend's to switch or hv-vp's, and
+that the backend leaves hv-vp's alone (T6). What the processor's transitions switch is derived from hv-hwspec's model of
+them, for the controls that hv enters with. What hv's own code switches is a list, so these proofs say who is
+responsible for each register, and not that the code switches it. That's for the contracts of the code: the backend's
+entry, and hv's glue, which is trusted. hv-vp proves from them that each entry of a child finds the values of its VP in
+hv-spec's model, which GetVpRegisters reads, and that at an exit of the child's own, the VP then has what the child
+left. That's proved of each register that a child reaches, but for a few: DR6, the bits of CR0 and CR4 that hv owns, the
+XSAVE components that the VP's CPUID hides, and under SVM, RIP, RFLAGS, and `DEBUGCTL`. T6 has the exact list, and what
+holds at an exit that hv may have made itself. It takes one premise: that a record can have what the CPU holds of a VP
+at each exit ([theorem coverage](../theorem-coverage.md#t6-cpu-state-isolation)). The model leaves out `SPEC_CTRL` and
+`DEBUGCTL`, which the ABI doesn't name, so those two hold the VP's own values, from its control block.
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
