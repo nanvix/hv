@@ -6631,8 +6631,9 @@ pub open spec fn held_back<P: Processor>(block: P::Block) -> bool {
 
 /// Why hv's checks refused the entry that a run ends at (`Step::Refused`), and that left the VP with
 /// record `rec`, on a CPU whose entry capabilities are `caps`: they don't admit its state
-/// (`record::spec::admitted`), unless it has a delivery to redo. The checks read the state and what the
-/// entry injects, which waits as that delivery, and no proof says which of the two they refused.
+/// (`record::spec::admitted`), unless it has a delivery to redo. The checks read what the entry
+/// injects, too, which waits as that delivery, so this says nothing of them there: that they refused
+/// the entry, and for which of the two, is `enter_planned`'s code.
 pub open spec fn turned_away<P: Processor>(caps: P::EntryCaps, rec: Record<P::Block>) -> bool {
     rec.redo is None ==> !admitted::<P>(caps).contains(rec.block.guest().state())
 }

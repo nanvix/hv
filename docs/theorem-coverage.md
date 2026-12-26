@@ -1641,8 +1641,9 @@ returns, under the premises that stand below, under "Not proved", "Trusted", and
     (`child::turned_away`): if the VP that it returns has no delivery to redo, the guest's state isn't one that its
     checks admit on the run's CPU (`record::spec::admitted`, from `child::enter_planned`). `switch::refused` proves the
     exit hv-spec's in both stages (`lemma_refused_a`, `lemma_refused_b`, `lemma_refusable`), on a platform with the
-    enterable set that the refinement gives it (`lemma_admits`). If the VP has a delivery to redo, no proof says whether
-    the checks refused the state or the injection.
+    enterable set that the refinement gives it (`lemma_admits`). If the VP has a delivery to redo, the run says nothing
+    of its checks: that they refused the entry, and whether for the state or the injection, is its code
+    (`child::enter_planned`).
   - A run that returns the CPU to the root before it plans an entry leaves the record and the run page's PIC vector as
     its iteration found them. It returns so for something that hv owes the root on that CPU (`Host::reopen`), another
     VP's TLB flush (`HeldBus::is_stale`), a partition that's closing (`Host::refresh`), or a stage B VP whose plan finds
