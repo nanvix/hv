@@ -68,7 +68,7 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::icr;
 use hv_vp::root::{self as exits, Next};
 use hv_vp::signal::{self, Pending, latch};
-use vstd::prelude::Ghost;
+use vstd::prelude::{Ghost, Tracked};
 
 pub use ept::{Hiding, RootSpace, ept_width};
 pub use ept::{frame_kind, tables_load, tables_root};
@@ -588,7 +588,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         }
         stop::park_if_stopping();
         watchdog::leave();
-        let info = processor.enter(&mut block, check);
+        let info = processor.enter(&mut block, check, &mut Tracked::assume_new());
         // Back in hv, even when the gate held the entry back: the watchdog times the work that
         // the gate left to the loop too, and this CPU checks the others.
         watchdog::enter();

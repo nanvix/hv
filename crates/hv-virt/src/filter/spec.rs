@@ -24,6 +24,11 @@ impl Filter {
         ||| size >= 4 && (self.port)((port + 2) as u16)
         ||| size >= 4 && (self.port)((port + 3) as u16)
     }
+
+    /// The guest reaches MSR `msr` without an exit, by a read or a write.
+    pub open spec fn reaches(self, msr: u32) -> bool {
+        !(self.msr)(msr, false) || !(self.msr)(msr, true)
+    }
 }
 
 /// The filter that backend `B` builds from a policy whose view is `policy`: the policy's MSR

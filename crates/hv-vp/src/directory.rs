@@ -369,6 +369,11 @@ impl<R, M: Records<R>> Directory<R, M> {
         self.slots[(p * MAX_VPS as nat + i) as int].instance_id()
     }
 
+    /// The protocol instance of the event words of VP `i` of partition `p`.
+    pub closed spec fn events_id(&self, p: nat, i: nat) -> vstd::tokens::InstanceId {
+        self.slots[(p * MAX_VPS as nat + i) as int].events_id()
+    }
+
     /// The count protocol of partition `p`'s words (`count`).
     pub closed spec fn count_id(&self, p: nat) -> vstd::tokens::InstanceId {
         self.entries[p as int].instance@.id()
@@ -500,6 +505,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             s.cpus() == self.cpus(),
             s.apic_id() == self.history_id(p as nat, i as nat),
             s.instance_id() == self.run_id(p as nat, i as nat),
+            s.events_id() == self.events_id(p as nat, i as nat),
             s.tag() == self.tag(p as nat, i as nat),
             s.tag() == spec_child_vp_tag(self.own(), p as nat, i as nat),
     {

@@ -6,18 +6,19 @@
 use hv_intrinsics::svm::Switch;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::Reg;
+use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 
 use crate::block::{Block, DEBUGCTL_BTF};
 
 verus! {
 
-/// IA32_DEBUGCTL as the trampoline loads it for block `b`'s run: the view's, with BTF clear while
+/// IA32_DEBUGCTL as the trampoline loads it for a run of guest `g`: the view's, with BTF clear while
 /// a single step is `armed`, since a step with RFLAGS.TF traps after one instruction only with BTF
 /// clear (`decode::step`). The guest's own BTF comes back with the block's value at the next entry
 /// that isn't armed.
-pub open spec fn debugctl(b: Block, armed: bool) -> u64 {
-    let d = b.guest().reg(Reg::DebugCtl);
+pub open spec fn debugctl(g: Guest, armed: bool) -> u64 {
+    let d = g.reg(Reg::DebugCtl);
     if armed {
         d & !DEBUGCTL_BTF
     } else {

@@ -26,7 +26,7 @@ use hv_spec::prim::{CpuId, ROOT, Regs};
 use hv_spec::state::{Event, RunState, State, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::event::spec::after_inject;
+use hv_virt::event::spec::{after_inject, delivers};
 
 use super::inject::{lemma_inject_b, lemma_queued};
 use super::lemma_apart;
@@ -102,7 +102,7 @@ pub proof fn lemma_early_b<B: ControlBlock>(
 }
 
 /// Registers that agree on the vLAPIC's names and outside them are the same.
-proof fn lemma_split(a: Regs, b: Regs)
+pub(in crate::switch) proof fn lemma_split(a: Regs, b: Regs)
     requires
         a.restrict(vlapic_names()) == b.restrict(vlapic_names()),
         a.remove_keys(vlapic_names()) == b.remove_keys(vlapic_names()),
@@ -192,7 +192,7 @@ proof fn lemma_side_apart(regs: Regs, other: Regs, l: LocalView)
 /// Records that differ only in a control block whose guest took another plan and TSC offset
 /// (`child::replanned`), as an entry that ran nothing leaves it, hold the same stage B VP: the VP's
 /// model reads none of those.
-proof fn lemma_replanned_view<B: ControlBlock>(
+pub(in crate::switch) proof fn lemma_replanned_view<B: ControlBlock>(
     a: Record<B>,
     b: Record<B>,
     l: LocalView,
@@ -251,7 +251,11 @@ pub proof fn lemma_late_b<B: ControlBlock>(
             } else {
                 s
             };
-            &&& fresh(p.redo, p.plan.inject) is Some ==> inject(s, t, cpu, e)
+            &&& fresh(p.redo, p.plan.inject) matches Some(i) ==> {
+                &&& inject(s, t, cpu, e)
+                &&& delivers(i, e)
+                &&& (e.source is Pic) == p.from
+            }
             &&& exit(t, to_root(t, cpu, Exit::Yield, info), cpu, Exit::Yield, info)
             &&& to_root(t, cpu, Exit::Yield, info).vp(v) == late.rec.view_b(p.after, late.left)
         }),

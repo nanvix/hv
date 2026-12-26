@@ -340,7 +340,8 @@ fn accesses(h: &mut Harness, child: u64) {
     );
 }
 
-/// VP 0 sends VP 1 INIT, then the SIPI to the code page, and VP 1 starts there.
+/// VP 0 sends VP 1 INIT, then the SIPI to the code page, and VP 1 starts there. The DispatchVp at which
+/// VP 1 takes the INIT leaves R8 as it was: the VP's index, 1, which is neither 0 nor the outcome, 2.
 fn init_sipi(h: &mut Harness, child: u64) {
     h.check(
         "a VP's INIT to a VP that waits for a SIPI ends the sender's dispatch INTERRUPTED, with \
@@ -350,12 +351,18 @@ fn init_sipi(h: &mut Harness, child: u64) {
     let seeded = [RegisterName::RBX, RegisterName::CR8];
     // The INIT waits, latched, until VP 1's next dispatch takes it.
     let before = seeded.map(|name| vp_register(child, 1, name));
-    let halted = dispatch(child, 1) == Ok(DispatchOutcome::HALTED);
+    let slept = fast(CallCode::DISPATCH_VP, child, 1);
+    let halted = status(slept) == Status::SUCCESS
+        && slept.is_ok_and(|regs| regs.rdx == DispatchOutcome::HALTED.0);
     let after = seeded.map(|name| vp_register(child, 1, name));
     h.check(
         "the receiver's next dispatch takes the INIT, which zeroes its RBX and its vLAPIC's TPR, \
          after which it waits for a SIPI: HALTED",
         before == [Ok(MARKER), Ok(CLASS)] && halted && after == [Ok(0), Ok(0)],
+    );
+    h.check(
+        "a DispatchVp whose VP stays asleep returns HALTED in RDX, and leaves R8 as it was",
+        halted && slept.is_ok_and(|regs| regs.r8 == 1),
     );
     h.check(
         "the sender's SIPI to it ends the sender's dispatch the same way",

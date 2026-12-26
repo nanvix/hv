@@ -183,6 +183,7 @@ pub fn read(vlapic: &Vlapic, count: &Counter, access: Access, now: u64) -> (o: O
         count.wf(vlapic@.1),
     ensures
         o is Read || o is Fault || o is Unclaimed,
+        access is PageRead ==> !(o is Fault),
         o is Unclaimed <==> unclaimed(access, vlapic@.0),
         !(o is Unclaimed) ==> forall|width: nat, operand: u64| #[trigger]
             apic_allows(
@@ -367,8 +368,9 @@ pub fn serve(
 /// (`spec::applies`), and not if it faults or doesn't claim the xAPIC page's access. It returns the
 /// outcome, with the history's entries for the APIC side that the access found, at the hold's
 /// linearization point, and for the one that it left, which are one and the same but after a write.
-/// A slot that holds no APIC side gives `Outcome::Gone`, and the hold changes nothing. `vp` is the
-/// VP whose slot holds `lock` (`LocalPred::vp`): a write's new vectors pend from it.
+/// A slot that holds no APIC side gives `Outcome::Gone`, and the hold changes nothing. An access to the
+/// xAPIC page never faults. `vp` is the VP whose slot holds `lock` (`LocalPred::vp`): a write's new vectors
+/// pend from it.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 #[allow(clippy::too_many_arguments, reason = "the lock with its ghost state, the access, and what it depends on")]
@@ -398,6 +400,7 @@ pub fn apply(
         r.0 is Written ==> r.1@.1.key() == r.1@.0.key() + 1,
         !(r.0 is Written) ==> r.1@.1 == r.1@.0,
         access is Read || access is Cr8Read || access is PageRead ==> r.1@.1 == r.1@.0,
+        access is PageRead || access is PageWrite ==> !(r.0 is Fault),
         r.1@.0.value() is Some ==> applies(
             r.1@.0.value()->Some_0,
             r.1@.1.value()->Some_0,

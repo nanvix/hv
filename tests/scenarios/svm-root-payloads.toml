@@ -9,7 +9,8 @@
 # pass: through DispatchVp, the root runs a child's VP over hv-svm, and gets its own state back; a
 # fetch from a page without the execute right reaches the VMM; the VP's own SYSCALL MSRs read back,
 # SFMASK's and a STAR with bits 31:0 set among them, which SetVpRegisters sets too; and the VP runs
-# on two CPUs in turn.
+# on two CPUs in turn. Before them, DispatchVp refuses a VP with RFLAGS.TF and a single step pending
+# in an interrupt shadow, which Intel's VM entry takes.
 #
 # It runs under WHPX on an AMD host: TCG has neither XSAVEC nor XSAVES, without which hv runs no
 # children, so the partition table would hold the root alone.
@@ -49,6 +50,8 @@ com2 = [
     "PASS: translate: WithdrawMemory gives the root its pages back",
     "PASS: translate_long: through a PML4E with bit 8 set, the walk ends with INVALID_PAGE_TABLE_FLAGS: AMD's and Hygon's processors reserve the bit",
     "PASS: translate_long: WithdrawMemory gives the root its pages back",
+    "PASS: world: DispatchVp refuses a VP with RFLAGS.TF and a single step pending in an interrupt shadow, whose registers stay",
+    "PASS: world: once its VMM ends the shadow, the VP takes the pending #DB and then runs on",
     "PASS: world: GetVpRegisters reads the VP's last CR0, and IA32_EFER.LMA stays clear",
     "PASS: world: a VP's fetch from a page that it may read and write, but not execute, exits to the VMM with GPA_INTERCEPT",
     "PASS: world: GetVpRegisters reads back the SYSCALL MSRs and KERNEL_GS_BASE that the VP wrote, SFMASK included",
