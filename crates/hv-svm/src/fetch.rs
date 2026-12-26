@@ -33,6 +33,7 @@ use vstd::prelude::*;
 
 use crate::bits::bit;
 use crate::block::Block;
+use crate::cpu::Cpu;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -55,13 +56,23 @@ pub trait Port {
     /// Whether a word's readability holds still while hv reads (`RawReader::stable`).
     spec fn stable(&self) -> bool;
 
+    /// Whether a port of this type may have returned `value` for the word at `gpa` of the partition
+    /// whose nested root is `root`, to a read on processor `cpu` (`Cpu::id`), which had made `runs`
+    /// runs of guests by then: only the type's own name for what its ports returned
+    /// (`RawReader::word`). By it, `Processor::enter` says which bytes hv-svm decoded, and since when
+    /// it had them (`spec::fetched_at`).
+    spec fn word(root: u64, gpa: GuestPhysAddr, cpu: nat, runs: nat, value: u64) -> bool;
+
     /// Reads the 8 bytes at `gpa`, which is 8-byte aligned, of the partition whose nested root is
-    /// `root`.
-    fn read_u64(&self, root: u64, gpa: GuestPhysAddr) -> (v: Option<u64>)
+    /// `root`, on processor `cpu`. The port has no use for `cpu`: it's there for its index, and for its
+    /// count of runs (`Cpu::spec_runs`), which only a run moves, so that no read passes for a later
+    /// one, or for another processor's.
+    fn read_u64(&self, root: u64, gpa: GuestPhysAddr, cpu: &Cpu) -> (v: Option<u64>)
         requires
             gpa & 7 == 0,
         ensures
             self.stable() ==> (v is Some <==> self.readable(root, gpa)),
+            v matches Some(x) ==> Self::word(root, gpa, cpu.id(), cpu.spec_runs().len(), x),
     ;
 }
 
@@ -82,10 +93,12 @@ pub fn readable_type(memtype: Option<MemType>) -> (r: bool)
     }
 }
 
-/// hv-guest's raw reader of one partition's guest-physical memory: `port` at nested root `root`.
+/// hv-guest's raw reader of one partition's guest-physical memory: `port` at nested root `root`, on
+/// processor `cpu`.
 pub struct Partition<'a, P: Port> {
     pub port: &'a P,
     pub root: u64,
+    pub cpu: &'a Cpu,
 }
 
 impl<'a, P: Port> RawReader for Partition<'a, P> {
@@ -97,24 +110,35 @@ impl<'a, P: Port> RawReader for Partition<'a, P> {
         self.port.stable()
     }
 
+    open spec fn word(&self, gpa: u64, value: u64) -> bool {
+        P::word(self.root, gpa, self.cpu.id(), self.cpu.spec_runs().len(), value)
+    }
+
     fn read(&self, gpa: u64) -> (value: Option<u64>) {
-        self.port.read_u64(self.root, gpa)
+        self.port.read_u64(self.root, gpa, self.cpu)
     }
 }
 
 /// The bytes of the instruction at the guest's CS:RIP in `block`'s view, as hv-guest fetches them
-/// on a processor with `features`: for an instruction fetch at the view's CPL, through the guest's
-/// segmentation and paging, over `port` at the block's nested root. They stop at the first byte
-/// that hv can't fetch, as hv-guest's do. A new memo reads each word once, the PDPTEs too, so the
-/// bytes are those of one memory, the memo's (`spec::instruction`).
-pub fn fetch<P: Port>(block: &Block, port: &P, features: &Features) -> (r: Fetched)
+/// on processor `cpu`, which has `features`: for an instruction fetch at the view's CPL, through
+/// the guest's segmentation and paging, over `port` at the block's nested root. They stop at the
+/// first byte that hv can't fetch, as hv-guest's do. A new memo reads each word once, the PDPTEs
+/// too, so the bytes are those of one memory, the memo's, which has what the port returned since the
+/// last run of a guest that `cpu` made (`spec::fetched_at`).
+pub fn fetch<P: Port>(block: &Block, port: &P, features: &Features, cpu: &Cpu) -> (r: Fetched)
     requires
         features.wf(),
     ensures
         r.len <= MAX_INSTRUCTION_LEN,
-        exists|memo: Memo| #[trigger] spec::instruction(&memo, features@, block.guest(), r),
+        spec::fetched_at::<P>(
+            features@,
+            cpu.id(),
+            cpu.spec_runs().len(),
+            block.guest(),
+            r.bytes@.subrange(0, r.len as int),
+        ),
 {
-    let partition = Partition { port, root: block.nested_root() };
+    let partition = Partition { port, root: block.nested_root(), cpu };
     let mut memo = Memo::new();
     let regs = regs(block, &partition, &mut memo);
     let cs = code_segment(block);
@@ -125,6 +149,7 @@ pub fn fetch<P: Port>(block: &Block, port: &P, features: &Features) -> (r: Fetch
     proof {
         lemma_regs_kept(loaded, memo, block.guest());
         assert(spec::instruction(&memo, features@, block.guest(), r));
+        reveal(spec::fetched_at);
     }
     r
 }

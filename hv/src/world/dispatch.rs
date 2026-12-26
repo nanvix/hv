@@ -47,6 +47,7 @@ use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vp::child::calls::Calls;
+use hv_vp::child::fetch::Port;
 use hv_vp::child::{ApicBus, Host, Stop, Windows};
 use hv_vp::directory::slot::{Claim, Observed};
 use hv_vp::directory::{MAX_VPS, Phase};
@@ -679,6 +680,14 @@ impl<K: RootBackend> RawReader for Child<'_, K> {
         // the root of the partition's nested tables, in the backend's format, and the dispatch
         // runs the VP on this CPU.
         unsafe { ChildPort.read_u64::<K::Nested>(root, gpa) }
+    }
+}
+
+/// The same reads, on the CPU that runs the VP, which has no use for `cpu`: it names each read
+/// (`hv_vp::child::fetch::spec::word`).
+impl<K: RootBackend> Port for Child<'_, K> {
+    fn read_on<P: Processor>(&self, gpa: u64, _cpu: &P) -> Option<u64> {
+        self.read(gpa)
     }
 }
 

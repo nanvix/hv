@@ -26,8 +26,9 @@
 //! one that every step of a stage B VP's run has is that the side in hv-spec's state is the one that
 //! the hold found: the deliveries of the other CPUs, in the order in which they took the VP's lock,
 //! are hv-spec's steps from elsewhere, which docs/composition.md argues. In stage A, each plan has one: the
-//! events that hv read in the VP's slot are pending, and none that came in since goes first
-//! (`spec::Leg::since`).
+//! events that hv's take found in the VP's slot are pending, or, where the plan took none, those that hv
+//! read there (`spec::Leg::at_take`), and none that came in since goes first (`spec::Leg::since`, which
+//! `planned::lemma_since` proves of the take, as hv looked again after it).
 
 use vstd::prelude::*;
 

@@ -377,7 +377,7 @@ impl<B: ControlBlock> Leg<B> {
 
     /// hv-spec's `Inject` for a stage A VP's plan may come in `s`: the VP has the events pending that hv read
     /// in its slot (`HeldBus::snapshot`), and perhaps others that its VMM asserted since, none of which it can
-    /// take that goes before the one that the plan takes fresh.
+    /// take that goes before the one that the plan takes fresh (`planned::lemma_since`).
     pub open spec fn since(self) -> bool {
         let (x, a) = (self.s.vp(self.v), self.step->Planned_0.planned_a);
         &&& a.words.events.subset_of(x.events)
@@ -387,6 +387,17 @@ impl<B: ControlBlock> Leg<B> {
                 &&& fresh(a.redo, a.inject) matches Some(i) ==> !(can_take(x.regs, x.activity, f)
                     && outranks(f, vmms(i)))
             }
+    }
+
+    /// What hv's DispatchVp glue links a stage A VP's plan to in `s`, the state of hv-spec's `Inject`: for a
+    /// plan that takes an event fresh, the write that takes it, so the VP has the events pending that the
+    /// write found in its slot (`HeldBus::take`); for one that takes none, the VP has the events that hv read
+    /// there, and perhaps others that its VMM asserted since (`since`).
+    pub open spec fn at_take(self) -> bool {
+        match self.step->Planned_0.planned_a.taken {
+            Some((found, _)) => self.s.vp(self.v).events == found.value().events,
+            None => self.since(),
+        }
     }
 
     /// The events that the step leaves a stage A VP pending: the ones that it had, but the one that a plan
@@ -508,10 +519,11 @@ impl<B: ControlBlock> Leg<B> {
 
     /// What hv-spec's own steps for the run's step need of `s`, and the run's list doesn't say.
     ///
-    /// For a stage A VP's plan, the events that hv read in the VP's slot are pending, on the word of hv's
-    /// DispatchVp glue, and others may have come in since, as long as none goes first (`since`). In stage B,
-    /// the VP has an APIC side in hv-spec's state that hv's could be (`sided`), and where the step holds the
-    /// VP's lock, that's the side that the hold found (`found`, `locked`). Besides that:
+    /// For a stage A VP's plan, the VP has the events pending that hv's write found in its slot, where the plan
+    /// takes one fresh, and otherwise those that hv read there, and perhaps others that came in since, on the
+    /// word of hv's DispatchVp glue (`at_take`). In stage B, the VP has an APIC side in hv-spec's state that hv's
+    /// could be (`sided`), and where the step holds the VP's lock, that's the side that the hold found (`found`,
+    /// `locked`). Besides that:
     /// - for an access to the vLAPIC, hv-spec's VP may make it (`may_access`, #2784);
     /// - for a stage B VP's HLT, the window that the VMM asks for in the run page is hv-spec's;
     /// - for an exit that hv forwards, but a stage A VP's HLT, hv-spec's state has the grounds on which hv
@@ -539,7 +551,7 @@ impl<B: ControlBlock> Leg<B> {
         &&& self.side is Some == apic
         &&& self.side matches Some(l) ==> sided(x, l, self.from.left)
         &&& self.found() == self.side && self.locked() == self.v
-        &&& !apic && self.step is Planned ==> self.since()
+        &&& !apic && self.step is Planned ==> self.at_take()
         &&& match self.step {
             Step::Accessed(a) => a.outcome is Unclaimed || may_access(
                 a,

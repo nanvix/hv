@@ -64,10 +64,11 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
   decoder's prefix rules: a LOCK gets #UD, and a fetch that fails makes the exit unsupported. A one-byte IN or OUT
   has no prefix, and needs no fetch.
 - **Stability:** the fetch reads the guest's memory after the exit, so another VP, or a child's VMM, can rewrite the
-  instruction in between, which is cross-modifying code without the synchronization that the architecture asks for.
-  The decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the
-  guest's memory held at the fetch, so its length and operands are that instruction's, and its effects stay within
-  the guest's own state, as with KVM's emulation.
+  instruction in between, which is cross-modifying code without the synchronization that the architecture asks for. The
+  decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the guest's memory
+  held at the fetch, so its length and operands are that instruction's, and its effects stay within the guest's own
+  state, as with KVM's emulation. `Processor::enter`'s contract says so: hv-svm decodes only what it fetched at this
+  guest's RIP after the processor's last VMRUN (`processor::chain::At`).
 - **Reserved bits:** hv-guest's walker checks the reserved bits of the processor's vendor. AMD's, which SVM's
   processors have, include bit 8 of a PML4E or PML5E, which Intel's ignore (APM §5.4.1). So the fetch stops at such
   an entry, where the guest's own fetch takes #PF. The same walk serves the TranslateVirtualAddress hypercall, which
@@ -253,9 +254,9 @@ instructions as on VMX.
     #DB at once, or discards it for that delivery (§29.7.3). The view's one shadow bit doesn't say which. This check
     reads the guest's state alone, as the interface asks, so it also refuses the #DB where the next entry wouldn't
     deliver it: before a hardware exception's or INT1's delivery, which would discard it under either shadow, and for a
-    stage B VP that's asleep, which DispatchVp checks as if it entered it. Only a VMM's SetVpRegisters builds that
-    state: nothing is pending while the guest runs, and hv's completions, which leave a single step pending, end the
-    shadow;
+    stage B VP that's asleep, or that has an INIT latched, which would clear it: DispatchVp's check comes first. Only a
+    VMM's SetVpRegisters builds that state: nothing is pending while the guest runs, and hv's completions, which leave
+    a single step pending, end the shadow;
   - **A residual:** a #DB that the processor itself holds after MOV SS or POP SS, for a breakpoint on the load, is
     lost where an exit cuts short the delivery of the software interrupt that follows it (CVE-2018-8897's sequence):
     the VMCB doesn't hold it, and the APM doesn't say that it survives the #VMEXIT, so the backend can't see it. VMX

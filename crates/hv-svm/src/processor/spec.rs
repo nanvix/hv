@@ -16,7 +16,7 @@ use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
 
-use super::chain::{Chain, last_route};
+use super::chain::{At, Chain, last_route};
 use super::{Ran, Runner};
 use crate::block::Block;
 use crate::block::events::Window;
@@ -30,6 +30,7 @@ use crate::block::run::spec::{beside_kept, entered_from, formed, owned_kept};
 use crate::cpu::{On, Run, Vmrun};
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::{debug_conditions, decode};
+use crate::fetch::Port;
 use crate::step::Armed;
 use crate::step::spec::{armed as stepping_over, stepping};
 
@@ -65,6 +66,7 @@ pub open spec fn same_runner<H>(r0: Runner<H>, r: Runner<H>) -> bool {
     &&& r.spec_cached() == r0.spec_cached()
     &&& r.spec_linear() == r0.spec_linear()
     &&& r.spec_mitigations() == r0.spec_mitigations()
+    &&& r.spec_paging() == r0.spec_paging()
     &&& forall|x: Block| #[trigger] r.spec_valid(&x) == r0.spec_valid(&x)
     &&& forall|x: Block| #[trigger] r.spec_controls_ok(&x) == r0.spec_controls_ok(&x)
 }
@@ -78,7 +80,7 @@ pub open spec fn same_runner<H>(r0: Runner<H>, r: Runner<H>) -> bool {
 /// stepped over an IRET (`Runner::spec_iret`). In each VMRUN that `enter` made, the guest ran on its
 /// own registers (`ends`), and hv-svm's own changes to them are exactly the ones that the exits ask
 /// for (`Chain::closes`).
-pub open spec fn ran_on<H>(
+pub open spec fn ran_on<H: Port>(
     r0: Runner<H>,
     r: Runner<H>,
     b0: Block,
@@ -220,7 +222,7 @@ pub open spec fn logged<H>(
 /// from its start with runner `r0` and block `b0`; that `b`'s last route is of the last run's exit
 /// (`reads_last`); and that the guest that this route left, which the block's record has
 /// (`Routed::guest`), is exactly the one that this exit gives (`Chain::awaits`).
-pub open spec fn carries<H>(r0: Runner<H>, r: Runner<H>, b0: Block, b: Block) -> bool {
+pub open spec fn carries<H: Port>(r0: Runner<H>, r: Runner<H>, b0: Block, b: Block) -> bool {
     &&& carried(r.on(), r0.spec_runs(), r.spec_runs(), b0.guest(), b.guest())
     &&& reads_last(r0, r, b.spec_routed())
     &&& Chain::of(r0, r, b0).awaits(last_route(b), b.spec_routed().guest)
@@ -309,27 +311,30 @@ pub open spec fn enters(b0: Block, b: Block) -> bool {
 
 /// Guest `h` is guest `g` as step `a` runs it over one instruction (`step::arm`), not the IRET that
 /// ends a blocked NMI: the one in the guest's interrupt shadow, for its NMI window
-/// (`window_at_entry`).
-pub open spec fn shadow_stepped(g: Guest, h: Guest, a: Armed) -> bool {
+/// (`window_at_entry`), whose bytes hv fetched for it since the last run of processor `at`
+/// (`At::fetched`).
+pub open spec fn shadow_stepped(at: At, g: Guest, h: Guest, a: Armed) -> bool {
     &&& window_at_entry(g) is Shadow
     &&& h == stepping(g)
-    &&& exists|bytes: Seq<u8>| #[trigger] stepping_over(g, bytes, false) == Some(a)
+    &&& exists|bytes: Seq<u8>| #[trigger]
+        at.fetched(g, bytes) && stepping_over(g, bytes, false) == Some(a)
 }
 
-/// What goes in at the next VMRUN of the run from block `b0`, block `b`'s guest with step `armed`, is
-/// exactly what the run's last route left (`block::exit::spec::taken_back`), or its start:
+/// What goes in at the next VMRUN of the run from block `b0` on processor `at`, block `b`'s guest
+/// with step `armed`, is exactly what the run's last route left (`block::exit::spec::taken_back`), or
+/// its start:
 /// - without a step, the guest at the entry, once a pending #DB is taken (`enters`);
 /// - with the exit pipeline's step over an IRET, that step and the guest that the pipeline left
 ///   (`Route::Step`);
 /// - with a step of the run's own, the guest at the entry as it steps (`shadow_stepped`).
-pub open spec fn goes_in(b0: Block, b: Block, armed: Option<Armed>) -> bool {
+pub open spec fn goes_in(at: At, b0: Block, b: Block, armed: Option<Armed>) -> bool {
     let t = b.spec_routed();
     match armed {
         None => enters(b0, b),
         Some(a) => {
             ||| t.end is Routed && t.route == Route::Step(a) && b.guest() == t.guest
             ||| exists|h: Block| #[trigger]
-                enters(b0, h) && h.spec_routed() == t && shadow_stepped(h.guest(), b.guest(), a)
+                enters(b0, h) && h.spec_routed() == t && shadow_stepped(at, h.guest(), b.guest(), a)
         },
     }
 }

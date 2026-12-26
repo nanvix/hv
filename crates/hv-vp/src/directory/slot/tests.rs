@@ -221,7 +221,7 @@ fn vector_2_asserts_and_takes_the_nmi() {
         Tracked::assume_new(),
     );
     assert_eq!(s[0].events(), none);
-    s[0].give(Injection::Nmi, Tracked::assume_new());
+    s[0].give(Injection::Nmi, Tracked::assume_new(), Tracked::assume_new());
     assert_eq!(s[0].events(), nmi, "as a dispatch gives it");
     s[0].take(
         Injection::Interrupt { vector: 2 },
