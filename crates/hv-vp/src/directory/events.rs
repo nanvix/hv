@@ -47,8 +47,9 @@ mod tests;
 
 #[cfg(verus_only)]
 use proofs::{
-    lemma_cleared, lemma_collected, lemma_count_full, lemma_count_grown, lemma_events_grown,
-    lemma_grown_same, lemma_grown_trans, lemma_highest, lemma_none, lemma_took, lemma_within_order,
+    lemma_after_trans, lemma_cleared, lemma_collected, lemma_count_full, lemma_count_grown,
+    lemma_events_grown, lemma_grown_same, lemma_grown_trans, lemma_highest, lemma_none, lemma_took,
+    lemma_within_order,
 };
 use protocol::EventProtocol;
 #[cfg(verus_only)]
@@ -665,6 +666,7 @@ impl EventWords {
             final(seal).value() == (Seal::Open { clears: old(seal).value()->clears + 1 }),
             r@.0.instance_id() == self.instance_id(),
             took(r@.0, r@.1, v),
+            r@.1.value().clears == final(seal).value()->clears,
             prev.value().clears == old(seal).value()->clears ==> prev.value().events.subset_of(
                 r@.0.value().events,
             ),
@@ -859,6 +861,7 @@ impl EventWords {
             standing(r.1@.0.value()),
             standing(r.1@.1.value()),
             prev@ matches Some(p) ==> after(p, r.1@.0),
+            after(r.1@.0, r.1@.1),
     {
         proof {
             use_type_invariant(self);
@@ -893,21 +896,26 @@ impl EventWords {
             assert(values@[0] == v0 && values@[1] == v1 && values@[2] == v2 && values@[3] == v3
                 && values@[4] == v4);
             lemma_collected(e0, e1, e2, e3, e4, values@);
+            lemma_after_trans(e0, e1, e2);
+            lemma_after_trans(e0, e2, e3);
+            lemma_after_trans(e0, e3, e4);
         }
         (values, Tracked((e0, e4)))
     }
 
-    /// The words as they all were at one time, which it reads every word at least twice to find:
-    /// the values, and the history's entry for that time, which stands for its events. Other CPUs
-    /// set bits while it reads, so it reads every word again until two reads agree. No write clears
-    /// bits meanwhile, as the words' seal, `seal`, is open, and only its holder clears any: so a
-    /// read that differs from the one before found more bits, and if `COLLECTS` reads come to pass,
-    /// the words hold every bit.
-    pub fn snapshot(&self, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r: (
-        [u64; WORDS],
-        Tracked<Entry>,
-    ))
+    /// The words as they all were at one time, after the history's entry `prev`, if any, which it
+    /// reads every word at least twice to find: the values, and the history's entry for that time,
+    /// which stands for its events. Other CPUs set bits while it reads, so it reads every word again
+    /// until two reads agree. No write clears bits meanwhile, as the words' seal, `seal`, is open,
+    /// and only its holder clears any: so a read that differs from the one before found more bits,
+    /// and if `COLLECTS` reads come to pass, the words hold every bit.
+    pub fn snapshot(
+        &self,
+        prev: Tracked<Option<Entry>>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
+    ) -> (r: ([u64; WORDS], Tracked<Entry>))
         requires
+            prev@ matches Some(p) ==> p.instance_id() == self.instance_id(),
             seal.instance_id() == self.instance_id(),
             seal.value() is Open,
         ensures
@@ -915,9 +923,16 @@ impl EventWords {
             standing(r.1@.value()),
             r.1@.value().words == r.0@,
             r.1@.value().clears == seal.value()->clears,
+            prev@ matches Some(p) ==> after(p, r.1@),
     {
-        let (mut last, Tracked(ends)) = self.collect(Tracked(None), Tracked(seal));
+        let ghost first = prev@;
+        let (mut last, Tracked(ends)) = self.collect(prev, Tracked(seal));
         let tracked mut end = ends.1;
+        proof {
+            if let Some(p) = first {
+                lemma_after_trans(p, ends.0, end);
+            }
+        }
         let mut k: u64 = 1;
         while k < COLLECTS
             invariant
@@ -929,6 +944,8 @@ impl EventWords {
                 standing(end.value()),
                 grown(last@, end.value().words),
                 count(last@) >= k - 1,
+                first == prev@,
+                first matches Some(p) ==> after(p, end),
             decreases COLLECTS - k,
         {
             let (next, Tracked(ends)) = self.collect(Tracked(Some(end)), Tracked(seal));
@@ -945,6 +962,10 @@ impl EventWords {
             }
             proof {
                 lemma_count_grown(last@, next@);
+                lemma_after_trans(end, ends.0, ends.1);
+                if let Some(p) = first {
+                    lemma_after_trans(p, end, ends.1);
+                }
                 end = ends.1;
             }
             last = next;
@@ -961,6 +982,34 @@ impl EventWords {
             lemma_grown_same(last@, end.value().words);
         }
         (last, Tracked(end))
+    }
+
+    /// Reads every word once, after the history's entry `prev`, as a second look at the words that
+    /// a write left as `prev`: the values, and the entry for the last read, whose words hold them.
+    /// No write clears bits meanwhile, as the words' seal, `seal`, is open, so if none did since
+    /// `prev`, the values hold its words too.
+    pub fn reread(&self, prev: Tracked<Entry>, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r:
+        ([u64; WORDS], Tracked<Entry>))
+        requires
+            prev@.instance_id() == self.instance_id(),
+            seal.instance_id() == self.instance_id(),
+            seal.value() is Open,
+        ensures
+            r.1@.instance_id() == self.instance_id(),
+            standing(r.1@.value()),
+            r.1@.value().clears == seal.value()->clears,
+            grown(r.0@, r.1@.value().words),
+            prev@.value().clears == seal.value()->clears ==> grown(prev@.value().words, r.0@),
+    {
+        let ghost p = prev@;
+        let Tracked(prev) = prev;
+        let (values, Tracked(ends)) = self.collect(Tracked(Some(prev)), Tracked(seal));
+        proof {
+            if p.value().clears == seal.value()->clears {
+                lemma_grown_trans(p.value().words, ends.0.value().words, values@);
+            }
+        }
+        (values, Tracked(ends.1))
     }
 }
 

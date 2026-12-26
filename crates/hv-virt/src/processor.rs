@@ -13,7 +13,7 @@ use vstd::prelude::*;
 use crate::block::ControlBlock;
 #[cfg(verus_only)]
 use crate::block::spec::{
-    IA32_CSTAR, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_SPEC_CTRL, Placement, controls_wf,
+    IA32_CSTAR, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_SPEC_CTRL, IA32_XSS, Placement, controls_wf,
 };
 use crate::caps::Caps;
 #[cfg(verus_only)]
@@ -34,7 +34,7 @@ use crate::guest::spec::{Guest, GuestState, cr0_switch, ran};
 use crate::guest::{Activity, Reg};
 use crate::held::Held;
 #[cfg(verus_only)]
-use crate::held::{same, software};
+use crate::held::{keeps, same, software};
 #[cfg(verus_only)]
 use hv_spec::prim::CpuId;
 
@@ -242,7 +242,9 @@ pub trait Processor {
     /// in its block. So no other guest's value is in it. In IA32_SPEC_CTRL, it's the view's own value.
     proof fn lemma_held(on: Self::On, g: Guest, h: Guest, r: HwReg)
         requires
-            g.regs == h.regs && g.syscall == h.syscall && g.spec_ctrl == h.spec_ctrl,
+            forall|x: Reg| #[trigger] g.reg(x) == h.reg(x),
+            g.syscall == h.syscall,
+            r == HwReg::Msr(IA32_SPEC_CTRL) ==> g.spec_ctrl == h.spec_ctrl,
         ensures
             Self::Block::held(g, r) == Self::Block::held(h, r),
             Self::loads(on, g, r) == Self::loads(on, h, r),
@@ -603,6 +605,9 @@ pub trait Processor {
             final(self).own(old(self), old(block), final(block), info),
             // And on what the CPU held in the registers that hv switches itself (T6, `lemma_passes`).
             final(self).passes(old(self), old(held)@, final(held)@),
+            // It left XCR0 as it found it, since XSETBV exits, and IA32_XSS where its writes exit
+            // by the block's filter (T3).
+            keeps(old(held)@, final(held)@, (old(block).guest().filter.msr)(IA32_XSS, true)),
     ;
 
     /// What the last `enter` gave up that hv acts on all the same (`gave_up_on`). The caller gives an

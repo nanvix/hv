@@ -30,7 +30,15 @@ impl Filter {
     ///   which a unit test checks (`the_bits_sit_where_the_processor_reads_them`);
     /// - the filter's references to the bitmaps are `'static`, so nothing changes them any more.
     pub open(crate) spec fn in_memory(&self, pm: PhysMem) -> bool {
-        holds(pm, self.io_pa(), self.io@) && holds(pm, self.msr_pa(), self.msr@)
+        holds(pm, self.io_pa(), self.io@) && self.msr_in_memory(pm)
+    }
+
+    /// Physical memory `pm`, as the processor reads it, holds the filter's MSR bitmap at its
+    /// address (`in_memory`). Some memory does, whatever the bitmaps have
+    /// (`proofs::lookup::lemma_msr_held`), so what's said of every such memory is said of the
+    /// processor's.
+    pub open(crate) spec fn msr_in_memory(&self, pm: PhysMem) -> bool {
+        holds(pm, self.msr_pa(), self.msr@)
     }
 
     /// Controls `c` name the filter's bitmaps, each where the processor looks for it (§27.6.4,

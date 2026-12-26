@@ -56,6 +56,10 @@ impl<const SVM: bool> ControlBlock for Block<SVM> {
         }
     }
 
+    fn syscall_in_block() -> bool {
+        SVM
+    }
+
     fn reg(&self, r: Reg) -> u64 {
         self.regs.iter().find(|e| e.0 == r).map_or(0, |e| e.1)
     }

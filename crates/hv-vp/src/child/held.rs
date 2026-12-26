@@ -20,7 +20,9 @@ use crate::directory::events::protocol::EventProtocol;
 #[cfg(verus_keep_ghost)]
 use crate::directory::events::protocol::Seal;
 #[cfg(verus_keep_ghost)]
-use crate::directory::events::spec::{gave, reports, shows, standing, took, vector_of};
+use crate::directory::events::spec::{
+    covers, gave, has, reports, shows, standing, took, vector_of,
+};
 use crate::directory::ipi::Trace;
 #[cfg(verus_keep_ghost)]
 use crate::directory::ipi::spec::reported;
@@ -146,11 +148,16 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
     }
 
     /// The events asserted for the bus's VP, read with the seal of its slot's event words that
-    /// `last` holds, and the history's entry for the time they were so (`Slot::snapshot`).
+    /// `last` holds, and the history's entry for the time they were so, with every event of an
+    /// earlier entry, `prev`, from which no write cleared bits (`Slot::snapshot`).
     // Plain builds erase `last`, which only ghost code reads.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
-    pub fn snapshot(&self, last: &Tracked<Last>) -> (r: (Events, Tracked<Entry>))
+    pub fn snapshot(&self, prev: Tracked<Option<Entry>>, last: &Tracked<Last>) -> (r: (
+        Events,
+        Tracked<Entry>,
+    ))
         requires
+            prev@ matches Some(p) ==> p.instance_id() == self.events_id(),
             self.of_side(last@),
         ensures
             r.1@.instance_id() == self.events_id(),
@@ -158,11 +165,38 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             r.1@.value().clears == last@.words.value()->clears,
             reports(r.1@.value().words, r.0.nmi, r.0.interrupt),
             shows(r.1@.value(), r.0.nmi, r.0.interrupt),
+            prev@ matches Some(p) ==> standing(p.value()) && p.value().clears
+                == last@.words.value()->clears ==> p.value().events.subset_of(r.1@.value().events),
     {
         proof {
             use_type_invariant(self);
         }
-        self.bus.slot().0.snapshot(Tracked(&last.borrow().words))
+        self.bus.slot().0.snapshot(prev, Tracked(&last.borrow().words))
+    }
+
+    /// A second look at the events asserted for the bus's VP, after `prev`, the entry that a take
+    /// left, with the seal that `last` holds, and the entry for its last read (`Slot::reread`).
+    // Plain builds erase `last`, which only ghost code reads.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn reread(&self, prev: Tracked<Entry>, last: &Tracked<Last>) -> (r: (
+        Events,
+        Tracked<Entry>,
+    ))
+        requires
+            prev@.instance_id() == self.events_id(),
+            self.of_side(last@),
+        ensures
+            r.1@.instance_id() == self.events_id(),
+            standing(r.1@.value()),
+            r.1@.value().clears == last@.words.value()->clears,
+            has(r.1@.value(), r.0.nmi, r.0.interrupt),
+            standing(prev@.value()) && prev@.value().clears == last@.words.value()->clears
+                ==> covers(prev@.value(), r.0.nmi, r.0.interrupt),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.slot().0.reread(prev, Tracked(&last.borrow().words))
     }
 
     /// Takes `e`, an NMI or an external interrupt, from the bus's VP's events, with the seal that
@@ -185,6 +219,7 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             }),
             r@.0.instance_id() == self.events_id(),
             took(r@.0, r@.1, vector_of(e)),
+            r@.1.value().clears == final(last)@.words.value()->clears,
             planned@.value().clears == old(last)@.words.value()->clears
                 ==> planned@.value().events.subset_of(r@.0.value().events),
     {

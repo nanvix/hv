@@ -12,6 +12,8 @@
 
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::regs::Reg as HwReg;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::Activity;
@@ -31,9 +33,13 @@ use crate::child::steps::Steps;
 use crate::child::steps::{Phase, Point};
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
-use crate::switch::held::{Switched, switched_in, switched_out};
+use crate::switch::IA32_XSS;
 #[cfg(verus_keep_ghost)]
-use crate::switch::spec::header_ok;
+use crate::switch::held::{Switched, due, stands, switched_in};
+#[cfg(verus_keep_ghost)]
+use crate::switch::proofs::lemma_switched_msrs;
+#[cfg(verus_keep_ghost)]
+use crate::switch::spec::{header_ok, software_switched};
 #[cfg(verus_keep_ghost)]
 use crate::vps::regs::spec::area;
 
@@ -68,7 +74,7 @@ impl<B: ControlBlock> Ran<B> {
         &&& saved(self.end, self.shown, self.left, self.lost)
         &&& stop == reported(self.stop, self.lost)
         &&& switched_in(start, self.steps.first().rec, self.had)
-        &&& switched_out(self.end, self.shown, self.has)
+        &&& stands(self.shown, self.has)
     }
 
     /// It's a dispatch's run from record `start`, with the PIC's vector `pic` in the run page, which
@@ -111,7 +117,7 @@ impl<B: ControlBlock> Ran<B> {
             loaded(start, first),
             saved(end, shown, left, lost),
             switched_in(start, first, had),
-            switched_out(end, shown, has),
+            stands(shown, has),
         ensures
             r.of(start, pic, reported(stop, lost), untaken, left),
             r.steps == steps && r.end == end && r.stop == stop,
@@ -213,6 +219,22 @@ pub(crate) proof fn lemma_loaded<B: ControlBlock>(a: Record<B>, b: Record<B>)
         loaded(a, b),
 {
     reveal(loaded);
+}
+
+/// Once the host switched the VP in, from record `a`, which it left as `b` (`switched_in`), the CPU
+/// holds the XCR0 and the IA32_XSS that the record has.
+pub(crate) proof fn lemma_current<B: ControlBlock>(a: Record<B>, b: Record<B>, held: Held)
+    requires
+        loaded(a, b),
+        switched_in(a, b, held),
+    ensures
+        Switched::of(held, b).current(),
+{
+    reveal(loaded);
+    let xss = HwReg::Msr(IA32_XSS);
+    lemma_switched_msrs();
+    assert(software_switched::<B>(xss));
+    assert(held.at(HwReg::Xcr0) == due(a, HwReg::Xcr0) && held.at(xss) == due(a, xss));
 }
 
 /// The record that a run's end saved (`saved`) may name another CPU.
