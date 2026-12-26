@@ -133,8 +133,10 @@ pub open spec fn scan_ran(
 /// (`hv_spec::abi::vmcall_return`).
 pub open spec fn encodes(ret: Return, rcx: u64, outcome: Outcome) -> bool {
     match ret {
-        Return::Complete { rax, fast_out: None } => outcome.status matches Some(st) && rax
-            == abi::result_value(st, outcome.reps),
+        Return::Complete { rax } => outcome.status matches Some(st) && rax == abi::result_value(
+            st,
+            outcome.reps,
+        ),
         Return::Continue { rcx: next } => outcome.status is None && next == abi::control_word(
             abi::code(rcx as nat),
             abi::fast(rcx as nat),
@@ -356,7 +358,7 @@ pub open spec fn copied<H: RootPages>(
 /// past the VMCALL for a completed call, RCX alone for a continued one.
 pub open spec fn applied(regs: Regs, ret: Return, len: nat) -> Regs {
     match ret {
-        Return::Complete { rax, .. } => abi::past_vmcall(regs, len).insert(
+        Return::Complete { rax } => abi::past_vmcall(regs, len).insert(
             abi::reg(register_name::RAX),
             rax as int,
         ),

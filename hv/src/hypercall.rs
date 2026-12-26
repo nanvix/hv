@@ -438,24 +438,23 @@ fn call<K: RootBackend, T: Table>(
     components.release();
     match ret {
         Return::Ud => return Some(exits::raise_ud(block)),
-        Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
+        Return::Complete { rax } => complete(block, len, rax, None),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {
-            let (rax, fast_out) =
-                world::dispatch_vp::<K>(cpu, processor, block, partition, vp, checks);
-            complete(block, len, rax, fast_out);
+            let (rax, rdx) = world::dispatch_vp::<K>(cpu, processor, block, partition, vp, checks);
+            complete(block, len, rax, rdx);
         }
     }
     None
 }
 
-/// Completes the root's VMCALL of `len` bytes in `block`: RAX gets `rax`, RDX and R8 a fast call's
-/// outputs, and RIP moves past the VMCALL.
-fn complete<B: ControlBlock>(block: &mut B, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
+/// Completes the root's VMCALL of `len` bytes in `block`: RAX gets `rax`, RDX the outcome of a
+/// DispatchVp that succeeds, the one output that a call returns in a register, and RIP moves past the
+/// VMCALL. The other general registers stay, R8 among them.
+fn complete<B: ControlBlock>(block: &mut B, len: u8, rax: u64, rdx: Option<u64>) {
     block.set_reg(Reg::Gpr(0), rax);
-    if let Some((rdx, r8)) = fast_out {
+    if let Some(rdx) = rdx {
         block.set_reg(Reg::Gpr(2), rdx);
-        block.set_reg(Reg::Gpr(8), r8);
     }
     exits::complete(block, len);
 }

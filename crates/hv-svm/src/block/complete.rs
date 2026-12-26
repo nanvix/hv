@@ -3,11 +3,10 @@
 
 //! What hv's completion of an intercepted instruction does to a block (V8;
 //! docs/architecture/svm-control-blocks.md, "Exits"): the code mode that decoding the instruction
-//! needs (`Block::mode`); its retirement, as the processor's own would have been
-//! (`Block::complete_insn`); and a fresh ASID at the next entry, where the completion changed what
-//! the guest's TLB may hold (`Block::flush_asid_on_entry`). The hooks also read what the block
-//! holds for them: the filter's decision for an MSR access (`Block::msr_exits`), the bits of
-//! IA32_EFER that the guest may set (`Block::efer_bits`), and its intercepts (`Block::intercepts`).
+//! needs (`Block::mode`), and its retirement, as the processor's own would have been
+//! (`Block::complete_insn`). The hooks also read what the block holds for them: the filter's
+//! decision for an MSR access (`Block::msr_exits`), the bits of IA32_EFER that the guest may set
+//! (`Block::efer_bits`), and its intercepts (`Block::intercepts`).
 
 use hv_hwspec::insn::Mode;
 use hv_virt::block::ControlBlock;
@@ -144,37 +143,6 @@ impl Block {
         self.set_reg(Reg::PendingDebug, pending);
         let nmi_blocked = self.interruptibility().nmi_blocked;
         self.set_blocking(false, nmi_blocked);
-    }
-
-    /// Makes the block's next entry use a fresh ASID, which drops every translation that the
-    /// guest's TLB may hold, global ones included, where an instruction that hv completed would
-    /// have flushed them (hv-hwspec's `svm::cr::flushes_all`), or where the VMM must flush them
-    /// after it changes the guest's paging in the VMCB (`svm::cr::vmm_must_flush`). The run path
-    /// (V10) takes the request.
-    pub fn flush_asid_on_entry(&mut self)
-        ensures
-            final(self).guest() == old(self).guest(),
-            final(self).placement() == old(self).placement(),
-            old(self).canonical() ==> final(self).canonical(),
-            forall|c: hv_virt::caps::Caps| #[trigger]
-                final(self).filter_ok(c) == old(self).filter_ok(c),
-            final(self).asid_flush_requested(),
-    {
-        proof {
-            use_type_invariant(&*self);
-        }
-        self.controls.fresh_asid = true;
-        proof {
-            assert(self.guest().regs =~= old(self).guest().regs);
-        }
-    }
-
-    /// Whether the block's next entry is to use a fresh ASID (`flush_asid_on_entry`).
-    pub fn asid_flush(&self) -> (r: bool)
-        ensures
-            r == self.asid_flush_requested(),
-    {
-        self.controls.fresh_asid
     }
 
     /// Whether the block is a child VP's (`Block::new`): a child's run sets no bit of its

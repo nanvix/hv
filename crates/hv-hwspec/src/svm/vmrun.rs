@@ -19,6 +19,8 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use crate::bits::*;
 #[cfg(verus_only)]
+use crate::regs::Mode;
+#[cfg(verus_only)]
 use crate::svm::caps::*;
 #[cfg(verus_only)]
 use crate::svm::enable::*;
@@ -61,6 +63,17 @@ pub open spec fn long_mode(save: Save) -> bool {
 /// compatibility mode (Table 14-4).
 pub open spec fn mode64(save: Save) -> bool {
     long_mode(save) && attr_l(save.cs.attributes)
+}
+
+/// The mode of guest state `save`.
+pub open spec fn mode(save: Save) -> Mode {
+    if mode64(save) {
+        Mode::Long64
+    } else if long_mode(save) {
+        Mode::Compatibility
+    } else {
+        Mode::Legacy
+    }
 }
 
 /// Whether guest state `save`'s CR3 sets none of the bits that VMRUN requires to be zero

@@ -6,24 +6,35 @@
 //! on another processor (`lemma_own_elsewhere`), and what's due to a guest whose block hv puts back
 //! (`lemma_put_back`).
 
-use hv_hwspec::regs::Reg;
+use hv_hwspec::regs::{Mode, Reg};
+use hv_intrinsics::msr::switched;
+use hv_virt::held::software;
 use vstd::prelude::*;
 
 use super::spec::{
-    Own, bit, covered, due, one_entry, others_keep, put_back, ran, soft, unswitched, waits,
+    Own, bit, covered, due, in_mode, one_entry, others_keep, put_back, ran, soft, unswitched, waits,
 };
 use super::{RegFile, SoftSwitch};
 use crate::vmcs::SOFT_ALL;
 
 verus! {
 
-/// No VM transition loads or overwrites a register that hv-vmx's code switches, whatever the VMCS's
-/// controls: hv-hwspec's `entry_loads` and `exit_overwrites` name none of them. So hv must switch
-/// them itself, and what a guest finds in them, or leaves there, is what the processor holds right
-/// around its run.
+/// No VM transition loads or overwrites a register that hv-vmx's code switches, or one that hv switches
+/// itself (`held::software`), whatever the VMCS's controls: hv-hwspec's `entry_loads` and
+/// `exit_overwrites` name none of them. So hv must switch them itself, and what a guest finds in them,
+/// or leaves there, is what the processor holds right around its run.
 pub proof fn lemma_unswitched()
     ensures
         forall|r: Reg| #[trigger] covered(r) ==> unswitched(r),
+        forall|r: Reg| #[trigger] software(r) ==> unswitched(r),
+{
+}
+
+/// The MSRs that hv switches itself, as a token tells of them (`held::software`), are the ones that
+/// verified code can't write (hv-intrinsics' `msr::switched`).
+pub proof fn lemma_unwritten(msr: u32)
+    ensures
+        switched(msr) == software(Reg::Msr(msr)),
 {
 }
 
@@ -77,11 +88,27 @@ proof fn lemma_due_stays<R: RegFile>(switches: Seq<SoftSwitch<R>>, o: Seq<Own>, 
     }
 }
 
+/// The part of a register that two modes have is the same in either order, and each mode's own is
+/// whole in that mode.
+proof fn lemma_in_modes(a: Mode, b: Mode, r: Reg, x: int)
+    requires
+        0 <= x <= u64::MAX || !(r is Gpr),
+    ensures
+        in_mode(a, r, in_mode(b, r, x)) == in_mode(b, r, in_mode(a, r, x)),
+        in_mode(a, r, in_mode(a, r, x)) == in_mode(a, r, x),
+{
+    let y = x as u64;
+    assert((y & 0xffff_ffff) & 0xffff_ffff == y & 0xffff_ffff) by (bit_vector);
+    assert(0u64 & 0xffff_ffff == 0) by (bit_vector);
+}
+
 /// A guest finds in the registers that hv-vmx's code switches what it left there, however many
 /// entries other guests had in between (T6): guest `g` ran and left `h`, then guest `o[i]` had
 /// entry `i`, for each `i`, and then the first guest ran again. `switches` are the processor's,
-/// after the first run and after each of these entries, `before` is the one before them, and `after`
-/// the one after them.
+/// after the first run and after each of these entries, `before` is the one before them, and
+/// `after` the one after them. Of a general register, this speaks of the bits that the guest's mode
+/// had as it exited and has as it enters again: all that it has, unless hv changed its mode in
+/// between, as when it completes a MOV to CR0 that turns on IA-32e mode.
 pub proof fn lemma_own_again<R: RegFile>(
     before: SoftSwitch<R>,
     switches: Seq<SoftSwitch<R>>,
@@ -106,20 +133,29 @@ pub proof fn lemma_own_again<R: RegFile>(
         ran(switches.last(), h, after, again),
     ensures
         forall|r: Reg|
-            covered(r) ==> #[trigger] (after.runs().last().found)(r) == (
-            switches[0].runs().last().left)(r),
+            covered(r) ==> in_mode(
+                switches[0].runs().last().exited_in,
+                r,
+                #[trigger] (after.runs().last().found)(r),
+            ) == in_mode(after.runs().last().entered_in(), r, (switches[0].runs().last().left)(r)),
 {
     reveal(ran);
     lemma_due_stays(switches, o, p, h);
-    assert forall|r: Reg| covered(r) implies #[trigger] (after.runs().last().found)(r) == (
-    switches[0].runs().last().left)(r) by {
+    let (first, second) = (switches[0].runs().last(), after.runs().last());
+    assert forall|r: Reg| covered(r) implies in_mode(
+        first.exited_in,
+        r,
+        #[trigger] (second.found)(r),
+    ) == in_mode(second.entered_in(), r, (first.left)(r)) by {
         assert(due(switches.last(), h, r) == due(switches[0], h, r));
+        lemma_in_modes(first.exited_in, second.entered_in(), r, due(switches[0], h, r));
     }
 }
 
-/// A child finds in the same registers what it left there, though it runs next on another processor
-/// (T6): it ran on the processor of `here` and left `h`, and then it runs on the one of `there`,
-/// whatever ran on either in between. The two processors fix the same of DR6's bits.
+/// A child finds in the same registers what it left there, on the same bits, though it runs next on
+/// another processor (T6): it ran on the processor of `here` and left `h`, and then it runs on the
+/// one of `there`, whatever ran on either in between. The two processors fix the same of DR6's
+/// bits.
 pub proof fn lemma_own_elsewhere<R: RegFile>(
     here: [SoftSwitch<R>; 2],
     there: [SoftSwitch<R>; 2],
@@ -134,10 +170,21 @@ pub proof fn lemma_own_elsewhere<R: RegFile>(
         forall|v: u64| #[trigger] there[0].loaded(Reg::Dr(6), v) == here[1].loaded(Reg::Dr(6), v),
     ensures
         forall|r: Reg|
-            covered(r) ==> #[trigger] (there[1].runs().last().found)(r) == (
-            here[1].runs().last().left)(r),
+            covered(r) ==> in_mode(
+                here[1].runs().last().exited_in,
+                r,
+                #[trigger] (there[1].runs().last().found)(r),
+            ) == in_mode(there[1].runs().last().entered_in(), r, (here[1].runs().last().left)(r)),
 {
     reveal(ran);
+    let (first, second) = (here[1].runs().last(), there[1].runs().last());
+    assert forall|r: Reg| covered(r) implies in_mode(
+        first.exited_in,
+        r,
+        #[trigger] (second.found)(r),
+    ) == in_mode(second.entered_in(), r, (first.left)(r)) by {
+        lemma_in_modes(first.exited_in, second.entered_in(), r, due(here[1], h, r));
+    }
 }
 
 /// Nothing was done: the same is still due to the guest.

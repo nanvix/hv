@@ -76,7 +76,7 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.vmcs.unchecked.cr4_mask == old.vmcs.unchecked.cr4_mask
     &&& new.vmcs.unchecked.cr4_read_shadow == old.vmcs.unchecked.cr4_read_shadow
     &&& new.vmcs.unchecked.tsc_offset == old.vmcs.unchecked.tsc_offset
-    &&& new.filter == old.filter && new.timer == old.timer
+    &&& new.filter == old.filter && new.timer == old.timer && new.spec_ctrl == old.spec_ctrl
     &&& new.nested_root == old.nested_root && new.vp_tag == old.vp_tag
     &&& new.cpu == old.cpu && new.launched == old.launched && new.child == old.child
     &&& new.vmcs.soft_set == match soft_name(r) {
@@ -261,6 +261,7 @@ impl Block {
         Guest {
             regs: Map::new(regs(), |r: Reg| self.reg_view(r)),
             syscall: None,
+            spec_ctrl: self.spec_ctrl,
             activity: view::activity(g.activity),
             shadow: view::shadow(g.interruptibility),
             nmi_blocked: view::nmi_blocked(g.interruptibility),

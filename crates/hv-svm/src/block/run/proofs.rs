@@ -9,7 +9,7 @@
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
+use hv_hwspec::svm::exit::save_defined;
 use hv_hwspec::svm::state::{compared, rflags_held};
 use hv_hwspec::svm::vmrun::vmrun_checks_pass;
 use hv_intrinsics::svm::Switch;
@@ -22,43 +22,56 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use super::Prepared;
+use super::regs::proofs::lemma_advanced;
+use super::regs::{adjusts, ran_on_own};
 use super::spec::{
-    Entry, alike, entry, made, passes, rflags_kept, run_frame, same, settled, settled_rflags,
-    settled_segment, switched,
+    Entry, adjusted_kept, alike, beside_kept, entered_from, entry, made, passes, run_frame, same,
+    settled, settled_rflags, settled_segment, switched,
 };
-use crate::asid::proofs::lemma_tlb_control;
+use crate::asid::proofs::{lemma_must_flush, lemma_tlb_control};
+use crate::asid::spec::must_flush;
 use crate::asid::{Assigned, Slot};
 use crate::block::entry::proofs::{lemma_apic_unvirtualized_at_vmrun, lemma_composed_checks};
 use crate::block::entry::spec::{
-    apic_unvirtualized, composed, controls_ok, entered, rflags_fixed, valid, vm_ok,
+    apic_unvirtualized, at_vmrun, composed, controls_ok, entered, rflags_fixed, valid, vm_ok,
 };
-use crate::block::spec::canonical_save;
-use crate::block::{Block, DEBUGCTL_BTF};
-use crate::cpu::Cpu;
+use crate::block::spec::{canonical_save, joined, number, segment, with_dpl};
+use crate::block::{Block, DEBUGCTL_BTF, SVME};
+use crate::cpu::spec::moves_spec_ctrl;
+use crate::cpu::{Cpu, Vmrun};
 use crate::step::spec::vectors;
-use crate::view::spec::{form, normalized, segment_reg};
+use crate::view::spec::{attributes, form, normalized, reserved, segment_reg};
 use crate::vmcb::spec::zero;
 use crate::vmcb::{Control, Save, Vmcb};
 
 verus! {
 
 /// What a run keeps of block `a`, which holds `b` after it (`Block::run`): only the VMCB changed,
-/// within `run_frame`, and the general registers and DR0 to DR3 beside it. #VMEXIT keeps the TSC
-/// offset, nCR3, the maps' addresses, and the other controls that `exited` reads, after a shutdown
-/// too (`switch_frame`, `shutdown_frame`).
+/// within `run_frame`, the general registers and DR0 to DR3 beside it, and which paging registers
+/// its ASID suits, now the ones that the guest left. #VMEXIT keeps the TSC offset, nCR3, the maps'
+/// addresses, and the other controls that `exited` reads, after a shutdown too (`switch_frame`,
+/// `shutdown_frame`).
 pub(super) proof fn lemma_run_kept(a: Block, b: Block)
     requires
-        b == (Block { perm: b.perm, gprs: b.gprs, dr: b.dr, ..a }),
+        b == (Block { perm: b.perm, gprs: b.gprs, dr: b.dr, asid: b.asid, ..a }),
         run_frame(a.page(), b.page()),
+        save_defined(b.page().control.exit_code) ==> b.asid_suits(),
     ensures
-        b.guest() == (Guest { regs: b.guest().regs, syscall: b.guest().syscall, ..a.guest() }),
+        b.guest() == (Guest {
+            regs: b.guest().regs,
+            syscall: b.guest().syscall,
+            spec_ctrl: b.guest().spec_ctrl,
+            ..a.guest()
+        }),
         b.guest().reg(Reg::DebugCtl) == a.guest().reg(Reg::DebugCtl),
+        beside_kept(a.guest(), b.guest()),
         b.placement() == a.placement(),
         forall|c: Caps| #[trigger] b.filter_ok(c) == a.filter_ok(c),
-        a.canonical() && b.page().control.exit_code != VMEXIT_SHUTDOWN ==> b.exited(),
+        a.canonical() && save_defined(b.page().control.exit_code) ==> b.exited(),
 {
     lemma_reg(b, Reg::DebugCtl);
     lemma_reg(a, Reg::DebugCtl);
+    lemma_beside_kept(a, b);
     let (x, y) = (a.page()@, b.page()@);
     assert(y.control.tsc_offset == x.control.tsc_offset);
     assert(y.control.nested_cr3 == x.control.nested_cr3);
@@ -67,6 +80,99 @@ pub(super) proof fn lemma_run_kept(a: Block, b: Block)
     assert(y.control.nested_control == x.control.nested_control);
     assert(y.control.virtualization_extensions == x.control.virtualization_extensions);
     assert(y.control.vmcb_clean == x.control.vmcb_clean);
+}
+
+/// Block `b`, which differs from block `a` only in its VMCB, its general registers, DR0 to DR3, and
+/// its ASID, has what `a` has of the view beside these (`spec::beside_kept`).
+proof fn lemma_beside_kept(a: Block, b: Block)
+    requires
+        b == (Block { perm: b.perm, gprs: b.gprs, dr: b.dr, asid: b.asid, ..a }),
+    ensures
+        beside_kept(a.guest(), b.guest()),
+{
+    let (s, t) = (a.page().save, b.page().save);
+    lemma_reg(a, Reg::PendingDebug);
+    lemma_reg(b, Reg::PendingDebug);
+    lemma_reg(a, Reg::Efer);
+    lemma_reg(b, Reg::Efer);
+    let (x, y, k) = (
+        s.efer,
+        t.efer,
+        if a.svme {
+            SVME
+        } else {
+            0
+        },
+    );
+    assert(((x & !0x1000u64) | k) & 0x1000 == ((y & !0x1000u64) | k) & 0x1000) by (bit_vector);
+    lemma_reg(a, Reg::SysenterCs);
+    lemma_reg(b, Reg::SysenterCs);
+    let (h, x, y) = (a.sysenter_cs_high as u64, s.sysenter_cs, t.sysenter_cs);
+    assert(((h << 16) | (x & 0xffff)) >> 16 == ((h << 16) | (y & 0xffff)) >> 16) by (bit_vector);
+    lemma_reg(a, Reg::SysenterEsp);
+    lemma_reg(b, Reg::SysenterEsp);
+    lemma_joined_high(a.sysenter_esp_high as u64, s.sysenter_esp, t.sysenter_esp);
+    lemma_reg(a, Reg::SysenterEip);
+    lemma_reg(b, Reg::SysenterEip);
+    lemma_joined_high(a.sysenter_eip_high as u64, s.sysenter_eip, t.sysenter_eip);
+    assert forall|n: Name| #[trigger]
+        reserved(b.guest().reg(Reg::Attributes(n))) == reserved(
+            a.guest().reg(Reg::Attributes(n)),
+        ) by {
+        lemma_reg(a, Reg::Attributes(n));
+        lemma_reg(b, Reg::Attributes(n));
+        let r = a.reserved[number(n)] as u64;
+        lemma_reserved(segment(s, n).attributes as u64, r, s.cpl as u64);
+        lemma_reserved(segment(t, n).attributes as u64, r, t.cpl as u64);
+    }
+}
+
+/// The upper bits of SYSENTER_ESP or SYSENTER_EIP in the view don't depend on the VMCB's field.
+proof fn lemma_joined_high(h: u64, x: u64, y: u64)
+    ensures
+        joined(h, x) >> 32 == joined(h, y) >> 32,
+{
+    assert(((h << 32) | (x & 0xffff_ffff)) >> 32 == ((h << 32) | (y & 0xffff_ffff)) >> 32)
+        by (bit_vector);
+}
+
+/// Bits 11:8 of a segment's attributes in the view are the block's, `r`, whatever the VMCB has of
+/// them, `v`, and whatever SS's DPL is, `cpl`.
+proof fn lemma_reserved(v: u64, r: u64, cpl: u64)
+    ensures
+        reserved(attributes(v, r)) == r & 0xf,
+        reserved(with_dpl(attributes(v, r), cpl)) == r & 0xf,
+{
+    let a = attributes(v, r);
+    assert((((v & 0xff) | ((v & 0xf00) << 4) | ((r & 0xf) << 8)) >> 8) & 0xf == r & 0xf)
+        by (bit_vector);
+    assert((((a & !0x60u64) | ((cpl & 3) << 5)) >> 8) & 0xf == (a >> 8) & 0xf) by (bit_vector);
+}
+
+/// The VMRUN of a block `b` that hv prepared as `p` says, which left `a` and whose record is `v`
+/// (`Block::run`), entered the block that hv composed it from, with the step's intercepts that `p`
+/// has, and `a` holds the control area that the VMRUN's exit left.
+pub proof fn lemma_entered_from(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch, a: Block, v: Vmrun)
+    requires
+        p.of(cpu, b, s),
+        v.guest() == p.taken.guest(),
+        ran_on_own(cpu.on(), b, a, v),
+    ensures
+        entered_from(v, p.taken, p.armed),
+        v.taken().vmcb.control == a.page()@.control,
+{
+    reveal(Prepared::of);
+    reveal(ran_on_own);
+    reveal(entered_from);
+    let (caps, r) = (cpu.spec_caps(), p.permit.given()->0);
+    assert(v.given().vmcb == at_vmrun(
+        caps@,
+        p.taken,
+        caps.spec_invlpgb(),
+        vectors(p.armed),
+        r.asid,
+        r.tlb_control,
+    ));
 }
 
 /// The trampoline's switch for a run (`switched`) stays the same where the block changes neither whose
@@ -87,7 +193,8 @@ pub proof fn lemma_switched(cpu: Cpu, taken: Block, b: Block, armed: bool)
 /// A VMRUN of block `b` on processor `cpu` is prepared (`Prepared::of`) with `r`, which the
 /// processor's pool gave for it, once hv composed it from `before`, which left `p.taken`
 /// (`Block::compose`), filled the trampoline's switch `s` (`Block::prepare_switch`), and wrote the
-/// RIP and the next RIP that it enters with, which left `b` (`Block::advance_for_injection`).
+/// RIP and the next RIP that it enters with, which left `b` (`Block::advance_for_injection`). RIP is
+/// the only register of the guest that this changes.
 pub proof fn lemma_prepared(
     p: Prepared<'_>,
     cpu: Cpu,
@@ -132,12 +239,15 @@ pub proof fn lemma_prepared(
         }),
         r.tlb_control == cpu.spec_asids().spec_tlb_control(),
         r.generation == cpu.spec_asids().spec_generation(),
+        b.virtualizes_spec_ctrl() == moves_spec_ctrl(cpu.spec_caps()@),
         s == switched(cpu, b, p.armed),
         s.guest_debugctl & !DEBUGCTL_BTF == 0 && (p.armed ==> !s.debugctl),
     ensures
         p.of(cpu, b, s),
+        adjusts(p.taken.guest(), b.guest()),
 {
     reveal(Prepared::of);
+    lemma_advanced(p.taken.guest(), entered(cpu.spec_caps()@, p.taken).save.rip);
 }
 
 /// T8 at the VMRUN: each that hv prepared (`Prepared::of`), as all of `Block::run_raw`'s are,
@@ -193,7 +303,7 @@ pub proof fn lemma_same(a: Block, b: Block)
         a.page() == b.page(),
         a.guest() == b.guest(),
         a.placement() == b.placement(),
-        a.canonical() == b.canonical(),
+        b.canonical() ==> a.canonical(),
         forall|c: Caps| #[trigger] a.filter_ok(c) == b.filter_ok(c),
         forall|caps: SvmCaps| #[trigger] entered(caps, a) == entered(caps, b),
         forall|caps: SvmCaps| #[trigger] valid(caps, a) == valid(caps, b),
@@ -205,7 +315,6 @@ pub proof fn lemma_same(a: Block, b: Block)
         a.spec_ctrl_view() == b.spec_ctrl_view(),
         a.spec_ctrl_bits() == b.spec_ctrl_bits(),
         a.virtualizes_spec_ctrl() == b.virtualizes_spec_ctrl(),
-        a.asid_flush_requested() == b.asid_flush_requested(),
 {
     lemma_alike(a, b);
 }
@@ -215,6 +324,7 @@ pub proof fn lemma_same_of(a: Block, b: Block)
     requires
         alike(a, b),
         a.page().reserved_6e8 == b.page().reserved_6e8,
+        b.asid_suits() ==> a.asid_suits(),
     ensures
         same(a, b),
 {
@@ -222,7 +332,8 @@ pub proof fn lemma_same_of(a: Block, b: Block)
 
 /// Blocks that hold the same state but, maybe, the bytes after the VMCB's state-save area
 /// (`spec::alike`) read the same in every view but the canonical form, which asks those bytes to
-/// be 0: one of them that holds 0 there is canonical where the other is.
+/// be 0, and the block's ASID to suit the guest: one of them for which both hold is canonical where
+/// the other is.
 pub proof fn lemma_alike(a: Block, b: Block)
     requires
         alike(a, b),
@@ -230,7 +341,7 @@ pub proof fn lemma_alike(a: Block, b: Block)
         a.page()@ == b.page()@,
         a.guest() == b.guest(),
         a.placement() == b.placement(),
-        b.canonical() && zero(a.page().reserved_6e8@) ==> a.canonical(),
+        b.canonical() && zero(a.page().reserved_6e8@) && a.asid_suits() ==> a.canonical(),
         forall|c: Caps| #[trigger] a.filter_ok(c) == b.filter_ok(c),
         forall|caps: SvmCaps| #[trigger] entered(caps, a) == entered(caps, b),
         forall|caps: SvmCaps| #[trigger] valid(caps, a) == valid(caps, b),
@@ -242,7 +353,6 @@ pub proof fn lemma_alike(a: Block, b: Block)
         a.spec_ctrl_view() == b.spec_ctrl_view(),
         a.spec_ctrl_bits() == b.spec_ctrl_bits(),
         a.virtualizes_spec_ctrl() == b.virtualizes_spec_ctrl(),
-        a.asid_flush_requested() == b.asid_flush_requested(),
 {
     assert(forall|r: Reg| #[trigger] a.reg_view(r) == b.reg_view(r));
     assert(a.guest().regs =~= b.guest().regs);
@@ -303,15 +413,14 @@ pub proof fn lemma_settled_rflags(x: u64, cr0: u64, efer: u64)
 }
 
 /// Settling the state-save area that a run left in block `b` (`Block::settle`), which gives `a`,
-/// keeps RIP, DR6, and RFLAGS (`spec::rflags_kept`), of which `regs::settles` doesn't speak: hv-svm
-/// changes them itself around a run, but not there.
-pub proof fn lemma_settled_adjusted(b: Block, a: Block)
+/// keeps what hv-svm changes itself around a run (`spec::adjusted_kept`), of which `regs::settles`
+/// doesn't speak.
+pub(super) proof fn lemma_settled_adjusted(b: Block, a: Block)
     requires
         a.page().save == settled(b.page().save),
+        a == (Block { perm: a.perm, ..b }),
     ensures
-        a.guest().reg(Reg::Rip) == b.guest().reg(Reg::Rip),
-        a.guest().reg(Reg::Dr6) == b.guest().reg(Reg::Dr6),
-        rflags_kept(b.page().save, a.guest().reg(Reg::Rflags)),
+        adjusted_kept(b, a.guest()),
 {
     let s = b.page().save;
     lemma_settled_rflags(s.rflags, s.cr0, s.efer);
@@ -320,6 +429,27 @@ pub proof fn lemma_settled_adjusted(b: Block, a: Block)
     lemma_reg(a, Reg::Dr6);
     lemma_reg(b, Reg::Dr6);
     lemma_reg(a, Reg::Rflags);
+    lemma_beside_kept(b, a);
+}
+
+/// Settling the state-save area that a run left in block `b` (`Block::settle`), which gives `a`, leaves
+/// the block an ASID that suits the guest: of its paging registers, that only sets EFER.SVME, for
+/// which hv needn't flush.
+pub(super) proof fn lemma_settled_suits(b: Block, a: Block)
+    requires
+        a.page().save == settled(b.page().save),
+        a.asid == b.asid,
+    ensures
+        b.asid_suits() ==> a.asid_suits(),
+{
+    let (p, q) = (b.spec_paging(), a.spec_paging());
+    let (x, y, e) = (p.cr0, p.cr4, p.efer);
+    assert(!must_flush(p, q)) by {
+        reveal(must_flush);
+        assert((x ^ x) & 0xe001_0000 == 0 && (y ^ y) & 0xb0 == 0) by (bit_vector);
+        assert((e ^ (e | 0x1000)) & (0x800u64 | 0x400 | 0x100) == 0) by (bit_vector);
+    }
+    lemma_must_flush(a.asid.spec_suits(), p, q);
 }
 
 /// The CPL that the run path settles on (`spec::settled`) is the CPL field's two bits, or

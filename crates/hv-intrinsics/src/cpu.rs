@@ -107,7 +107,9 @@ pub fn wbinvd()
     unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
 }
 
-/// Sets XCR0 to `value` (`xsetbv` with ECX = 0).
+/// Sets XCR0 to `value` (`xsetbv` with ECX = 0). Verified code can't call it: hv's proofs take what a
+/// processor holds in XCR0 from a token (hv-virt's `Held`), which only the calls that take it along
+/// may change (T6). Those are hv's glue's, which isn't verified.
 ///
 /// # Safety
 ///
@@ -116,6 +118,8 @@ pub fn wbinvd()
 /// the XSAVE states that `value` enables: they change what `xsave` and its variants write.
 #[verifier::external_body]
 pub unsafe fn xsetbv(value: u64)
+    requires
+        false,
     opens_invariants none
     no_unwind
 {
@@ -180,7 +184,7 @@ pub unsafe fn xsavec(area: *mut u8, rfbm: u64)
 
 /// Loads the XSAVE state components in `rfbm` that XCR0 enables from the area at `area`
 /// (`xrstor`, in the format that the area's XCOMP_BV says), and initializes those that the area
-/// holds none of.
+/// holds none of. Verified code can't call it, as [`xsetbv`].
 ///
 /// # Safety
 ///
@@ -188,6 +192,8 @@ pub unsafe fn xsavec(area: *mut u8, rfbm: u64)
 /// takes (SDM Vol. 1 §13.8), and the code that runs afterwards is sound with the state it loads.
 #[verifier::external_body]
 pub unsafe fn xrstor(area: *const u8, rfbm: u64)
+    requires
+        false,
     opens_invariants none
     no_unwind
 {

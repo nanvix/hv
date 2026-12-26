@@ -29,13 +29,15 @@ use hv_virt::processor::Processor;
 use hv_virt::processor::returned;
 use hv_vlapic::registers::Effect;
 
-use super::{HeldBus, Host, Stop, fetch, keep, vlapic_access};
+use super::steps::Steps;
 #[cfg(verus_keep_ghost)]
-use super::{redone, spec};
+use super::steps::{Did, Own, Phase, Point, Step, displaced};
+use super::{HeldBus, Host, Last, Stop, fetch, keep, vlapic_access};
+#[cfg(verus_keep_ghost)]
+use super::{Probed, concluded, redone, spec};
 #[cfg(verus_keep_ghost)]
 use crate::apic::access::spec::spec_page_index;
 use crate::apic::access::{Access, Outcome, apply};
-use crate::apic::history::LocalHistory;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
 use crate::record::Record;
@@ -86,7 +88,8 @@ fn code_mode<B: ControlBlock>(block: &B) -> (m: Mode)
 /// The delivery to redo is `held`: the exit cut no delivery short, since `handle_exit` takes a
 /// fault that did, so nothing is displaced. It keeps `handle_exit`'s frame of the record, and
 /// `last` takes the last entry of its holds of the APIC side. A run that it ends for the root
-/// without a stop of its own is `handle_exit`'s forwarded one (`redone`).
+/// without a stop of its own is `handle_exit`'s forwarded one (`redone`). The access is the run's
+/// next step (`steps`), with the run page's PIC vector `left`.
 #[verifier::spinoff_prover]
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the fault's address and rights")]
 pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
@@ -100,10 +103,13 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
     carried: Option<u8>,
     wake: &mut Option<WakeSet>,
     Ghost(cpu): Ghost<P>,
-    last: &mut Tracked<Option<LocalHistory::history>>,
+    last: &mut Tracked<Last>,
+    steps: &mut Ghost<Steps<B>>,
+    Ghost(left): Ghost<Option<u8>>,
 ) -> (r: Option<Option<(Stop, bool)>>)
     requires
         old(rec).wf(),
+        old(rec).apic,
         info.wf(),
         info.exit matches Exit::NestedFault {
             gpa: g,
@@ -120,7 +126,24 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         *old(wake) == None,
         bus.of_side(old(last)@),
         limits_ok(old(rec).table(), old(rec).limits),
+        old(steps)@.at_exit(*old(rec), left, info, held, carried),
+        old(steps)@.did().own is Not,
     ensures
+        r is None ==> final(steps)@.did().own.undone(),
+        r matches Some(r) ==> final(steps)@.finishes(*final(rec), info, held, r),
+        r matches Some(Some((_, false))) ==> final(steps)@.did().own is Ends,
+        final(steps)@.quiet_since(old(steps)@),
+        final(steps)@.at_exit(final(steps)@.rec(), left, info, held, carried),
+        r is None ==> final(steps)@.did() == (Did {
+            own: final(steps)@.did().own,
+            ..old(steps)@.did()
+        }),
+        r is Some ==> final(steps)@.gave(
+            old(steps)@,
+            displaced(info.interrupted, held, carried, final(rec).redo),
+        ),
+        final(steps)@.rec().apic == old(rec).apic,
+        r is None || (r matches Some(Some((_, false)))) ==> final(steps)@.rec() == *old(rec),
         r is None ==> *final(rec) == *old(rec) && *final(wake) == None,
         *final(wake) != None ==> r == Some(Some((Stop::Interrupted, true))),
         *final(wake) matches Some(w) ==> bits(w).contains(true),
@@ -130,11 +153,21 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
         final(rec).limits == old(rec).limits,
-        final(rec).xcr0 == old(rec).xcr0,
+        r matches Some(None) ==> final(rec).block.guest().activity == old(
+            rec,
+        ).block.guest().activity,
+        final(rec).xcr0 == old(rec).xcr0 && final(rec).msrs == old(rec).msrs,
         bus.of_side(final(last)@),
-        r matches Some(Some((_, false))) ==> redone(*old(rec), *final(rec), info, held),
+        r matches Some(Some((stop, true))) ==> stop is Interrupted || stop is ApicEoi,
+        r matches Some(Some((stop, false))) ==> stop is Interrupted && redone(
+            *old(rec),
+            *final(rec),
+            info,
+            held,
+        ),
 {
     reveal(redone);
+    reveal(concluded);
     // A fault of an event's delivery isn't the instruction's access.
     if access.execute || info.interrupted.is_some() || fetch::pae_mode(&rec.block) {
         return None;
@@ -152,7 +185,28 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         0,
         0,
     );
-    *last = Tracked(Some(entries.1));
+    proof {
+        let p = Probed {
+            gpa,
+            outcome: probe,
+            found: entries.0,
+            inst: instance@.id(),
+            vp: lock.pred().vp,
+        };
+        let did = steps@.did();
+        let phase = Phase::Exited { info, held, carried, did };
+        let after = Phase::Exited { info, held, carried, did: Did { own: p.own(), ..did } };
+        steps@ = steps@.add(
+            *rec,
+            left,
+            phase,
+            Step::Probed(p),
+            Point { rec: *rec, left, phase: after },
+        );
+    }
+    proof {
+        last.borrow_mut().side = Some(entries.1);
+    }
     match probe {
         // Tables that now allow the access leave it to `handle_exit`, which runs the VP again.
         Outcome::Read(_) => if host.spurious(gpa, access) {
@@ -160,7 +214,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         },
         // The run ends as hv's own return, and the VP makes the access again.
         Outcome::Gone => {
-            rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+            rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
             return Some(Some((Stop::Interrupted, false)));
         },
         _ => return None,
@@ -184,7 +238,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         Mov::StoreImm { size, imm } => (false, size, 0, imm),
     };
     if load == access.write {
-        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+        rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
         return Some(None);
     }
     if size != 4 || !gpa.is_multiple_of(16) || gpa.is_multiple_of(4096) {
@@ -214,8 +268,10 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         Ghost(info),
         Ghost(cpu),
         last,
+        steps,
+        Ghost((left, held, carried)),
     );
-    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+    rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
     if let Some(w) = receivers {
         *wake = Some(w);
         return Some(Some((Stop::Interrupted, true)));

@@ -59,13 +59,8 @@ fn read(gpr: u8, value: u64) -> Access {
     Access::Read { gpr, value }
 }
 
-fn write(cr0: u64, cr4: u64, efer: u64, flush: bool) -> Access {
-    Access::Write {
-        cr0,
-        cr4,
-        efer,
-        flush,
-    }
+fn write(cr0: u64, cr4: u64, efer: u64) -> Access {
+    Access::Write { cr0, cr4, efer }
 }
 
 fn exit(cr: u8, op: CrOp) -> Access {
@@ -106,12 +101,12 @@ fn smsw_takes_its_operand_size() {
 #[test]
 fn a_write_that_keeps_the_owned_bits_completes_and_one_that_changes_them_exits() {
     let r = long();
-    // Setting TS changes no bit that hv owns, and needs no flush.
+    // Setting TS changes no bit that hv owns.
     let ts = r.cr0 | 0x8;
     let mov = Insn::MovToCr { cr: 0, gpr: 1 };
     assert_eq!(
         run(&r, child(), Mode::Long, mov, ts, 64),
-        write(ts, r.cr4, r.efer, false)
+        write(ts, r.cr4, r.efer)
     );
     // Setting CD differs from what the guest reads in a bit that hv owns.
     let mov = Insn::MovToCr { cr: 0, gpr: 1 };
@@ -129,27 +124,8 @@ fn a_completed_write_keeps_hvs_bits_and_takes_et() {
     };
     let mov = Insn::MovToCr { cr: 0, gpr: 1 };
     let value = 0x8001_0023;
-    let done = write(value | 0x10 | 0x6000_0000, r.cr4, r.efer, false);
+    let done = write(value | 0x10 | 0x6000_0000, r.cr4, r.efer);
     assert_eq!(run(&r, child(), Mode::Long, mov, value, 64), done);
-}
-
-#[test]
-fn writes_that_flush_natively_or_by_the_vmm_rule_need_a_fresh_asid() {
-    let r = long();
-    // Clearing WP: §15.16's rule.
-    let wp = r.cr0 & !0x1_0000;
-    let mov = Insn::MovToCr { cr: 0, gpr: 1 };
-    assert_eq!(
-        run(&r, child(), Mode::Long, mov, wp, 64),
-        write(wp, r.cr4, r.efer, true)
-    );
-    // Clearing PGE flushes natively.
-    let pge = r.cr4 & !0x80;
-    let mov = Insn::MovToCr { cr: 4, gpr: 1 };
-    assert_eq!(
-        run(&r, child(), Mode::Long, mov, pge, 64),
-        write(r.cr0, pge, r.efer, true)
-    );
 }
 
 #[test]
@@ -165,7 +141,7 @@ fn activating_long_mode_sets_lma() {
     };
     let mov = Insn::MovToCr { cr: 0, gpr: 0 };
     let legacy = Mode::Legacy { d: true };
-    let done = write(0x8000_0011, 0x20, 0x500, true);
+    let done = write(0x8000_0011, 0x20, 0x500);
     assert_eq!(run(&r, child(), legacy, mov, 0x8000_0011, 32), done);
 }
 
@@ -198,7 +174,7 @@ fn clts_and_lmsw_complete_unless_they_change_an_owned_bit() {
         cr0: 0x8001_003b,
         ..long()
     };
-    let done = write(0x8001_0033, r.cr4, r.efer, false);
+    let done = write(0x8001_0033, r.cr4, r.efer);
     assert_eq!(run(&r, child(), Mode::Long, Insn::Clts, 0, 64), done);
     // hv owns TS and the guest reads it set: CLTS would clear it.
     let ts = (owned(0x8, 0x8), child().1);
@@ -208,7 +184,7 @@ fn clts_and_lmsw_complete_unless_they_change_an_owned_bit() {
     );
     // LMSW takes bits 3:0 of the source's low 16 bits, and never clears PE.
     let lmsw = Insn::Lmsw { gpr: 2 };
-    let done = write(0x8001_0035, r.cr4, r.efer, false);
+    let done = write(0x8001_0035, r.cr4, r.efer);
     assert_eq!(run(&r, child(), Mode::Long, lmsw, 0xffff_0004, 64), done);
     // hv owns PE, which the guest reads clear, and LMSW sets it.
     let pe = (owned(0x1, 0), child().1);
@@ -284,15 +260,13 @@ fn the_hook_completes_a_read_and_retires_the_instruction() {
 }
 
 #[test]
-fn the_hook_completes_a_write_and_asks_for_the_fresh_asid_it_needs() {
+fn the_hook_completes_a_write() {
     let mut b = block();
-    // Clearing WP: §15.16's rule.
     let wp = long().cr0 & !0x1_0000;
     b.set_reg(Reg::Gpr(1), wp);
     let mov = Insn::MovToCr { cr: 0, gpr: 1 };
     assert_eq!(complete(&mut b, &caps(), mov, 3, 64), Handled::Completed);
     assert_eq!(b.reg(Reg::Cr0), wp);
-    assert!(b.asid_flush());
     assert_eq!(b.reg(Reg::Rip), 0x1003);
 }
 
@@ -308,7 +282,6 @@ fn the_hook_reports_a_write_that_changes_an_owned_bit_and_leaves_the_guest() {
     assert_eq!(complete(&mut b, &caps(), mov, 3, 64), Handled::Exit(to_hv));
     assert_eq!(b.reg(Reg::Cr0), long().cr0);
     assert_eq!(b.reg(Reg::Rip), 0x1000);
-    assert!(!b.asid_flush());
 }
 
 #[test]

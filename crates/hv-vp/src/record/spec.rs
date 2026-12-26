@@ -32,6 +32,7 @@ use crate::directory::spec::vp_of;
 use crate::exits::{MsrRules, OWNED_CR0, OWNED_CR4, msr_values_ok};
 use crate::switch::alike::redo_wf;
 use crate::switch::children_filter;
+use crate::vps::blocks::{Blocks, filtered};
 use crate::vps::policy::spec::limits_ok;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
@@ -77,9 +78,10 @@ impl<B: ControlBlock> Record<B> {
     }
 
     /// The record's VP runs as `old`'s does: under the same VP tag (`directory::slot::Slot::tag`),
-    /// on the same nested tables (`rooted`).
+    /// with the same filter, on the same nested tables (`rooted`).
     pub open spec fn runs_as(&self, old: Self) -> bool {
         &&& self.block.guest().vp_tag == old.block.guest().vp_tag
+        &&& self.block.guest().filter == old.block.guest().filter
         &&& self.block.guest().nested_root == old.block.guest().nested_root
         &&& self.root == old.root
     }
@@ -100,9 +102,11 @@ impl<B: ControlBlock> Record<B> {
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
     /// off, with hv owning the child's bits of CR0 and CR4, and exits only as hv's handling expects
-    /// (`child_exits`); its task priority fits CR8; a stage B VP's control block never waits
-    /// for a SIPI, since its APIC side keeps that state, so the activity in which hv checks the
-    /// record is the one in which DispatchVp checks its model (`hypercall::vp::entry_activity`,
+    /// (`child_exits`); its task priority fits CR8; its control block never waits for a SIPI, since a
+    /// stage B VP's APIC side keeps that state, and a stage A VP's VMM. So a ready block that isn't shut
+    /// down is active (`determined`), as a child's run needs it, and the activity in which hv checks a
+    /// stage B VP's record is the one in which DispatchVp checks its model
+    /// (`hypercall::vp::entry_activity`,
     /// `switch::stage_b::valid::lemma_refused_b`); and its delivery to redo reads back from its
     /// pending interruption (`switch::alike::redo_wf`), as the backends hand back only such
     /// deliveries (hv-virt's `Processor::enter`).
@@ -112,7 +116,7 @@ impl<B: ControlBlock> Record<B> {
         &&& self.block.guest().child_owned()
         &&& child_exits(self.block.guest())
         &&& self.cr8 < 16
-        &&& self.apic ==> self.block.guest().activity != Run::WaitForSipi
+        &&& self.block.guest().activity != Run::WaitForSipi
         &&& redo_wf(self.redo)
     }
 
@@ -129,11 +133,14 @@ impl<B: ControlBlock> Record<B> {
     /// What `M` says of every parked record (`directory::Records::parked`): it's idle for CPUs with
     /// capabilities `caps`, it reaches its areas where `M` says, and its XSAVE state is one that
     /// the CPUs load (`vps::xsave::spec::xstate_ok`), for components that they support
-    /// (`features_hosted`), so that DispatchVp's switch loads it with no check of its own (T7); and
-    /// its limits are those of its CPUID table (`vps::policy::spec::limits_ok`), which a run keeps,
-    /// so that the run's statements give them (`child::handled_itself`, `child::accessed`).
-    pub open spec fn parkable<M: Records<Self>>(&self, caps: Caps) -> bool {
+    /// (`features_hosted`), so that DispatchVp's switch loads it with no check of its own (T7); its
+    /// limits are those of its CPUID table (`vps::policy::spec::limits_ok`), which a run keeps, so
+    /// that the run's statements give them (`child::handled_itself`, `child::accessed`); and its
+    /// filter is the one that `M` gives every child (`vps::Blocks::filter`), by which a dispatch
+    /// checks the CPU (`dispatch::Refusal::Cpu`).
+    pub open spec fn parkable<M: Records<Self> + Blocks<B>>(&self, caps: Caps) -> bool {
         &&& self.idle(caps)
+        &&& filtered::<B, M>(self.block.guest().filter)
         &&& self.areas::<M>()
         &&& xstate_ok(*self)
         &&& features_hosted(*self)
@@ -149,7 +156,12 @@ impl<B: ControlBlock> Record<B> {
     /// What `M` says of a record that the slot of key `k`, whose VPs run under VP tag `tag`, parks
     /// (`directory::Records::parked`): it's parkable, its control block carries that tag, and its VP
     /// is the slot's, and runs on its own partition's nested tables.
-    pub open spec fn parked_under<M: Records<Self>>(&self, caps: Caps, k: nat, tag: nat) -> bool {
+    pub open spec fn parked_under<M: Records<Self> + Blocks<B>>(
+        &self,
+        caps: Caps,
+        k: nat,
+        tag: nat,
+    ) -> bool {
         &&& self.parkable::<M>(caps)
         &&& self.block.guest().vp_tag == tag
         &&& self.rooted(vp_of(k))

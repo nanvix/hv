@@ -14,10 +14,10 @@
 //!
 //! RDMSR returns the guest's EFER in EDX:EAX. WRMSR raises #GP(0) where a processor with the VP's
 //! features would (hv-hwspec's `svm::efer::efer_write_faults` of the block's `efer_bits`, which
-//! leave SVME out), and writes EFER otherwise, as `svm::efer::efer_after_write` says. Where the
-//! write changes NXE, LMA, or LME, the block's next entry uses a fresh ASID, since VMRUN doesn't
-//! flush the guest's translations for them (`svm::efer::efer_must_flush`). RDMSR and WRMSR raise
-//! #GP above CPL 0 before their intercepts, so only the guest's kernel reaches this code.
+//! leave SVME out), and writes EFER otherwise, as `svm::efer::efer_after_write` says. The block
+//! flushes what the TLB caches of the guest where the change asks for it, as for every write of its
+//! registers (`Block::write`). RDMSR and WRMSR raise #GP above CPL 0 before their intercepts, so
+//! only the guest's kernel reaches this code.
 //!
 //! A WRMSR to IA32_DEBUGCTL raises #GP(0) for a value that sets a bit but BTF, which no block holds,
 //! since none virtualizes the LBR records (`block::entry::spec::holds`); the root's handlers do the
@@ -108,11 +108,6 @@ fn write_efer(block: &mut Block, len: u8) -> (h: Handled)
     block.complete_insn(len);
     proof {
         assert(block.guest().reg(Reg::Efer) == new);
-    }
-    if (efer ^ new) & (0x800 | 0x400 | 0x100) != 0 {
-        block.flush_asid_on_entry();
-    }
-    proof {
         proofs::lemma_written_runs(old(block).guest(), len);
     }
     Handled::Completed

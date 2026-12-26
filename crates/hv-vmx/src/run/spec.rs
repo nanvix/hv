@@ -430,6 +430,21 @@ pub open spec fn gave16(f: u32, x: u16) -> bool {
     exists|v: u64| #[trigger] vmx::gave(f, v) && v as u16 == x
 }
 
+/// What a VMCS that holds `m`, by encoding, reports of its last VM exit (§30.2), as `run` reads it.
+pub open spec fn exit_in(m: Map<u32, u64>) -> Exit {
+    Exit {
+        reason: m[field::EXIT_REASON] as u32,
+        qualification: m[field::EXIT_QUALIFICATION],
+        instruction_length: m[field::EXIT_INSTRUCTION_LENGTH] as u32,
+        interruption_info: m[field::EXIT_INTERRUPTION_INFO] as u32,
+        interruption_error_code: m[field::EXIT_INTERRUPTION_ERROR_CODE] as u32,
+        idt_vectoring_info: m[field::IDT_VECTORING_INFO] as u32,
+        idt_vectoring_error_code: m[field::IDT_VECTORING_ERROR_CODE] as u32,
+        guest_physical: m[field::GUEST_PHYSICAL_ADDRESS],
+        guest_linear: m[field::GUEST_LINEAR_ADDRESS],
+    }
+}
+
 /// Exit `e` is what VMREADs of the VM-exit information fields gave (§30.2), each from its own.
 pub open spec fn read(e: Exit) -> bool {
     &&& gave32(field::EXIT_REASON, e.reason)

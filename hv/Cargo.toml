@@ -50,7 +50,8 @@ bench = false
 # which on AMD-Vi instead invalidates edu's device table entry, so that QEMU's AMD IOMMU translates
 # its DMA (hv-iommu's test-dma);
 # with test-shootdown, the CPUs run hv's side of the EPT invalidation protocol before the root
-# runs; with test-child, hv dispatches a child's VP on every CPU in turn; with test-svm, every CPU
+# runs; with test-child, hv dispatches a child's VP on every CPU in turn, and hv-vmx's test-child has
+# one of its exits save a halted child, which hv must refuse; with test-svm, every CPU
 # with SVM enabled runs a trivial guest through the VMRUN trampoline; with test-db, hv recovers from
 # a general-detect #DB at each of four MOVs of DR0; with test-hvctl, hv raises each of hv-ctl's
 # MSI-X entries once when it installs the device, so that each message waits until the root unmasks
@@ -67,7 +68,7 @@ test-pf = []
 test-shootdown = []
 test-vmx = []
 test-svm = []
-test-child = []
+test-child = ["hv-vmx/test-child"]
 test-root = []
 test-crash = []
 test-hang = []

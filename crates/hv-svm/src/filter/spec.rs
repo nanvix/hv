@@ -39,7 +39,15 @@ impl Filter {
     ///
     /// The filter keeps its invariant (`inv`), as every filter does.
     pub open(crate) spec fn in_memory(&self, pm: PhysMem) -> bool {
-        self.inv() && holds(pm, self.io_pa(), self.io@) && holds(pm, self.msr_pa(), self.msr@)
+        holds(pm, self.io_pa(), self.io@) && self.msr_in_memory(pm)
+    }
+
+    /// Physical memory `pm`, as the processor reads it, holds the filter's MSRPM at its address,
+    /// and the filter keeps its invariant (`in_memory`). Some memory does, whatever the maps have
+    /// (`proofs::lookup::lemma_msr_held`), so what's said of every such memory is said of the
+    /// processor's.
+    pub open(crate) spec fn msr_in_memory(&self, pm: PhysMem) -> bool {
+        self.inv() && holds(pm, self.msr_pa(), self.msr@)
     }
 }
 
