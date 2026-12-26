@@ -12,11 +12,11 @@
 //! that the VP runs and with the value that a store writes, which the record holds as the model
 //! does (`lemma_page_b`). The instruction's completion, which writes the VP's other registers, is
 //! hv-spec's `exit::msr_read`, `msr_written`, `msr_refused`, `cr8_read` and `cr8_written`, and
-//! `page_loaded` and `page_stored`, which the model leaves opaque for now (#2784). A MOV to CR8's
-//! operand, as hv reads it, is hv-spec's (`exit::cr8_source`, `lemma_cr8_operand`), since the
-//! access is the one that the exit reports (`child::Accessed::named`). The record's limits are its
-//! CPUID table's (`vps::policy::spec::limits_ok`), as the run states (`child::accessed`), so its
-//! physical-address width is the model's.
+//! `page_loaded` and `page_stored` (`switch::synthetic`, `switch::cr_exit`, `super::page`). A MOV
+//! to CR8's operand, as hv reads it, is hv-spec's (`exit::cr8_source`, `lemma_cr8_operand`), since
+//! the access is the one that the exit reports (`child::Accessed::named`). The record's limits are
+//! its CPUID table's (`vps::policy::spec::limits_ok`), as the run states (`child::accessed`), so
+//! its physical-address width is the model's.
 
 use vstd::arithmetic::power2::{lemma_pow2_adds, lemma2_to64, lemma2_to64_rest, pow2};
 use vstd::prelude::*;

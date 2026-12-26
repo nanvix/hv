@@ -217,19 +217,12 @@ pub open spec fn vmms(i: Injection) -> Event {
     Event { source: IrqSource::Vmm, vector: vector_of(i) }
 }
 
-/// Point `p` is at a stage B VP's HLT that hv completed, and after which the VP runs on.
-pub open spec fn woken<B: ControlBlock>(p: Point<B>) -> bool {
-    p.phase matches Phase::Exited { info, did, .. } && info.exit is Hlt && did.own is Done
-}
-
 /// Point `p` is at a stage B VP's exit for which hv did its work, and after which the VP runs on: a
-/// HLT that hv completed (`woken`), or an access to an x2APIC MSR or by CR8 that hv completed or
-/// that faults. hv-spec's VP has the registers that the exit's end leaves there (`at`). An access
-/// to the xAPIC page isn't one yet (#2784).
+/// HLT that hv completed, or an access to its vLAPIC, by an x2APIC MSR, by CR8 or at the xAPIC
+/// page, that hv completed or that faults. hv-spec's VP has the registers that the exit's end
+/// leaves there (`at`).
 pub open spec fn worked<B: ControlBlock>(p: Point<B>) -> bool {
-    ||| woken(p)
-    ||| p.phase matches Phase::Exited { info, did, .. } && (info.exit is Msr
-        || info.exit is CrAccess) && (did.own is Done || did.own is Faulted)
+    p.phase matches Phase::Exited { did, .. } && (did.own is Done || did.own is Faulted)
 }
 
 /// Record `rec` is one that the end of the exit at point `p` leaves, as `child::steps::finished`
@@ -562,11 +555,7 @@ impl<B: ControlBlock> Leg<B> {
     ///   lead to where the wait ends (#2820);
     /// - for an entry that hv's checks refused, hv-spec lets hv refuse the VP (`exit::refusable`), as
     ///   `switch::refused::lemma_refusable` shows from what the run says of its checks
-    ///   (`child::turned_away`), on a platform that enters no state that they don't admit;
-    /// - for the end of a stage B VP's exit for which hv did its work at the xAPIC page, the record
-    ///   that hv leaves holds the VP as hv-spec's `Exit::Apic` left it, with the registers that the
-    ///   access completes (#2784). After a HLT or an access to an x2APIC MSR or by CR8, `at` has it so
-    ///   (`worked`).
+    ///   (`child::turned_away`), on a platform that enters no state that they don't admit.
     ///
     /// Where hv stops the machine, nothing helps: hv-spec's steps end there.
     #[verifier::opaque]
@@ -591,13 +580,8 @@ impl<B: ControlBlock> Leg<B> {
                 &&& serving::unwaiting(b, self.v, y)
                 &&& serving::flushes(b, self.v, y) ==> exists|t: State| #[trigger] self.takes(t)
             },
-            Step::Finished(_) => {
-                ||| self.claimed()
-                ||| worked(self.from)
-                ||| holds(self.s, self.v, self.to.rec)
-            },
             Step::Refused => refusable(self.s, self.v),
-            Step::Planned(..) | Step::Ran(_) | Step::Passed(_) => true,
+            Step::Planned(..) | Step::Ran(_) | Step::Passed(_) | Step::Finished(_) => true,
             Step::Untaken(_) | Step::Given(_) | Step::PicBack(_) | Step::Probed(_) => true,
             Step::Shut(_) | Step::Reflected(_) | Step::Yield(..) => true,
             Step::Halt(..) => false,
@@ -628,8 +612,7 @@ impl<B: ControlBlock> Leg<B> {
     /// The VP `x`, idle, is as the run's end leaves it: as the record holds it, in stage A with its
     /// pending events (`leaves`), and in stage B with the APIC side that the step left, and the run page's PIC
     /// vector, but shut down where the exit shut it down, which the side doesn't say. Where hv's work for
-    /// the exit ended the run, the record is the one that the exit's end leaves (`kept`). For an EOI's end,
-    /// nothing is said of the registers outside the vLAPIC (#2784).
+    /// the exit ended the run, the record is the one that the exit's end leaves (`kept`).
     ///
     /// The record here has the XSAVE area and the switched MSRs that the CPU holds at the run's end. The
     /// host saves these (`Host::leave`), so it's the record that the dispatch parks
@@ -642,8 +625,6 @@ impl<B: ControlBlock> Leg<B> {
                 let y = kept(self.to).view_b(l, self.to.left);
                 if self.step is Shut || self.step is Reflected {
                     x == Vp { activity: Activity::Shutdown, ..y }
-                } else if self.step is Accessed {
-                    x == Vp { regs: x.regs, ..y } && sided(x, l, self.to.left)
                 } else {
                     x == y
                 }

@@ -426,19 +426,28 @@ pub open spec fn cr8_written(regs: Regs, info: ExitInfo) -> Regs {
 }
 
 /// A VP's state after its load `mov`, `len` bytes long, reads `value` from its xAPIC page: the
-/// register that the load names holds it as hv-hwspec's `insn::mov::load_writes` says, and RIP is
-/// past the instruction, which hv decoded, since the exit doesn't report its length. world-switch
-/// defines it.
+/// general register that the load names (`handled::cr::gpr`) holds the value's bits 31:0,
+/// zero-extended (`dword`), and hv completes the instruction as it completes every one that it
+/// emulates (`abi::past_vmcall`), past the length that hv decoded, since the exit doesn't report
+/// it. The vLAPIC takes only 4-byte MOVs (`Exit::Apic`), and a 4-byte load leaves its register so
+/// in 64-bit code, as hv-hwspec's `insn::mov::load_writes` says, which leaves bits 63:32 open
+/// elsewhere. The completion redoes no delivery that the exit cut short, as `handled::completed`
+/// would: hv serves no access to the page that cut one short (hv-vp's `child::vlapic_access`).
 #[verifier::opaque]
 pub open spec fn page_loaded(regs: Regs, mov: Mov, len: nat, value: nat) -> Regs {
-    arbitrary::<spec_fn(Regs, Mov, nat, nat) -> Regs>()(regs, mov, len, value)
+    let loaded = match mov {
+        Mov::Load { dst, .. } => regs.insert(handled::cr::gpr(dst.index as nat), dword(value)),
+        _ => regs,
+    };
+    past_vmcall(loaded, len)
 }
 
-/// A VP's state after hv completes its store to its xAPIC page, `len` bytes long: RIP is past the
-/// instruction. world-switch defines it.
+/// A VP's state after hv completes its store to its xAPIC page, `len` bytes long, as it completes
+/// every instruction that it emulates (`abi::past_vmcall`), past the length that hv decoded, and
+/// with no delivery to redo (`page_loaded`).
 #[verifier::opaque]
 pub open spec fn page_stored(regs: Regs, len: nat) -> Regs {
-    arbitrary::<spec_fn(Regs, nat) -> Regs>()(regs, len)
+    past_vmcall(regs, len)
 }
 
 /// The code that a VP with registers `regs` runs, as hv-hwspec's `insn::Mode` has it: 64-bit code
