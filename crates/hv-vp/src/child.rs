@@ -7147,6 +7147,11 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             Exit::NmiWindow => vmms.nmi,
             _ => false,
         };
+        proof {
+            assert(vmm_window == among(vmms, info.exit)) by {
+                reveal(among);
+            }
+        }
         let covered = covers(host, rec.apic, info.exit);
         // A VMCALL that the TLFS refuses is hv's to refuse while hv keeps the partition's hypercall
         // page, which it does where the partition's MSR policy covers both of the page's MSRs

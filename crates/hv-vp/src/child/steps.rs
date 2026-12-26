@@ -539,7 +539,9 @@ pub open spec fn of_window(e: Exit) -> bool {
     e is InterruptWindow || e is NmiWindow
 }
 
-/// Exit `e` is the one of a window of `w`.
+/// Exit `e` is the one of a window of `w`. Opaque, so that an entry's proof, which has the exit in
+/// its queries, doesn't split them on it (`child::enter_run`).
+#[verifier::opaque]
 pub open spec fn among(w: Windows, e: Exit) -> bool {
     match e {
         Exit::InterruptWindow => w.interrupt,
