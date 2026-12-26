@@ -217,6 +217,43 @@ stops executing an instruction that its row lists.
 | `hv/src/root/smoke.rs` | `cr0`, `cr2`, `cr3`, `cr4`, `dr0`, `dr1`, `dr2`, `dr3`, `dr6`, `dr7`, `lmsw`, `lgdt`, `lidt`, `cli`, `hlt`, `invd`, `wbinvd`, `xsetbv`, `rdmsr`, `wrmsr`, `in`, `out` | Guest code (`test-root`): the root smoke test's kernels, which hv copies into the root's memory and runs only as the root's vCPUs, whose exits hv handles; hv never executes them itself |
 | `hv/src/root/smoke/hiding.rs` | `hlt`, `in`, `out` | Guest code (`test-root`), as in `smoke.rs`: the kernel that checks what the root's I/O policy hides |
 
+## The machine
+
+hv keeps the hardware's token (`hv_intrinsics::hardware::Hardware`) in an atomic invariant, the machine
+(`hardware::machine`), which keeps `State::safe`, and so T1, at every boundary of a VM instruction
+([theorem coverage](theorem-coverage.md#t1-and-t10-children-and-their-memory)). Each wrapper of a VM instruction
+requires that T1 holds, and that the instruction keeps it after whatever steps the hardware and hv take meanwhile
+without the token, and the machine's methods prove both at each call. Besides the items that the hardware models'
+table lists for it (`boot`, `Hardware::lease`, `Hardware::avoids_tables`, `Hardware::claim`, and `machine::fix_ids`)
+and the next section's premise, these proofs take the following on trust:
+
+- hv calls `machine::start` once, on the bootstrap processor, before it starts another processor, as `main` does.
+- Each processor executes VM instructions only through its own `Core`, the one that `machine::start` or `Aps::take`
+  made for the processor that the `Core`'s ghost `CpuId` names. hv's per-CPU data keep each CPU's `Core` where only
+  that CPU takes it (`percpu::take_core`), and `percpu::list` takes each AP's for the x2APIC ID that it lists, once.
+- Each method of a `Handle` that takes a processor (`Ghost<CpuId>`) gets the one that runs it.
+- The permissions that hv's glue makes from nothing (`Tracked::assume_new`) for the regions that it gives the
+  hardware (`Handle::give`) cover memory that hv allocated for that region, and that nothing else uses.
+- Devices and SMI handlers write no frame of hv's guests' tables and no VMCB of hv's, which the model doesn't take in.
+  For the root's devices, T2 proves it: the tables and the VMCBs are hv's frames. In v0, children have no devices,
+  and the firmware's word on its SMI handlers (`hv_acpi::wsmt`, #3121) covers SMM.
+
+## hv's steps without the hardware's token
+
+hv's model of the hardware (`hv_intrinsics::hardware::State`) doesn't take every step of hv's through the token: it
+takes hv's stores to memory that the hardware doesn't own, its edits of its guests' tables among them, its writes to
+its own registers and MSRs, the IPIs that it sends, and its changes to the labels that say which frames hold its
+guests' tables and which roots are its children's (`Labels`) as steps that may happen at any time (`State::hv_step`).
+It takes it that each such step keeps `State::safe`: that hv's edits keep two children's tables, as the hardware
+walks them, from reaching the same frame, and every root's walks within the frames that the labels name as tables,
+landing outside them, and that the labels name every frame of the tables that hv's guests run on. That's T1's
+premise for the code that runs between hv's VM instructions, which nothing yet proves against this model: hv-ept
+proves that a child's tables, as the hardware walks them, translate as the child's address space does, and
+hv-partition that the children's address spaces map no frame twice, but over hv-spec's model, not this one. The
+trusted items `Hardware::lease`, `Hardware::avoids_tables`, and `Hardware::claim` rest on the same premise: hv leases
+only the roots of its guests' tables, gives the hardware no frame of them, and claims as VMCBs only pages that hold
+none of them.
+
 ## Entry format
 
 Each entry is one row in its category's table:
