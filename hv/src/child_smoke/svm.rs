@@ -168,7 +168,8 @@ impl SmokeBackend for Svm {
                 bits,
             );
             // CreateVp's reset state, at IP 0 as VMX's blocks start, with CR0's ET, and CR4 clear,
-            // as SVM fixes none of their bits (`hv_vp::vps::blocks::child_block`).
+            // as SVM fixes none of their bits. `super::child_block` then sets CR4.MCE, as hv-vp's
+            // `vps::blocks::child_block` does.
             reset(&mut block);
             block.set_reg(Reg::Rip, 0);
             block.set_reg(Reg::Cr0, RESET_CR0 & !CHILD_CR0);

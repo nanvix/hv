@@ -41,7 +41,7 @@ use crate::directory::ipi::Trace;
 use crate::directory::ipi::spec::reported;
 use crate::directory::slot::Claim;
 use crate::directory::spec::key;
-use crate::exits::{IA32_PRED_CMD, OWNED_CR0, OWNED_CR4};
+use crate::exits::{IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, cr4_run};
 use crate::record::Record;
 use crate::root::hvctl::spec::operand;
 use crate::root::spec::{completed, cr_state, long_mode, with_edx_eax};
@@ -164,9 +164,10 @@ pub open spec fn write_cr0(g: Guest, value: u64, len: u8, fixed: Fixed) -> (Gues
 /// A child's MOV of `value` to CR4, of `len` bytes, in guest `g` on a backend that keeps the bits
 /// `fixed` set, which exited because it changes a bit that hv owns (`exits::mov_to_cr4`): #GP where
 /// a processor faults without the features that hv hides (hv-spec's `child_cr4_features`); else the
-/// instruction completed, with the child running with the bits that hv owns as hv sets them and
-/// reading them from the shadow, and with the VP's guest-linear translations dropped
-/// (`Handled::Paging`), whichever bits the MOV changes, since a processor drops them for some.
+/// instruction completed, with the child running with the bits that hv owns as hv sets them
+/// (`exits::cr4_run`) and reading them from the shadow, and with the VP's guest-linear translations
+/// dropped (`Handled::Paging`), whichever bits the MOV changes, since a processor drops them for
+/// some.
 pub open spec fn write_cr4(g: Guest, value: u64, len: u8, fixed: Fixed) -> (Guest, Handled) {
     if mov_to_cr4_faults(child_cr4_features(), cr_state(g), value) {
         (g, gp())
@@ -175,7 +176,7 @@ pub open spec fn write_cr4(g: Guest, value: u64, len: u8, fixed: Fixed) -> (Gues
             cr4_owned: Owned { mask: OWNED_CR4, shadow: value & OWNED_CR4 },
             ..completed(g, len)
         };
-        (owned.with_reg(Reg::Cr4, (value & !OWNED_CR4) | fixed.cr4), Handled::Paging)
+        (owned.with_reg(Reg::Cr4, cr4_run(value, fixed.cr4)), Handled::Paging)
     }
 }
 

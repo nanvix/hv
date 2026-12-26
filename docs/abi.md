@@ -434,8 +434,8 @@ its register, sets no reserved bit, and uses only features that the VP's CPUID t
 fails with `INVALID_REGISTER_VALUE` (hv-spec's `abi::registers` states each register's rule). CR4's UMIP, LA57,
 FSGSBASE, PCIDE, OSXSAVE, SMEP, SMAP, PKE, LASS, and LAM_SUP, and EFER's SCE, LME and LMA, and NXE need their
 features; CR4's VMXE, SMXE, KL, CET, PKS, UINTR, and FRED stay clear. A VP's table narrows what CPUID reports and what
-these calls take, not what the child's own MOV to CR4 may set: hv owns only the enables whose features its offer hides,
-and the CPU bounds the rest
+these calls take, not what the child's own MOV to CR4 may set: hv refuses only the enables whose features its offer
+hides, and the CPU bounds the rest
 ([state-switch obligations](architecture/partitions-and-world-switch.md#state-switch-obligations)). XCR0 holds x87 and
 only components that the table enables, in combinations that XSETBV takes; IA32_XSS takes only zero, since a child has
 no supervisor XSAVE component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear

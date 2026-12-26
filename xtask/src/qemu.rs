@@ -3,6 +3,7 @@
 
 mod fixes;
 mod ladder;
+mod monitor;
 mod scenario;
 mod screen;
 
@@ -190,6 +191,10 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         kvm || scenario.kvm_cpu_flags.is_empty(),
         "{name} changes the CPU that hv sees with kvm-cpu-flags, which only --accel kvm runs take"
     );
+    ensure!(
+        kvm || !scenario.kvm_only,
+        "{name} needs something that only --accel kvm runs do (kvm-only)"
+    );
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
     let qemu_version = || -> Result<Option<(u32, u32, u32)>> {
@@ -281,14 +286,19 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     if !ladder {
         command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
     }
-    // A [screen] check has QEMU's monitor connect to xtask, which asks it for the dump.
+    // A [screen] check has QEMU's monitor connect to xtask, which asks it for the dump, and so does
+    // a [monitor] command.
     let mut screen = match &scenario.screen {
         Some(screen) => Some(screen::Check::start(screen, &dir)?),
         None => None,
     };
-    let monitor = screen
-        .as_ref()
-        .map_or("none", |(_, monitor)| monitor.as_str());
+    let mut pending = match &scenario.monitor {
+        Some(command) => Some(monitor::Pending::start(command, &dir)?),
+        None => None,
+    };
+    let monitor = (screen.as_ref().map(|(_, monitor)| monitor))
+        .or(pending.as_ref().map(|(_, monitor)| monitor))
+        .map_or("none", String::as_str);
     command.args(["-display", "none", "-monitor", monitor]);
     if !ladder {
         command.arg("-no-reboot");
@@ -331,6 +341,9 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
                     FirmwareHang
                 );
             }
+            if let Some((command, _)) = &mut pending {
+                command.poll()?;
+            }
             screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
         });
         match exited {
@@ -360,7 +373,8 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     }
     let outcome = outcome
         .and_then(|()| check_markers(&logs, &markers))
-        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
+        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()))
+        .and_then(|()| (pending.as_ref()).map_or(Ok(()), |(command, _)| command.finish()));
     let outcome = match (outcome, extracted) {
         (Ok(()), extracted) => extracted
             .and_then(|()| {

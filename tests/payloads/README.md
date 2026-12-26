@@ -165,6 +165,9 @@ case first has the handler change nothing. It also gives commands in the other w
 Under hv, no command may change another CPU's registers, which are hv's while that CPU runs hv. hv breaks
 there today (#3123).
 
+The `machine_check` case runs alone too, with `machine-check` on the command line, since hv stops in it: a child's
+VP spins with its CR4.MCE clear until QEMU raises a machine check on its CPU (`child-machine-check`).
+
 ## As a child's kernel
 
 With `child` on its command line, the payload is the kernel of one of hv's children under OpenVMM, as the
@@ -207,6 +210,7 @@ With `child=resets` and `child=rounds`, the payload runs a case for a child on t
 | `child` | Run a child's cases in place of the root's, and then power off ([above](#as-a-childs-kernel)). `child=resets` or `child=rounds`: run that case for a child on two VPs or more |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
 | `smi` | On QEMU's Q35: run the `smi` case alone, in place of the root's |
+| `machine-check` | With `env=hv`: run the `machine_check` case alone, in place of the root's. hv's report ends the run |
 | `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 
 The payload ignores every other word.

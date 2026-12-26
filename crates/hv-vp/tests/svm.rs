@@ -299,7 +299,7 @@ fn a_vmm_sets_a_star_with_bits_31_0_which_amds_cpus_take() {
 }
 
 #[test]
-fn a_child_runs_with_its_own_cr0_and_cr4_bits_but_cd_and_nw() {
+fn a_child_runs_with_its_own_cr0_and_cr4_bits_but_cd_nw_and_mce() {
     let (mut port, directory) = vps(2);
     // VP 0 keeps its reset values, and VP 1 takes a VMM's.
     set(&mut port, 1, name::CR0.0, 0x11);
@@ -307,9 +307,10 @@ fn a_child_runs_with_its_own_cr0_and_cr4_bits_but_cd_and_nw() {
     let read = |i| (port.get(P, i, name::CR0.0), port.get(P, i, name::CR4.0));
     assert_eq!([read(0), read(1)], [(0x6000_0010, 0), (0x11, 0x20)]);
     port.finalize(P);
-    // Each runs with CD and NW clear, and with neither NE nor VMXE, which VMX's backend adds.
+    // Each runs with CD and NW clear and MCE set, and with neither NE nor VMXE, which VMX's backend
+    // adds.
     let runs = |i| block(directory, i, |b| (b.reg(Reg::Cr0), b.reg(Reg::Cr4)));
-    assert_eq!([runs(0), runs(1)], [(0x10, 0), (0x11, 0x20)]);
+    assert_eq!([runs(0), runs(1)], [(0x10, 0x40), (0x11, 0x60)]);
 }
 
 #[test]

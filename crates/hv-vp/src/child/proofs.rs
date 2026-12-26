@@ -16,12 +16,12 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::exit::CrOp;
 use hv_virt::guest::spec::{Guest, ran};
-use hv_virt::guest::{Activity, CHILD_CR0, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_MCE, Reg};
 
 use super::Handled;
 use super::spec::{cr_access, handled, source, vlapic_access};
 use crate::apic::access::{Access, Outcome};
-use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::exits::{HIDDEN_CR4, OWNED_CR0, OWNED_CR4, cr4_run};
 use crate::record::Record;
 use crate::record::spec::{ready, settled};
 use crate::root::spec::{completed, cr_state};
@@ -75,35 +75,36 @@ proof fn lemma_cr0_set(after: u64, f: u64)
 
 /// CR4 `y` is as hv sets it, with any shadow `t` and the backend's fixed bits `f`
 /// (`record::spec::determined`), as CR4 `x` is with shadow `s`, whatever the bits that hv doesn't
-/// own hold: the ones that it owns decide (`OWNED_CR4`), a child reads none of them from its
-/// shadow, and `f` is at most VMXE, one of them.
+/// own hold: the ones that it owns decide (`OWNED_CR4`), a child runs with none of them from its
+/// shadow (`cr4_run`), and `f` is at most VMXE, one of them.
 proof fn lemma_cr4(x: u64, y: u64, s: u64, t: u64, f: u64)
     requires
         y & OWNED_CR4 == x & OWNED_CR4,
-        x == (((x & !OWNED_CR4) | (s & OWNED_CR4)) & !OWNED_CR4) | f,
+        x == cr4_run((x & !OWNED_CR4) | (s & OWNED_CR4), f),
         f & !0x2000u64 == 0,
     ensures
-        y == (((y & !OWNED_CR4) | (t & OWNED_CR4)) & !OWNED_CR4) | f,
+        y == cr4_run((y & !OWNED_CR4) | (t & OWNED_CR4), f),
 {
-    assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
-    assert(y == (((y & !0x1_0388_6000u64) | (t & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | f)
+    assert(OWNED_CR4 == 0x1_0388_6040 && CHILD_MCE == 0x40) by (compute_only);
+    assert(y == (((y & !0x1_0388_6040u64) | (t & 0x1_0388_6040u64)) & !0x1_0388_6040u64) | 0x40 | f)
         by (bit_vector)
         requires
-            y & 0x1_0388_6000u64 == x & 0x1_0388_6000u64,
-            x == (((x & !0x1_0388_6000u64) | (s & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | f,
+            y & 0x1_0388_6040u64 == x & 0x1_0388_6040u64,
+            x == (((x & !0x1_0388_6040u64) | (s & 0x1_0388_6040u64)) & !0x1_0388_6040u64) | 0x40
+                | f,
             f & !0x2000u64 == 0,
     ;
 }
 
 /// A CR4 `value` that a child's MOV may set (hv-spec's `child_cr4_features`) sets none of the bits
-/// that hv owns, whose features hv hides (`lemma_cr4_settable`).
+/// that hv refuses, whose features hv hides (`lemma_cr4_settable`).
 pub proof fn lemma_cr4_taken(value: u64)
     ensures
-        value & !cr4_supported(child_cr4_features()) == 0 ==> value & OWNED_CR4 == 0,
+        value & !cr4_supported(child_cr4_features()) == 0 ==> value & HIDDEN_CR4 == 0,
 {
     let settable = cr4_supported(child_cr4_features());
     lemma_cr4_settable();
-    assert(OWNED_CR4 == 0x1_0388_6000 && CR4_REFUSED == 0x1_0388_6000) by (compute_only);
+    assert(HIDDEN_CR4 == 0x1_0388_6000 && CR4_REFUSED == 0x1_0388_6000) by (compute_only);
     assert(value & !settable == 0 ==> value & 0x1_0388_6000u64 == 0) by (bit_vector)
         requires
             settable & 0x1_0388_6000u64 == 0,
@@ -239,7 +240,8 @@ pub proof fn lemma_shut<B: ControlBlock>(before: B, after: B, caps: Caps)
 
 /// An entry of a settled block leaves it ready (`Processor::enter`): `ran` keeps the bits of CR0
 /// and CR4 that hv owns, their shadows, and the controls, and plans no injection, and a child's run
-/// sets no bit of IA32_DEBUGCTL, which is 0, and doesn't halt a VP that wasn't halted.
+/// sets no bit of IA32_DEBUGCTL, which is 0, and doesn't halt a VP that wasn't halted. So CR4.MCE
+/// stays set, too, as the VP's next entry needs it (`Guest::child_owned`).
 pub proof fn lemma_ran<B: ControlBlock>(before: B, after: B, caps: Caps)
     requires
         settled(before, caps),
@@ -250,10 +252,17 @@ pub proof fn lemma_ran<B: ControlBlock>(before: B, after: B, caps: Caps)
         after.filter_ok(caps) == before.filter_ok(caps),
     ensures
         ready(after, caps),
+        before.guest().child_owned() ==> after.guest().child_owned(),
 {
     reveal(ready);
     let (g, h, f) = (before.guest(), after.guest(), B::spec_fixed());
     B::lemma_fixed();
+    let (x, y, mask) = (g.reg(Reg::Cr4), h.reg(Reg::Cr4), g.cr4_owned.mask);
+    assert(CHILD_MCE == 0x40) by (compute_only);
+    assert(mask & 0x40 == 0x40 && x & 0x40 == 0x40 ==> y & 0x40 == 0x40) by (bit_vector)
+        requires
+            y & mask == x & mask,
+    ;
     lemma_cr0(g.reg(Reg::Cr0), h.reg(Reg::Cr0), g.cr0_owned.shadow, f.cr0);
     lemma_cr4(g.reg(Reg::Cr4), h.reg(Reg::Cr4), g.cr4_owned.shadow, h.cr4_owned.shadow, f.cr4);
     let debugctl = h.reg(Reg::DebugCtl);
@@ -291,7 +300,6 @@ pub proof fn lemma_cr_access<B: ControlBlock>(
                 lemma_cr0_set(cr0_after_mov(value), f.cr0);
             }
             if cr == 4 && !mov_to_cr4_faults(child_cr4_features(), cr_state(g), value) {
-                lemma_cr4_taken(value);
                 lemma_cr4_written(value, f.cr4);
             }
         },

@@ -432,6 +432,7 @@ A refusal is a finding: record it in the table below without the machine's IDs, 
 | `hvdrv` | The module loads, and `hvctl log` shows hv's log | |
 | A child | A Linux child runs | |
 | Shutdown paths | Reboot and poweroff work | |
+| A machine check in a child | hv stops, and reports the partition, the VP, and each bank that holds an error, with its address and its MISC register ([crash diagnostics](architecture/crash-diagnostics.md#machine-checks)), with the child's own CR4.MCE set and with it clear. It takes a real error, such as one that the root injects into a page of the child's through ACPI's EINJ, where the firmware has it, and that the child then reads. The KVM lane's `child-machine-check` gets its machine check from QEMU, so no run has shown that a CPU's own exits to hv, nor what its banks hold then (#2111 for Intel, #2073 for AMD) | |
 | Crash diagnostics | After an induced panic and a warm reboot, with memory encryption off, the persistent log is readable. With the `test-crash` variant, it has the record that the panic cuts short, right before the report (#3205) | |
 
 ## Unattended runs

@@ -136,8 +136,9 @@ stateDiagram-v2
   accesses, and HLT);
 - for a child's block, hv's ownership of the CR0 and CR4 bits that a child must not change itself: CR0's CD and NW,
   which set how the CPU caches memory and which VM transitions never load, and the CR4 enables of Key Locker, CET,
-  PKS, user interrupts, and FRED, whose state neither the transitions nor hv switch for children. The backend fixes
-  whether a block is a child's when it creates the block.
+  PKS, user interrupts, and FRED, whose state neither the transitions nor hv switch for children; and its ownership of
+  CR4.MCE, with the bit set, so that a machine check in the child exits. The backend fixes whether a block is a child's
+  when it creates the block.
 
 **What a run promises:**
 - it changes only the guest's own registers, activity, and blocking, and consumes the injection: delivered, or
@@ -151,9 +152,9 @@ stateDiagram-v2
   intercepts writes of the MSR and HLT, a triple fault exits, an INIT exits from a VMX guest, and an SVM guest has no
   activity but its block's. The backend checks both in the state that the exit saved. Should a check fail, it puts
   back the state from before the entry and reports an unsupported exit, which shuts the VP down. By the SDM, only a
-  machine check that the CPU can't deliver to a VMX guest gets there: the guest's CR4.MCE is clear (Vol. 3A §7.15), or
-  an earlier machine check is still in progress (Vol. 3B §18.3.1.2). It puts the CPU in the shutdown state, which the
-  next NMI's exit saves;
+  machine check that the CPU can't deliver to a VMX guest gets there. Since a child's CR4.MCE is always set, that's one
+  that comes while an earlier machine check is still in progress (Vol. 3B §18.3.1.2). It puts the CPU in the shutdown
+  state, which the next NMI's exit saves;
 - an NMI's exit and a machine check's are reported as what they are, or the processor says that it gave the exit up
   (`Processor::given_up`), as where the state that the exit saved fails a check. hv acts on both all the same: VMX's
   exit consumes the NMI, so hv's handler still takes it, and a child's machine check stops hv. SVM's exit leaves the

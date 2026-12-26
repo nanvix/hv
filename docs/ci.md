@@ -425,6 +425,8 @@ each of hv-ctl's MSI-X entries for `hvdrv`'s vectors to deliver (#2613), joined 
 non-blocking, and their twins `svm-child-linux-snapshot` and `svm-child-snapshots` the AMD jobs' image list (#2980).
 `child-linux-apic-timer`, whose two minimal children tick in their APIC timers' one-shot and periodic modes, joined it
 non-blocking too, and its twin `svm-child-linux-apic-timer` the AMD jobs' image list (#2803).
+`child-machine-check`, in which QEMU's monitor raises a machine check while a child runs, joined the VMX list
+non-blocking, and its twin `svm-child-machine-check` the SVM list (#3183).
 `svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
 2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
 on all six of its AMD jobs, 2026-12-07 for `child-tests-stick`, `child-restart`, and `svm-root-smoke`, and 2026-12-08
@@ -603,7 +605,7 @@ non-blocking for #2108 as well. Its VT-x twin stays out as `child-azurelinux` do
 `child-linux-hv1-stagea` with the HV#1 interface, and `child-azurelinux-stagea`, each with an SVM twin. One of
 `child-linux-concurrent`'s three children runs in stage A too.
 - The AMD jobs' image list has the three SVM twins. Only the Azure Linux child's is non-blocking (#2108).
-- The Intel jobs' image list has `child-linux-smp-stagea`, non-blocking (#2715). An Intel job's scenarios take 314 of
+- The Intel jobs' image list has `child-linux-smp-stagea`, non-blocking (#2715). An Intel job's scenarios take 316 of
   340 minutes at their timeouts, which leaves no room for the 25 minutes of `child-linux-hv1-stagea`, and
   `child-azurelinux-stagea` stays out as `child-azurelinux` does. A dispatch can name both.
 

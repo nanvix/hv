@@ -176,9 +176,12 @@ impl Guest {
     }
 
     /// hv owns the bits of CR0 and CR4 that a child must never change natively (`CHILD_CR0`,
-    /// `CHILD_CR4`).
+    /// `CHILD_CR4`, `CHILD_MCE`), and keeps CR4.MCE set, so that a machine check in the child
+    /// exits.
     pub open spec fn child_owned(self) -> bool {
-        self.cr0_owned.owns(CHILD_CR0) && self.cr4_owned.owns(CHILD_CR4)
+        &&& self.cr0_owned.owns(CHILD_CR0)
+        &&& self.cr4_owned.owns(CHILD_CR4) && self.cr4_owned.owns(CHILD_MCE)
+        &&& self.reg(Reg::Cr4) & CHILD_MCE == CHILD_MCE
     }
 
     /// A run of the guest can end in exit `e`: the exits that hv turns on or off happen only
@@ -307,6 +310,12 @@ pub open spec fn ran(pre: Guest, post: Guest) -> bool {
 pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attributes: u64) -> bool {
     &&& g.reg(Reg::Base(s)) == base && g.reg(Reg::Limit(s)) == limit
     &&& g.reg(Reg::Attributes(s)) == attributes
+}
+
+/// The bits that stay set in a child, whatever it writes: the backend's, `fixed`, and CR4.MCE,
+/// which hv keeps set (`CHILD_MCE`).
+pub open spec fn child_fixed(fixed: Fixed) -> Fixed {
+    Fixed { cr4: fixed.cr4 | CHILD_MCE, ..fixed }
 }
 
 /// Guest `g` is in real mode as RESET, INIT and a SIPI, and `CreateVp` leave a processor (SDM Vol.

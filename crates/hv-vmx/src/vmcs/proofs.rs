@@ -163,7 +163,7 @@ pub proof fn lemma_reset_pat()
 
 /// With the fixed bits that hv requires (`caps::spec::fixed_ok`), the CR0 and CR4 that RESET, INIT,
 /// and a new VP give a guest in VMX operation pass the fixed-bit checks of real mode: CR0 with ET
-/// and NE, and CD and NW as `cache` has them, and CR4 with VMXE alone.
+/// and NE, and CD and NW as `cache` has them, and CR4 with VMXE, and a child's with MCE too.
 pub proof fn lemma_real_crs(caps: VmxCaps, cache: u64)
     requires
         fixed_ok(caps),
@@ -171,8 +171,9 @@ pub proof fn lemma_real_crs(caps: VmxCaps, cache: u64)
     ensures
         cr0_fixed_ok(caps, 0x30 | cache, CR0_NW_CD | 0x8000_0001),
         !bit(0x30 | cache, 0) && !bit(0x30 | cache, 31),
-        cr4_fixed_ok(caps, 0x2000),
+        cr4_fixed_ok(caps, 0x2000) && cr4_fixed_ok(caps, 0x2040),
         !bit(0x2000, 17) && !bit(0x2000, 23) && !bit(0x2000, 32),
+        !bit(0x2040, 17) && !bit(0x2040, 23) && !bit(0x2040, 32),
 {
     let (f0, f1, g0, g1) = (caps.cr0_fixed0, caps.cr0_fixed1, caps.cr4_fixed0, caps.cr4_fixed1);
     let cr0 = 0x30 | cache;
@@ -186,12 +187,13 @@ pub proof fn lemma_real_crs(caps: VmxCaps, cache: u64)
             cache & !0x6000_0000u64 == 0,
             cr0 == 0x30 | cache,
     ;
-    assert(g0 & !0x2000u64 == 0 && 0x2000u64 & !g1 == 0) by (bit_vector)
+    assert(g0 & !0x2040u64 == 0 && 0x2000u64 & !g1 == 0 && 0x2040u64 & !g1 == 0) by (bit_vector)
         requires
             g0 & !0x2000u64 == 0,
-            g1 & 0x2000u64 == 0x2000,
+            g1 & 0x2040u64 == 0x2040,
     ;
     assert(!bit(0x2000, 17) && !bit(0x2000, 23) && !bit(0x2000, 32)) by (compute);
+    assert(!bit(0x2040, 17) && !bit(0x2040, 23) && !bit(0x2040, 32)) by (compute);
 }
 
 /// With the fixed bits that hv requires (`caps::spec::fixed_ok`), `real_mode_guest`'s CR0 and CR4,
@@ -227,7 +229,7 @@ pub proof fn lemma_fixed_crs(caps: VmxCaps)
         == 0 && cr4 & (1u64 << 32u64) == 0) by (bit_vector)
         requires
             g0 & !0x2000u64 == 0,
-            g1 & 0x2000u64 == 0x2000,
+            g1 & 0x2040u64 == 0x2040,
             cr4 == g0 & g1,
     ;
 }

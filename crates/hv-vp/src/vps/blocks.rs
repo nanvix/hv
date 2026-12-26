@@ -25,16 +25,16 @@ use hv_virt::event::Plan;
 use hv_virt::filter::FilterPolicy;
 #[cfg(verus_only)]
 use hv_virt::filter::spec::Filter;
-#[cfg(verus_only)]
-use hv_virt::guest::CHILD_CR4;
 use hv_virt::guest::{CHILD_CR0, Owned, Reg};
+#[cfg(verus_only)]
+use hv_virt::guest::{CHILD_CR4, CHILD_MCE};
 
 use crate::directory::rearm::RearmCpus;
 #[cfg(verus_only)]
 use crate::directory::rearm::spec::marked;
 #[cfg(verus_only)]
 use crate::dispatch::CHILD_VP_TAG;
-use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::exits::{OWNED_CR0, OWNED_CR4, cr4_run};
 use crate::switch::ChildFilter;
 #[cfg(verus_only)]
 use crate::switch::children_filter;
@@ -249,7 +249,7 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(
         b.guest().cr0_owned.visible(b.guest().reg(Reg::Cr0)) == RESET_CR0,
         b.guest().cr4_owned.visible(b.guest().reg(Reg::Cr4)) == 0,
         b.guest().reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0,
-        b.guest().reg(Reg::Cr4) == B::spec_fixed().cr4,
+        b.guest().reg(Reg::Cr4) == cr4_run(0, B::spec_fixed().cr4),
         b.guest().injection is None,
         filtered::<B, K>(b.guest().filter),
         children_filter(b.guest().filter),
@@ -268,23 +268,28 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(
     );
     let fixed = B::fixed();
     b.set_reg(Reg::Cr0, (RESET_CR0 & !CHILD_CR0) | fixed.cr0);
-    b.set_reg(Reg::Cr4, fixed.cr4);
+    b.set_reg(Reg::Cr4, cr4_run(0, fixed.cr4));
     proof {
         let (f0, f4) = (fixed.cr0, fixed.cr4);
         reveal(filtered);
         reveal(children_filter);
         B::lemma_fixed();
         assert(OWNED_CR0 & CHILD_CR0 == CHILD_CR0) by (compute_only);
-        assert(OWNED_CR4 & CHILD_CR4 == CHILD_CR4) by (compute_only);
-        assert(OWNED_CR0 == 0xe000_0020 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+        assert(OWNED_CR4 & CHILD_CR4 == CHILD_CR4 && OWNED_CR4 & CHILD_MCE == CHILD_MCE)
+            by (compute_only);
+        assert(OWNED_CR0 == 0xe000_0020 && OWNED_CR4 == 0x1_0388_6040 && CHILD_MCE == 0x40)
+            by (compute_only);
         assert(RESET_CR0 == 0x6000_0010 && RESET_CR0 & !CHILD_CR0 == 0x10) by (compute_only);
         assert(((0x10u64 | f0) & !0xe000_0020u64) | ((0x6000_0010u64 & 0xe000_0020u64)
             & 0xe000_0020u64) == 0x6000_0010u64) by (bit_vector)
             requires
                 f0 & !0x20u64 == 0,
         ;
-        assert((f4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64) == 0) by (bit_vector)
+        let run = (0u64 & !0x1_0388_6040u64) | 0x40 | f4;
+        assert((run & !0x1_0388_6040u64) | (0u64 & 0x1_0388_6040u64) == 0 && run & 0x40 == 0x40)
+            by (bit_vector)
             requires
+                run == (0u64 & !0x1_0388_6040u64) | 0x40 | f4,
                 f4 & !0x2000u64 == 0,
         ;
     }

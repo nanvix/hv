@@ -12,7 +12,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::{Flush, Refreshed};
-use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, CHILD_MCE, Fixed, Owned, Reg, Segment};
 use hv_virt::held::Held;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
@@ -429,8 +429,13 @@ impl Processor for Cpu {
             "enter a child's block without the child's intercepts"
         );
         assert!(
-            !block.child || (block.cr0_owned.owns(CHILD_CR0) && block.cr4_owned.owns(CHILD_CR4)),
+            !block.child
+                || (block.cr0_owned.owns(CHILD_CR0) && block.cr4_owned.owns(CHILD_CR4 | CHILD_MCE)),
             "enter a child's block without hv owning the child's CR0 and CR4 bits"
+        );
+        assert!(
+            !block.child || block.reg(Reg::Cr4) & CHILD_MCE != 0,
+            "enter a child whose machine checks wouldn't exit"
         );
         let filter = &block.filter;
         assert!(

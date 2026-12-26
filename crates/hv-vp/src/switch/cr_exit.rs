@@ -45,11 +45,10 @@ use hv_virt::event::Injection;
 use hv_virt::exit::CrOp;
 use hv_virt::exit::spec::cr_reported;
 use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{CHILD_CR0, Fixed, Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, CHILD_MCE, Fixed, Reg, Segment};
 use hv_virt::reflect::RFLAGS_RF;
 
 use crate::apic::history::LocalView;
-use crate::child::proofs::lemma_cr4_taken;
 use crate::child::spec as child;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
@@ -231,8 +230,9 @@ proof fn lemma_state(regs: Regs, g: Guest, n: u8, fixed: Fixed, value: u64)
 {
     let (s, t) = (model::cr_state(regs), root::cr_state(g));
     let (vis0, act0, vis4, act4) = (s.cr0, t.cr0, s.cr4, t.cr4);
-    let (f0, f4) = (fixed.cr0, fixed.cr4);
-    assert(CHILD_CR0 == 0x6000_0000 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    let (f0, f4, shadow) = (fixed.cr0, fixed.cr4, g.cr4_owned.shadow);
+    assert(CHILD_CR0 == 0x6000_0000 && OWNED_CR4 == 0x1_0388_6040) by (compute_only);
+    assert(CHILD_MCE == 0x40) by (compute_only);
     assert(1u64 << 5u64 == 0x20 && 1u64 << 12u64 == 0x1000 && 1u64 << 16u64 == 0x1_0000 && 1u64
         << 17u64 == 0x2_0000 && 1u64 << 23u64 == 0x80_0000 && 1u64 << 31u64 == 0x8000_0000)
         by (bit_vector);
@@ -246,8 +246,9 @@ proof fn lemma_state(regs: Regs, g: Guest, n: u8, fixed: Fixed, value: u64)
         && (vis4 & 0x2_0000 != 0) == (act4 & 0x2_0000 != 0) && vis4 & 0x80_0000 == 0 && act4
         & 0x80_0000 == 0) by (bit_vector)
         requires
-            act4 == (vis4 & !0x1_0388_6000u64) | f4,
-            vis4 == (act4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64),
+            act4 == (vis4 & !0x1_0388_6040u64) | 0x40 | f4,
+            vis4 == (act4 & !0x1_0388_6040u64) | (shadow & 0x1_0388_6040u64),
+            shadow & !0x40u64 == 0,
             f4 & !0x2000u64 == 0,
     ;
     assert(bit(s.cr0, 31) == bit(t.cr0, 31) && bit(s.cr0, 16) == bit(t.cr0, 16));
@@ -495,7 +496,6 @@ pub proof fn lemma_cr4_written<B: ControlBlock>(
     let cr4 = name::CR4.0 as nat;
     let (regs, w) = (held(before, f), before.view_b(l, pic));
     B::lemma_fixed();
-    lemma_cr4_taken(value);
     crate::vps::regs::proofs::lemma_cr4_written(value, f4);
     assert forall|i: nat|
         #![trigger names().contains(i)]

@@ -171,7 +171,7 @@ fn check(h: &mut Harness, child: u64, &(what, bytes, reason, out, exits): &Own, 
 /// Puts the VP in protected mode with its own GDT and IDT if `protected`, and otherwise in real
 /// mode with the reset state's tables. CS and DS have base 0 either way: `read_only` left DS at its
 /// page. Returns whether hv took the state.
-fn enter(child: u64, protected: bool) -> bool {
+pub(super) fn enter(child: u64, protected: bool) -> bool {
     let (cr0, selector, gdt, idt) = if protected {
         let (gdt, idt) = (GDT_CODE.0 as u64 - 8, IDT_UD.0 as u64 - 6 * 8);
         (UNPAGED_CR0, 8, (gdt, 0xf), (idt, 0x6f))
@@ -203,7 +203,7 @@ fn code(bytes: &[u8]) -> [u8; 19] {
 
 /// hv's count of the children's exits at index `reason` of Stats' exits scope, the second of its
 /// two words, or `None` if the call fails.
-fn exits_of_children(reason: usize) -> Option<u64> {
+pub(super) fn exits_of_children(reason: usize) -> Option<u64> {
     let input = [0, u64::from(StatsScope::EXITS.0) << 32];
     // SAFETY: Stats writes only the output page.
     let regs = unsafe { hypercall::paged(Control::simple(CallCode::STATS), input) };
