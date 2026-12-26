@@ -9,7 +9,7 @@ checks run on a development machine.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, missing-microcode, cpus-outside-hv, smi-native, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, missing-microcode, cpus-outside-hv, smi-native, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-root-smi, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow, and pushes to `main` that change them; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand, with its crates, variants, and base | `stability`, five jobs, then `table`, one table of their proof margins, on demand beside those of the branch's base ([below](#a-branchs-proof-margins)) |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
@@ -41,6 +41,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging and with 52-bit physical addresses, of which it uses the 48 that the root's NPT maps, and the SVM backend's stages pass as they land ([testing](testing.md)) |
 | `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
 | `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Blocking since its clean days on `main` (below) |
+| `svm-root-smi` | `cargo xtask qemu svm-root-smi --accel tcg`, then `svm-root-smi-stop` | Both scenarios pass: as hv's root under SVM, the payloads of `smi-native` give their SMI handler commands from one CPU and from two at once, and the handler finds the command alone, and changes no register that hv or the root goes on with; and hv stops for an exception on a CPU that waits for a command only once the SMI is over ([testing](testing.md), #3123). Non-blocking until its first clean day on `main` (below) |
 | `svm-child-smoke` | `cargo xtask qemu svm-child-smoke --accel tcg` | The `svm-child-smoke` scenario passes: hv's test child runs through hv-vp's dispatch over hv-svm, and then the root as in `svm-root-smoke`, the backend's fourth stage. Under TCG, which loses the #DB deliveries that hv reflects into a data breakpoint, the child skips its #DB delivery loop, which WHPX and the KVM lane run. Blocking since its clean days on `main` (below) |
 | `amdvi-boot` | `cargo xtask qemu amdvi-boot --accel tcg` | The `amdvi-boot` scenario passes: hv brings AMD-Vi up on QEMU's AMD IOMMU, and its real-mode test guest runs as the root over it under SVM, as in `svm-root-smoke`, finds the IOMMU's PCI function hidden through the configuration ports and ECAM, with hv reading back that the guest's port writes to it were dropped, and ends the run with a write to the function's ECAM page, which hv takes as a root failure. Blocking since its clean days on `main` (below) |
 | `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, `ladder`, and `watchdog-reset` | The six scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, powers the machine off when that fails, and arms the platform's watchdog, which resets a machine that hangs ([testing](testing.md)) |
@@ -84,7 +85,7 @@ blocked since 2026-12-23 (#2734): every run on `main` that reached it since it l
 it. Of the runs that were cancelled by hand on 2026-12-23, one had passed it first, and the others hadn't reached it.
 `missing-microcode` started so on 2026-12-23 (#2794), its first clean day on `main`, and has blocked since 2026-12-24
 (#2734): every run on `main` that reached it since its scenarios last changed, on 2026-12-23, had passed all three.
-`cpus-outside-hv` starts so with #3107, and `smi-native` with #3123.
+`cpus-outside-hv` starts so with #3107, and `smi-native` and `svm-root-smi` with #3123.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
@@ -410,6 +411,8 @@ jobs (#2335). `exception-ud`, whose report gives the bytes at RIP, read twice, j
 non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, whose report gives them too, under TCG.
 `svm-root-smoke-wide`, `svm-root-smoke` on a CPU with 52-bit physical addresses, joined the SVM list non-blocking
 (#2901).
+`vmx-root-smi` and `svm-root-smi`, whose root gives an SMI handler of its own commands, joined the VMX and the SVM list
+non-blocking (#3123).
 `too-many-cpus`, on 65 CPUs, one more than hv runs on, left the VMX list for `ci.yml` (#3107): a Xeon 8370C runner
 passed it, but on a Xeon 6975P-C one, KVM failed VM entries (`hardware error 0x7`) before hv started, in each of three
 boots ([run 51675053560](https://github.com/nanvix/hv/actions/runs/51675053560)).

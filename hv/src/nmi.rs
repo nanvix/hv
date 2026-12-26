@@ -47,7 +47,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use hv_vmx::cpu::BhbClear;
 
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{percpu, root, shootdown, smp, stop, watchdog};
+use crate::{percpu, root, shootdown, smi, smp, stop, watchdog};
 
 /// IA32_SPEC_CTRL (SDM Vol. 4 Table 2-2).
 const SPEC_CTRL: u32 = 0x48;
@@ -183,6 +183,9 @@ extern "C" fn handle(frame: &mut Frame) {
     // The kick goes first: what a kicker stored before kicking, the watchdog's request to report
     // among them, is then visible below, even if its kick found this NMI already in flight.
     let kicked = smp::take_kick();
+    // Another CPU may have this one wait here while the firmware's SMI handler runs, or this one may
+    // have a command for it to give. A CPU that waits goes on once hv stops, too.
+    smi::nmi(cpu);
     // Once another CPU reports a fatal error, whose kick this may be, this CPU stops for good, with
     // NMIs blocked, wherever the NMI interrupted it.
     stop::park_if_stopping();

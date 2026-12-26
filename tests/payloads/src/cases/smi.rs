@@ -10,7 +10,9 @@
 //! (drivers/platform/x86/dell/dcdbas.c).
 //!
 //! A native run is the baseline: a CPU finds whatever the handler changed. Under hv, no command may
-//! change another CPU's registers, which are hv's whenever that CPU runs hv (T2, #3123).
+//! change a register of another CPU, which may run hv just then, nor one that the CPU that gives the
+//! command goes on with. So hv makes the access while every CPU's registers are in memory, and the
+//! handler finds the command, and nothing else (T2, #3123). hv drops the handler's answer.
 //!
 //! The case takes SMM over, so it runs alone (the command line's `smi`), and QEMU's firmware must
 //! leave SMM alone: its qboot does, and OVMF as `cargo xtask qemu` boots it.
@@ -19,6 +21,7 @@ mod fw_cfg;
 mod handler;
 
 use core::array;
+use core::fmt;
 use core::hint;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -38,8 +41,10 @@ const X_PM1A_EVT_BLK: usize = 148;
 const SMI_EN: u16 = 0x30;
 const APMC_EN: u32 = 1 << 5;
 const GBL_SMI_EN: u32 = 1 << 0;
-/// How many commands an AP gives while the BSP watches its own registers.
+/// How many commands each AP gives while the BSP watches its own registers.
 const COMMANDS: u32 = 100;
+/// The ICR's start-up IPI, which a CPU that runs ignores.
+const SIPI: u32 = 0b110 << 8;
 /// How long an AP may take to come online, to listen, and to run a call, in microseconds.
 const ONLINE_US: u64 = 1_000_000;
 const LISTEN_US: u64 = 1_000_000;
@@ -49,8 +54,12 @@ const CALL_US: u64 = 60_000_000;
 static IDS: [AtomicU32; CPUS] = [const { AtomicU32::new(0) }; CPUS];
 /// What each CPU's last [`answer`] found: its registers after the command, and CF.
 static ANSWERS: [[AtomicU64; 17]; CPUS] = [const { [const { AtomicU64::new(0) }; 17] }; CPUS];
-/// How many APs are about to give their [`commands`], once the BSP watches.
+/// How many APs are about to give their [`commands`], or their [`signals`], once the BSP watches.
 static READY: AtomicU32 = AtomicU32::new(0);
+/// How many rounds of start-up IPIs [`signals`] has sent while the commands came.
+static SIGNALS: AtomicU32 = AtomicU32::new(0);
+/// How many APs have yet to give all their [`commands`].
+static CALLERS: AtomicU32 = AtomicU32::new(0);
 
 pub fn run(h: &mut Harness) {
     // SAFETY: the RSDP leads to tables in RAM.
@@ -152,52 +161,45 @@ fn take_over(h: &mut Harness, enables: u16, count: usize) -> bool {
 fn give(h: &mut Harness, count: usize) {
     // First a handler that changes nothing, as a control: neither the SMIs themselves nor the
     // commands change a register.
-    let done = others_registers(h, false)
-        && others_registers(h, true)
-        && (0..count).all(|n| callers_registers(h, n));
-    if done {
+    let mut done = others_registers(h, &[1], false) && others_registers(h, &[1], true);
+    // Natively, a CPU that has yet to take the first one's SMI takes one SMI for both, and the
+    // handlers would wait for each other in vain. hv makes one access at a time.
+    if h.env() == Env::Hv && count == CPUS {
+        done = done && others_registers(h, &[1, 2], true) && between_kicks(h);
+    }
+    if done && (0..count).all(|n| callers_registers(h, n)) {
         widths(h);
     }
 }
 
-/// An AP gives [`COMMANDS`] commands, whose handler changes the BSP's registers alone, or none if
-/// not `change`, while the BSP runs CPUID, which exits to hv, over and over. Returns whether the
-/// handlers are done.
-fn others_registers(h: &mut Harness, change: bool) -> bool {
-    let id = IDS[1].load(Ordering::Relaxed);
-    let mailbox = handler::mailbox();
-    // Bit 0 is the BSP's.
-    handler::expect(change.into());
-    mailbox.stop.store(0, Ordering::Release);
-    READY.store(0, Ordering::Release);
-    let runs = handler::runs();
-    let mut registers = pattern();
-    let posted = smp::post(0, id, commands).is_some();
-    let ready = posted && time::wait_for(LISTEN_US, || READY.load(Ordering::Acquire) == 1);
-    if ready {
-        // SAFETY: the function only runs CPUID, and keeps every register that Rust needs.
-        unsafe { handler::smi_watch(&mut registers) };
-    } else {
-        // If the AP takes the call after all, it gives no command.
-        mailbox.stop.store(1, Ordering::Release);
+/// The CPUs whose registers the handler changes at an AP's commands, by their bits: natively, the
+/// BSP's alone, which looks at them. Under hv, no CPU may notice, so every CPU's.
+fn changed_cpus(h: &Harness) -> u32 {
+    match h.env() {
+        Env::Native => 1 << 0,
+        Env::Hv => (1 << CPUS) - 1,
     }
-    let ran = posted && smp::join(0, commands, if ready { CALL_US } else { 0 });
-    let done = ready && ran && handler::settled();
-    let each = handler::runs()
-        .iter()
-        .zip(runs)
-        .all(|(now, before)| *now - before == COMMANDS || (*now, before) == (0, 0));
+}
+
+/// Each of the CPUs `callers`, which are APs, gives [`COMMANDS`] commands at the same time, whose
+/// handler changes registers of [`changed_cpus`], or none if not `change`, while the BSP runs CPUID,
+/// which exits to hv, over and over. Returns whether the handlers are done.
+fn others_registers(h: &mut Harness, callers: &[usize], change: bool) -> bool {
+    handler::expect(if change { changed_cpus(h) } else { 0 });
+    let runs = handler::runs();
+    let (done, registers) = watch(callers, &[]);
+    let given = COMMANDS * callers.len() as u32;
+    let each = came_to(runs, given);
+    let from = Ids(callers);
     if !change {
         h.check(
-            format_args!(
-                "{COMMANDS} commands from cpu {id}, answered with nothing, change nothing"
-            ),
+            format_args!("{given} commands from {from}, answered with nothing, change nothing"),
             done && each && registers == pattern(),
         );
         return done;
     }
     h.check(
-        format_args!("{COMMANDS} commands from cpu {id} run the handler as often on every CPU"),
+        format_args!("{given} commands from {from} run the handler as often on every CPU"),
         done && each,
     );
     // CPUID leaves these alone: R15 to R8, RDI, RSI, and RBP.
@@ -208,15 +210,100 @@ fn others_registers(h: &mut Harness, change: bool) -> bool {
     };
     match h.env() {
         Env::Native => h.check(
-            format_args!("{COMMANDS} commands from cpu {id} change the BSP's registers as often"),
-            changed(COMMANDS.into()),
+            format_args!("{given} commands from {from} change the BSP's registers as often"),
+            changed(given.into()),
         ),
-        Env::Hv => h.check(
-            format_args!("{COMMANDS} commands from cpu {id} change none of the BSP's registers"),
-            changed(0),
-        ),
+        Env::Hv => {
+            h.check(
+                format_args!("{given} commands from {from} change none of the BSP's registers"),
+                changed(0),
+            );
+            h.check(
+                format_args!("the handler finds the commands of {from}, and nothing else"),
+                finds_only_commands(callers),
+            );
+        }
     }
     done
+}
+
+/// CPU 1 gives commands while CPU 2 has hv kick the other CPUs over and over. For each command, hv
+/// must have CPU 2 wait too, but not before it has sent a kick that others count on. Returns whether
+/// the handlers are done.
+fn between_kicks(h: &mut Harness) -> bool {
+    handler::expect(changed_cpus(h));
+    let runs = handler::runs();
+    SIGNALS.store(0, Ordering::Release);
+    let (done, registers) = watch(&[1], &[(2, signals)]);
+    let rounds = SIGNALS.load(Ordering::Acquire);
+    let unchanged = registers == pattern() && finds_only_commands(&[1]);
+    h.check(
+        format_args!(
+            "{COMMANDS} commands get through while hv kicks the CPUs all the time ({rounds} rounds)"
+        ),
+        done && rounds > 0 && came_to(runs, COMMANDS) && unchanged,
+    );
+    done
+}
+
+/// Has each of the CPUs `callers` give [`COMMANDS`] commands, and those in `beside` run a function
+/// of their own, while the BSP runs CPUID with [`pattern`] in its registers. Returns whether all of
+/// them ran, and the handlers are done, and what the BSP then finds in its registers.
+fn watch(callers: &[usize], beside: &[(usize, fn())]) -> (bool, Registers) {
+    let id = |n: usize| IDS[n].load(Ordering::Relaxed);
+    let mailbox = handler::mailbox();
+    mailbox.stop.store(0, Ordering::Release);
+    READY.store(0, Ordering::Release);
+    CALLERS.store(callers.len() as u32, Ordering::Release);
+    let count = (callers.len() + beside.len()) as u32;
+    let calls = || {
+        let commands = callers.iter().map(|&n| (n, commands as fn()));
+        commands.chain(beside.iter().copied())
+    };
+    let mut registers = pattern();
+    let posted = calls().all(|(n, f)| smp::post(n - 1, id(n), f).is_some());
+    let ready = posted && time::wait_for(LISTEN_US, || READY.load(Ordering::Acquire) == count);
+    if ready {
+        // SAFETY: the function only runs CPUID, and keeps every register that Rust needs.
+        unsafe { handler::smi_watch(&mut registers) };
+    } else {
+        // An AP that takes the call after all gives no command.
+        mailbox.stop.store(1, Ordering::Release);
+    }
+    let us = if ready { CALL_US } else { 0 };
+    let ran = posted && calls().all(|(n, f)| smp::join(n - 1, f, us));
+    (ready && ran && handler::settled(), registers)
+}
+
+/// CPUs, by number, printed by their x2APIC IDs.
+struct Ids<'a>(&'a [usize]);
+
+impl fmt::Display for Ids<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for (i, &n) in self.0.iter().enumerate() {
+            let and = if i == 0 { "" } else { " and " };
+            write!(f, "{and}cpu {}", IDS[n].load(Ordering::Relaxed))?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether `f` holds of every general-purpose register but RSP.
+fn but_rsp(f: impl Fn(usize) -> bool) -> bool {
+    (0..16).filter(|&i| i != RSP).all(f)
+}
+
+/// Whether, since [`handler::expect`], the handler has found the command in the registers of the
+/// CPUs `callers`, and nothing else in any CPU's but RSP.
+fn finds_only_commands(callers: &[usize]) -> bool {
+    (0..CPUS).all(|n| {
+        let mut only: Registers = [0; 16];
+        if callers.contains(&n) {
+            only[RAX] = handler::COMMAND.into();
+        }
+        let seen = handler::seen(n);
+        but_rsp(|i| seen[i] == only[i])
+    })
 }
 
 /// CPU `n` gives a command, whose handler changes that CPU's registers alone. Returns whether the
@@ -228,19 +315,32 @@ fn callers_registers(h: &mut Harness, n: usize) -> bool {
     let ran = on(n, answer) && handler::settled();
     h.check(
         format_args!("a command from cpu {id} runs the handler once on every CPU"),
-        ran && ran_once(runs),
+        ran && came_to(runs, 1),
     );
     let (sent, seen) = (pattern(), handler::seen(n));
-    let but_rsp = |f: &dyn Fn(usize) -> bool| (0..16).filter(|&i| i != RSP).all(f);
     let found = |i: usize| ANSWERS[n][i].load(Ordering::Acquire);
-    h.check(
-        format_args!("the handler finds the registers of cpu {id}, which called it"),
-        but_rsp(&|i| seen[i] == sent[i]),
-    );
-    h.check(
-        format_args!("cpu {id} finds the handler's answer in 15 registers and CF"),
-        but_rsp(&|i| found(i) == sent[i] + 1) && found(CARRY) == 1,
-    );
+    match h.env() {
+        Env::Native => {
+            h.check(
+                format_args!("the handler finds the registers of cpu {id}, which called it"),
+                but_rsp(|i| seen[i] == sent[i]),
+            );
+            h.check(
+                format_args!("cpu {id} finds the handler's answer in 15 registers and CF"),
+                but_rsp(|i| found(i) == sent[i] + 1) && found(CARRY) == 1,
+            );
+        }
+        Env::Hv => {
+            h.check(
+                format_args!("the handler finds the command of cpu {id}, and nothing else"),
+                finds_only_commands(&[n]),
+            );
+            h.check(
+                format_args!("cpu {id} finds its registers and CF as they were"),
+                but_rsp(|i| found(i) == sent[i]) && found(CARRY) == 0,
+            );
+        }
+    }
     ran
 }
 
@@ -261,27 +361,33 @@ fn widths(h: &mut Harness) {
         let before = handler::runs();
         // SAFETY: the handler is in place, and changes nothing now.
         unsafe { handler::command(width) };
-        handler::settled() && ran_once(before)
+        handler::settled() && came_to(before, 1)
     };
+    let both = given(Width::Word) && given(Width::Doubleword);
     h.check(
         "a command as a word, and one as a doubleword, run the handler once on every CPU",
-        given(Width::Word) && given(Width::Doubleword),
+        both,
     );
-    // KVM passes the second byte on to the command port, and TCG doesn't: this one only has to get
-    // through hv.
-    given(Width::Above);
+    if !both {
+        return;
+    }
+    // KVM passes on what is for the command port, and TCG doesn't: these only have to get through hv.
+    given(Width::PortBelow);
+    given(Width::TwoBelow);
+    // SAFETY: as for the reads above, and nothing decodes the two ports below.
+    let _ = unsafe { [x86::inw(port - 1).into(), x86::inl(port - 2)] };
     h.check(
-        "a command as the second byte of a word, at the port below, gets through",
+        "commands and reads that begin below the port get through",
         handler::settled(),
     );
 }
 
-/// Whether every CPU's handler has come to one command since it had come to `before`.
-fn ran_once(before: [u32; CPUS]) -> bool {
+/// Whether every CPU's handler has come to `given` commands since it had come to `before`.
+fn came_to(before: [u32; CPUS], given: u32) -> bool {
     handler::runs()
         .iter()
         .zip(before)
-        .all(|(now, before)| *now - before == 1 || (*now, before) == (0, 0))
+        .all(|(now, before)| *now - before == given || (*now, before) == (0, 0))
 }
 
 /// What a CPU's registers hold when it gives a command: a value of its own in each, with the
@@ -320,8 +426,8 @@ fn answer() {
     }
 }
 
-/// Gives [`COMMANDS`] commands, one after the other, once the BSP watches its registers, and then
-/// has the BSP stop. If the BSP doesn't wait for it any more, it gives none.
+/// Gives [`COMMANDS`] commands, one after the other, once the BSP watches its registers. The last
+/// AP to be done has the BSP stop. If the BSP doesn't wait for it any more, it gives none.
 fn commands() {
     let mailbox = handler::mailbox();
     READY.fetch_add(1, Ordering::Release);
@@ -335,5 +441,27 @@ fn commands() {
         // SAFETY: as in `answer`.
         unsafe { handler::smi_command(&mut pattern()) };
     }
-    mailbox.stop.store(1, Ordering::Release);
+    if CALLERS.fetch_sub(1, Ordering::AcqRel) == 1 {
+        mailbox.stop.store(1, Ordering::Release);
+    }
+}
+
+/// Sends the other CPUs start-up IPIs, in rounds, until the BSP stops. The first round comes before
+/// the commands. The CPUs run, so they ignore the IPIs, but hv kicks the CPU for each.
+fn signals() {
+    let mailbox = handler::mailbox();
+    let mut ready = false;
+    while mailbox.stop.load(Ordering::Acquire) == 0 {
+        for n in [0, 1, 3] {
+            // SAFETY: a CPU that runs ignores a start-up IPI.
+            if unsafe { apic::send(IDS[n].load(Ordering::Relaxed), SIPI) }.is_err() {
+                return;
+            }
+        }
+        SIGNALS.fetch_add(mailbox.watching.load(Ordering::Acquire), Ordering::Release);
+        if !ready {
+            READY.fetch_add(1, Ordering::Release);
+            ready = true;
+        }
+    }
 }

@@ -455,6 +455,37 @@ pub proof fn lemma_refused(
     }
 }
 
+/// No access of the root's to the SMI command port that hv-spec's `intercepts` names goes out but
+/// as `io::Outcome::Smi`, which hv's glue makes while every CPU that runs hv has its registers in
+/// memory (T2, #3123): hv never forwards it as the root issued it, and never leaves it to the
+/// configuration lock, which would.
+pub proof fn lemma_smi_command(
+    c: io::Config,
+    pm1s: Seq<intercepts::Pm1>,
+    pm1_only: bool,
+    smi_cmd: nat,
+    s4bios_req: nat,
+    iommus: Seq<nat>,
+    config: Config,
+    port: u16,
+    size: u32,
+    write: Option<u32>,
+    string: bool,
+)
+    requires
+        size == 1 || size == 2 || size == 4,
+        intercepts(c, pm1s, pm1_only, smi_cmd, s4bios_req, iommus, config).smi matches Some(smi)
+            && port <= smi.port < port + size,
+    ensures
+        ({
+            let o = io::spec::handle(port, size, write, string, c);
+            &&& o != io::Outcome::Forward && o != io::Outcome::Config
+            &&& write is Some ==> o == io::Outcome::Smi || o == io::Outcome::Dropped || o
+                == io::Outcome::Gp
+        }),
+{
+}
+
 /// String I/O that touches a port that hv-spec's `policed` names, `at`, raises #GP: hv never
 /// forwards it.
 pub proof fn lemma_string(

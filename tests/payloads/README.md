@@ -162,8 +162,9 @@ those of the CPUs that the case names add 1 to 15 of their registers and complem
 answers in registers. Natively, as `smi-native` runs it, that's what a CPU finds: its answer, when it gives
 a command itself, and as many changes as there were commands, when another CPU gives them. As a control, the
 case first has the handler change nothing. It also gives commands in the other widths, and reads the port.
-Under hv, no command may change another CPU's registers, which are hv's while that CPU runs hv. hv breaks
-there today (#3123).
+Under hv, as `svm-root-smi` and `vmx-root-smi` run it, the handler must find the command alone, and no command
+may change a register of any CPU, since a CPU may run hv just then (#3123). Commands must get through when two
+CPUs give them at once, too, and while hv kicks the CPUs all the time.
 
 ## As a child's kernel
 
