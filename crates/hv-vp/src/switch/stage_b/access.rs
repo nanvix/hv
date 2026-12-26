@@ -11,11 +11,12 @@
 //! activity (`lemma_access_b`). An access to the xAPIC page is the MOV that hv decoded, in the code
 //! that the VP runs and with the value that a store writes, which the record holds as the model
 //! does (`lemma_page_b`). The instruction's completion, which writes the VP's other registers, is
-//! hv-spec's `exit::msr_read`, `msr_written`, `msr_refused`, which #2774 defines, and `cr8_read`,
-//! `cr8_written`, `page_loaded` and `page_stored`, which the model leaves opaque for now (#2784),
-//! as it leaves a MOV to CR8's operand (`exit::cr8_source`): the lemma takes that operand as hv
-//! reads it. The record's limits are its CPUID table's (`vps::policy::spec::limits_ok`), as the run
-//! states (`child::accessed`), so its physical-address width is the model's.
+//! hv-spec's `exit::msr_read`, `msr_written`, `msr_refused`, `cr8_read` and `cr8_written`, and
+//! `page_loaded` and `page_stored`, which the model leaves opaque for now (#2784). A MOV to CR8's
+//! operand, as hv reads it, is hv-spec's (`exit::cr8_source`, `lemma_cr8_operand`), since the
+//! access is the one that the exit reports (`child::Accessed::named`). The record's limits are its
+//! CPUID table's (`vps::policy::spec::limits_ok`), as the run states (`child::accessed`), so its
+//! physical-address width is the model's.
 
 use vstd::arithmetic::power2::{lemma_pow2_adds, lemma2_to64, lemma2_to64_rest, pow2};
 use vstd::prelude::*;
@@ -55,6 +56,7 @@ use crate::record::Record;
 use crate::root::hvctl::proofs::lemma_gprs;
 use crate::root::hvctl::spec::{names_gprs, operand};
 use crate::root::spec::edx_eax;
+use crate::switch::cr_exit::lemma_cr8_source;
 use crate::switch::spec::apic_msr as hv_apic_msr;
 use crate::switch::view::lemma_held;
 use crate::vps::policy::spec::{lemma_limits_ok, limits_ok};
@@ -386,15 +388,58 @@ pub proof fn lemma_fault_alike(
 {
 }
 
+/// A stage B VP's access `a` by CR8, which its exit is (`Accessed::named`), names one of the 16
+/// general registers, the one that the exit's report gives hv-spec (`exit::cr8_gpr`).
+pub proof fn lemma_cr8_named<B: ControlBlock>(a: Accessed<B>)
+    requires
+        a.ok(),
+        a.named(),
+        a.access is Cr8Read || a.access is Cr8Write,
+    ensures
+        a.gpr < 16,
+        model::cr8_gpr(a.rec.block.exit_report()) == a.gpr as nat,
+{
+    let q = field(a.rec.block.exit_report().qualification, 0, pow2(64)) as u64;
+    assert(a.info.exit matches hv_virt::exit::Exit::CrAccess { cr: 8, .. });
+    assert(hv_hwspec::vmx::exit_info::cr_access(q).gpr == a.gpr);
+    assert((q & ((0xffff_ffff_ffff_ffffu64 >> 52u64) & (0xffff_ffff_ffff_ffffu64 << 8u64))) >> 8u64
+        < 16) by (bit_vector);
+}
+
+/// A stage B VP's MOV to CR8 in access `a`, which its exit is (`Accessed::named`), writes the
+/// operand that hv read by hv-spec's `exit::cr8_source` of the registers of VP `a.vp` in state `s`,
+/// which the model holds with the record as the access found it (`models`), for exit report `info`.
+proof fn lemma_cr8_operand<B: ControlBlock>(
+    s: State,
+    info: model::ExitInfo,
+    a: Accessed<B>,
+    pic: Option<u8>,
+)
+    requires
+        a.ok(),
+        a.named(),
+        a.found.value() is Some,
+        models(s.vp(a.vp), a.rec, a.found.value()->Some_0, pic),
+        info == a.rec.block.exit_report(),
+    ensures
+        a.access is Cr8Write ==> a.operand == model::cr8_source(s.vp(a.vp).regs, info),
+{
+    if a.access is Cr8Write {
+        lemma_cr8_named(a);
+        lemma_cr8_source(a.rec, a.found.value()->Some_0, pic, a.gpr, info);
+    }
+}
+
 /// A stage B VP's access to its vLAPIC, which its run served as `a` says (`child::Accessed::ok`)
 /// from APIC side `f`, the side that its hold found, and left as side `l`, is hv-spec's
 /// `Exit::Apic` with the access and the hold's result, in any state `s` whose VP `v`, which CPU
 /// `cpu` runs, the model holds with the record as the access found it and `f` (`models`), with any
-/// PIC vector `pic`, given that the record's limits are its CPUID table's
-/// (`vps::policy::spec::limits_ok`), as the run states (`child::accessed`), that a MOV to
-/// CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`, which the model
-/// leaves opaque), and that an access to the xAPIC page is the exit's, at an address that the VP's
-/// partition doesn't map for the MOV. An access to the xAPIC page that the vLAPIC doesn't claim
+/// PIC vector `pic`, given that the access is the one that the exit is, which `info` reports
+/// (`child::Accessed::named`), so that a MOV to CR8's operand, as hv read it, is the one that
+/// hv-spec reads (`exit::cr8_source`, `lemma_cr8_operand`), that the record's limits are its
+/// CPUID table's (`vps::policy::spec::limits_ok`), as the run states (`child::accessed`), and
+/// that an access to the xAPIC page is the exit's, at an address that the VP's partition doesn't
+/// map for the MOV. An access to the xAPIC page that the vLAPIC doesn't claim
 /// (`Outcome::Unclaimed`) isn't an `Exit::Apic`. The vLAPIC allows the result with the model's
 /// operand and physical-address width, and with the timer's clock at the root's TSC that the access
 /// read (`exit::vp_apic_allows`), and the step leaves VP `v` as the model holds it with `l`, as far
@@ -412,9 +457,9 @@ pub proof fn lemma_fault_alike(
 /// exit is an instruction's, which interrupts no delivery (VMX's IDT-vectoring information and
 /// SVM's EXITINTINFO are valid only for an exit during an event's delivery), and with none
 /// interrupted, `child::keep` keeps the delivery that the entry held. Putting the take-back first
-/// instead would also need world-switch's `exit::cr8_source`, which the model leaves opaque, not
-/// to read the vLAPIC's names that the take-back changes, as `exit::msr_refused` doesn't; the
-/// vLAPIC's own state doesn't decide a fault (`lemma_fault_alike`).
+/// instead would also need `exit::cr8_source` and `exit::msr_refused` not to read the vLAPIC's
+/// names that the take-back changes, which they don't: the one reads a general register and 64-bit
+/// mode, and the other none; the vLAPIC's own state doesn't decide a fault (`lemma_fault_alike`).
 pub proof fn lemma_access_b<B: ControlBlock>(
     s: State,
     cpu: CpuId,
@@ -432,7 +477,8 @@ pub proof fn lemma_access_b<B: ControlBlock>(
         models(s.vp(a.vp), a.rec, a.found.value()->Some_0, pic),
         limits_ok(a.rec.table(), a.rec.limits),
         !(a.outcome is Unclaimed),
-        a.access is Cr8Write ==> a.operand == model::cr8_source(s.vp(a.vp).regs, info),
+        a.named(),
+        info == a.rec.block.exit_report(),
         a.op matches ApicAccess::Page { mov, .. } ==> {
             let (gpa, m) = (info.guest_physical_address, s.aspace(a.vp.partition));
             &&& gpa == page_gpa(a.access)
@@ -468,6 +514,7 @@ pub proof fn lemma_access_b<B: ControlBlock>(
     if !(a.access is Cr8Write) {
         lemma_wrmsr_b(rec, f, pic);
     }
+    lemma_cr8_operand(s, info, a, pic);
     if let ApicAccess::Page { index, mov, len, insn } = op {
         let g = rec.block.guest();
         lemma_gprs(code_mode(g), insn, mov, len);
