@@ -396,7 +396,8 @@ The refusals that real firmware may trip:
   check takes 656 of the 662 FADTs in [linuxhw/ACPI](https://github.com/linuxhw/ACPI), and the other 6 are of
   hardware-reduced platforms. If a machine under hv doesn't suspend, or doesn't turn off, hv's log says whether hv
   dropped the root's request: `dropped the root's request for sleep type 5 (byte 1 of PM1a's control register)`, for
-  example.
+  example, or `dropped the root's request for S4BIOS (port 0x…)`. hv logs only the first request of each kind in a
+  boot, so one line can stand for many.
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
 - **Memory past the root's tables.** The root's EPT or NPT ends at 48 address bits at most, and lower where Intel's
   TME-MK takes some of the processor's. hv's frame table ends there too. If the memory map lists memory past that end,
