@@ -827,9 +827,10 @@ builds run the test guest instead. `stop::fatal` reports and resets once, with t
 **NMIs** (`hv/src/nmi.rs`, `hv/src/smp.rs`). An NMI arrives on its own stack (IST2). The handler consumes the CPU's
 kick flag and serves its mailbox (`hv_smp::mailbox`), then returns. An NMI that no kick explains is the root's: the
 root run loop hands it to the CPU's root vCPU as a virtual NMI (`root::nmi`, #610), and a parked CPU drops it. Its
-obligations: it never faults, since a fault's `iretq` would unblock NMIs; it never waits for a lock or another CPU;
-and what it logs skips the log's lock. Checked by: TRUSTED: NMI handler, cross-CPU requests, IDT, log; smp-smoke's
-kick round trips.
+obligations: it never faults, since a fault's `iretq` would unblock NMIs; it never waits for a lock, nor for another CPU
+but the one that makes an access of the root's to the SMI command port (`hv/src/smi.rs`, #3123); and what it logs skips
+the log's lock. Checked by: TRUSTED: NMI handler, cross-CPU requests, hv's holds for the SMI command port, IDT, log;
+smp-smoke's kick round trips.
 
 **VM entries and exits** (`hv_vmx::run`, `hv_vmx::cpu`; [exits and interrupts](architecture/exits-and-interrupts.md)).
 `run` checks the VMCS shadow, writes it, and enters; the exit comes back through the trusted trampolines to `run`,
