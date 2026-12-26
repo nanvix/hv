@@ -130,10 +130,16 @@ only to CPUs that must act *now*:
   tags of its cached translations can be reused at once ([memory](memory.md#unmap-and-tlb-shootdown));
 - for an MTRR update, which retypes the root's EPT, the CPUs that run the root, twice, as for a deposit
   ([below](#memory-types-and-mtrr-virtualization));
-- for an INIT or SIPI to a root vCPU, that vCPU's CPU ([boot](boot.md#ap-start-the-initsipi-state-machine)).
+- for an INIT or SIPI to a root vCPU, that vCPU's CPU ([boot](boot.md#ap-start-the-initsipi-state-machine));
+- for what comes to a child's VP that runs, such as an interrupt, an IPI, or a TLB flush, the CPU that runs it
+  ([kicks](vlapic.md#ipis-and-kicks));
+- for an access of the root's to the SMI command port, every other CPU that runs hv, which then waits, and at last the
+  CPU itself, which makes it ([below](#commands-to-the-firmwares-smi-handler));
+- for hv's stop after a fatal error, every other CPU that runs hv, and for its watchdog, a CPU that stays in hv too long
+  ([crash diagnostics](crash-diagnostics.md)).
 
-These events are rare, and the invalidations among them are batched. Every other invalidation is lazy: each CPU
-compares EPT generations at dispatch.
+But for what comes to a child's VP, these events are rare, and the invalidations among them are batched. Every other
+invalidation is lazy: each CPU compares EPT generations at dispatch.
 
 ```mermaid
 sequenceDiagram

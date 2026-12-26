@@ -430,8 +430,11 @@ unchanged.
 
 ## What the proofs don't cover
 
-- Microarchitectural side channels. The speculation mitigations are applied and tested, but not proven: T6 is about
-  architectural state.
+- Microarchitectural side channels: T6 is about architectural state. Of the speculation mitigations, it's proved that hv
+  chooses the ones that each CPU's enumeration calls for, that each run of a guest asks for the ones that hv's glue gave
+  its CPU, and, by hv-hwspec's models, what they do on AMD's processors where hv names no gap ([theorem
+  coverage](../theorem-coverage.md#t6-cpu-state-isolation)). That the glue gives each CPU the chosen ones, that hv's
+  trusted code applies them, and what they do on Intel's processors rest on review and tests.
 - Resource channels that the root's calls drive: hv's deposit pool, its partition identifiers, the frame table, and
   the frames of VPs' run pages. Through them, the root's calls on one partition's behalf can change the outcomes of
   its calls on another's. They carry only the root's decisions, never register state, and T6 leaves them out, as it
