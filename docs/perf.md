@@ -317,8 +317,9 @@ medians of the later passes, with the lowest and the highest:
 
 **An IPI to a CPU that runs, without a return to the root, nested (2026-12-24).** hv kicks a CPU that runs a stage B
 VP to give it an interrupt. Until #2950, the kick ended the VP's run: hv returned to the root, hvdrv dispatched the
-VP again, and only then did hv inject the interrupt. Now hv enters the VP again itself, and returns to the root only
-at a second kick's exit in a row (#3015, [vLAPIC](architecture/vlapic.md#ipis-and-kicks)).
+VP again, and only then did hv inject the interrupt. Now hv enters the VP again itself. It returns to the root at a
+second kick's exit in a row (#3015), and still where a kick comes between its plan and the entry, which that kick holds
+back ([vLAPIC](architecture/vlapic.md#ipis-and-kicks)).
 
 One local build of hv, from #3015's ca74b5c6a, had three rules for that, which its children got by turns: hv returns
 at each kick's exit, as before; it goes on after each one, up to the bound of 64 exits; or it returns at the second
@@ -357,8 +358,9 @@ lowest and the highest:
 
 - **What it shows.**
   - An IPI to a CPU that runs takes 39% less time without the HV#1 interface, and 53% less with it. The limit makes
-    no difference: a second kick came in a row once in 100 kicks, or less often. On the same host's slow cores, a
-    prototype without the limit had saved 45% and 60%, over 80 children (2026-12-23).
+    no difference: where hv goes on after each kick, a second one came in a row in 1% of a child's kicks (the median),
+    and in 4.5% at most. On the same host's slow cores, a prototype without the limit had saved 45% and 60%, over 80
+    children (2026-12-23).
   - A CPU that sleeps gains nothing, as the round trips and the sleeps show: nobody kicks it, since the interrupt
     wakes the VP's thread in the root.
   - The limit is there for the storm. Without it, one of the root's interrupts waited for 58.4 ms, through dozens of
@@ -371,10 +373,12 @@ lowest and the highest:
     a VP can still keep another VP of its child from most of its running, by IPIs alone.
 - **On other runners,** and in two later runs with the limit (51655674403, main's 99c0aeccb with #2950, and
   51737719657, main's f228cb879 with it), the slowest interrupt took 5.5 ms on a Xeon Platinum 8573C and 11.1 ms on a
-  Xeon Platinum 8370C. On a Xeon 6973P-C it took 6.9 ms, and on one EPYC 9V45 2.4 ms, more than in the table. In the
-  lane's earlier runs, without the limit, it took up to 9.2 ms on the 8573C (4.6 ms with a return at each kick's
-  exit), and up to 20.4 ms on the 8370C (11.0 ms). On the 8370C, the kicked VP took less than 2% of the IPIs in four of
-  nine storms, one of them with the limit, and at most 13% (3% with a return at each kick's exit).
+  Xeon Platinum 8370C. On a Xeon 6973P-C it took 6.9 ms, on one EPYC 9V45 2.4 ms, and in a third run with the limit
+  (51568912355) 1.8 ms on an EPYC 7763, all more than in the table. In the lane's earlier runs, without the limit, it
+  took up to 9.2 ms on the 8573C (4.6 ms with a return at each kick's exit), and up to 20.4 ms on the 8370C (11.0 ms).
+  On the 8370C without SMT, the kicked VP took less than 2% of the IPIs in four of nine storms, one of them with the
+  limit, and at most 13% (3% with a return at each kick's exit). With SMT, in four storms before the limit, it took 1%
+  to 2%, and its loop made 11 to 56 steps for each IPI.
 - **What it can't say.** What any of this costs on hardware (#2053), where an exit costs far less. The lane
   validates rather than measures (PLAN §7.6), and each of these slowest interrupts is a single sample. It also can't
   say what several senders cost. If they kick one VP at once, every second kick in a row returns to the root, as
