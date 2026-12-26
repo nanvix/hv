@@ -7,7 +7,7 @@
 use vstd::prelude::*;
 
 use hv_spec::exit::{Exit, ExitInfo as Report, can_take, inject, outranks, refusable, to_root};
-use hv_spec::prim::ROOT;
+use hv_spec::prim::{ROOT, VpRef};
 use hv_spec::state::{Event, State, Vp};
 use hv_spec::system::proofs::lemma_next;
 use hv_spec::system::{Step as SpecStep, next};
@@ -15,10 +15,10 @@ use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::event::spec::{after_inject, delivers, without_pic};
 
-use super::spec::{Leg, at, holds, runs_child, sound, vmms};
+use super::spec::{Leg, at, ended, holds, runs_child, sound, vmms, worked};
 use crate::apic::plan::spec::fresh;
-use crate::child::steps::{Phase, Step, yielded};
-use crate::child::{Late, replanned, requeued};
+use crate::child::steps::{Phase, Point, Step, yielded};
+use crate::child::{Late, concluded, replanned, requeued};
 use crate::directory::events::spec::vectors;
 use crate::record::Record;
 use crate::switch::refused::lemma_refused_a;
@@ -233,6 +233,12 @@ pub(super) proof fn lemma_given<B: ControlBlock>(leg: Leg<B>)
     let step = SpecStep::Untake { cpu: leg.cpu, event: e };
     assert(next(leg.s, end, step));
     lemma_sound(leg.s, end, step);
+    assert forall|rec: Record<B>| holds(leg.s, leg.v, rec) implies #[trigger] holds(
+        end,
+        leg.v,
+        rec,
+    ) by {}
+    lemma_ended_over(leg.s, end, leg.v, leg.from, leg.to);
     assert(leg.takes(end));
 }
 
@@ -250,6 +256,42 @@ pub(super) proof fn lemma_no_step<B: ControlBlock>(leg: Leg<B>)
     reveal(Leg::given);
     reveal(Leg::takes);
     assert(leg.takes(leg.s));
+    if leg.step is PicBack {
+        lemma_ended_over(leg.s, leg.s, leg.v, leg.from, leg.to);
+    }
+}
+
+/// A step that keeps the VP's record and hv's work at its exit, from point `from` to `to`, and leads
+/// from `s` to `t`, which holds the VP as each record that `s` holds it as, keeps what `at` says of
+/// the registers that the exit's end leaves (`worked`).
+pub(super) proof fn lemma_ended_over<B: ControlBlock>(
+    s: State,
+    t: State,
+    v: VpRef,
+    from: Point<B>,
+    to: Point<B>,
+)
+    requires
+        worked(from) ==> forall|rec: Record<B>| #[trigger] ended(from, rec) ==> holds(s, v, rec),
+        to.rec == from.rec,
+        from.phase matches Phase::Exited { info, held, carried, did }
+            && to.phase matches Phase::Exited { info: i, held: h, carried: c, did: d } && i == info
+            && h == held && c == carried && d.own == did.own,
+        forall|rec: Record<B>|
+            rec.apic == from.rec.apic && holds(s, v, rec) ==> #[trigger] holds(t, v, rec),
+    ensures
+        worked(to) ==> forall|rec: Record<B>| #[trigger] ended(to, rec) ==> holds(t, v, rec),
+{
+    assert forall|rec: Record<B>| worked(to) && #[trigger] ended(to, rec) implies holds(
+        t,
+        v,
+        rec,
+    ) by {
+        assert(ended(from, rec));
+        assert(rec.apic == from.rec.apic) by {
+            reveal(concluded);
+        }
+    }
 }
 
 /// Where hv returns the CPU to the root on its own, or after its checks refused the entry, hv-spec holds

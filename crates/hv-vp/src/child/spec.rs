@@ -353,6 +353,29 @@ pub open spec fn gpr_answered<B: ControlBlock>(
     &&& after.guest() == completed(mid.guest(), len)
 }
 
+/// Block `after` is `before` once hv served a stage B VP's vLAPIC access `access`, of `len` bytes,
+/// with outcome `o` (`vlapic_access`), as the proofs over the VP's record name it: for a read, through
+/// a block between hv's write of the value and its completion of the instruction, to general register
+/// `gpr` for a MOV from CR8 or a load from the xAPIC page (`gpr_answered`), and to EDX:EAX otherwise
+/// (`msr_answered`).
+pub open spec fn access_answered<B: ControlBlock>(
+    before: B,
+    after: B,
+    access: Access,
+    o: Outcome,
+    gpr: u8,
+    len: u8,
+) -> bool {
+    match o {
+        Outcome::Read(v) => if access is Cr8Read || access is PageRead {
+            exists|mid: B| #[trigger] gpr_answered(before, mid, after, gpr, v, len)
+        } else {
+            exists|mid: B| #[trigger] msr_answered(before, mid, after, v, len)
+        },
+        _ => true,
+    }
+}
+
 /// Block `mid` is `before` once hv completed the instruction, `len` bytes long: the first step of
 /// a MOV to CR0 or CR4 that hv takes (`child::write_cr0`, `write_cr4`), which lets the proofs name
 /// the record between its steps (`switch::cr_exit`).
