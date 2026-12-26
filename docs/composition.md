@@ -1016,6 +1016,8 @@ its VMCB and gives hv-svm's fetch the child's memory.
     (`dispatch::Seen`, #3055). That makes it hv-spec's DispatchVp, given that the glue reads the run page as hv-spec's
     decode does, and for a stage B VP, that the model's APIC side is the one that it saw
     (`dispatch::model::lemma_dispatch_a` and `lemma_dispatch_b`, #3088, #3106).
+    The glue returns each refusal's status from `hv_vp::dispatch::status`, which hv-spec explains for the reason
+    that the refusal gives (`dispatch::model::lemma_status`, #3032).
   - Inside it: the slot protocol (hold, run, park), `hv_vp::child::run` (the entry checks before every entry, T8),
     the exit loaders, the VP policy and register calls, the shootdown, and the mitigation choice.
   - The glue's `child::Host` keeps what the dispatcher's contract names across `handle` and `leave`. The

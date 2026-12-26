@@ -31,6 +31,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
 use vstd::tokens::InstanceId;
 
+use hv_abi_verus::hypercall::{Status, status as codes};
 use hv_abi_verus::vp::WakeSet;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -146,6 +147,24 @@ pub enum Refusal {
     Invalid,
     /// The VP has both a delivery to redo and a pending exception event (`child::both_pending`).
     Events,
+}
+
+/// The status that DispatchVp returns for refusal `f`, with `bad` the one that the glue has for the
+/// VMM's invalid inputs (`Host::inputs`). For a VP that the dispatch held, hv-spec explains it
+/// (`model::lemma_status`); for the CPU and the slot, the glue's checks before the dispatch tie it
+/// to hv-spec's model.
+pub fn status(f: Refusal, bad: Status) -> (r: Status)
+    ensures
+        r == spec::status(f, bad),
+{
+    match f {
+        Refusal::Cpu => codes::FEATURE_UNAVAILABLE,
+        Refusal::Slot(Observed::Empty) => codes::INVALID_VP_INDEX,
+        Refusal::Slot(Observed::Setup) => codes::INVALID_PARTITION_STATE,
+        Refusal::Slot(_) | Refusal::Shutdown => codes::INVALID_VP_STATE,
+        Refusal::Inputs => bad,
+        Refusal::Invalid | Refusal::Events => codes::INVALID_REGISTER_VALUE,
+    }
 }
 
 impl Binding {
@@ -627,9 +646,17 @@ fn flush_stale<P: Processor>(
 }
 
 /// How a dispatch's run ended (`run_loaded`): the stop that the dispatch reports, the PIC's vector
-/// that's left in the run page, the wake set of a run that hv ended for its receivers, and what the
-/// run did, for the proofs, if the VP ran (`Ran`).
-type RunEnd<B> = (Stop, Option<u8>, Option<WakeSet>, Ghost<Option<Ran<B>>>);
+/// that's left in the run page, the wake set of a run that hv ended for its receivers, and, for the
+/// proofs, what the run did if the VP ran (`Ran`), and the record as the host saved it, whether hv
+/// lost its XSAVE area (`ran::saved`), and the record that the dispatch hands back, which a VP that
+/// sleeps has from them alone.
+type RunEnd<B> = (
+    Stop,
+    Option<u8>,
+    Option<WakeSet>,
+    Ghost<Option<Ran<B>>>,
+    Ghost<(Record<B>, bool, Record<B>)>,
+);
 
 /// Runs the VP of record `rec`, in slot `slot`, whose control block `run_held` made current on
 /// `cpu`, the CPU that `binding` describes, until hv returns the CPU to the root (`child::run`), ends
@@ -690,6 +717,8 @@ fn run_loaded<
         r.2 is Some ==> r.0 is Interrupted || r.0 is Shutdown,
         r.3@ is None <==> asleep is Some,
         r.3@ matches Some(n) ==> n.of(start, pic, r.0, r.1, *final(rec)),
+        r.4@.2 == *final(rec),
+        r.3@ is None ==> saved(*old(rec), r.4@.0, r.4@.2, r.4@.1),
         final(calls)@.made() == ran::calls(r.3@),
         final(cpu).runs_on() == old(cpu).runs_on(),
         ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.3@),
@@ -736,8 +765,8 @@ fn run_loaded<
     let ghost mut ran = None;
     proof {
         reveal(ran::on_own);
+        ran::lemma_saved_cpu(end, shown.0, left, *rec, shown.1);
         if asleep is None {
-            ran::lemma_saved_cpu(end, shown.0, left, *rec, shown.1);
             ran =
             Some(
                 Ran::new(
@@ -757,7 +786,7 @@ fn run_loaded<
             );
         }
     }
-    (stop, untaken, wake, Ghost(ran))
+    (stop, untaken, wake, Ghost(ran), Ghost((shown.0, shown.1, *rec)))
 }
 
 /// Runs the VP of record `rec`, which the dispatch holds as running on `cpu`, the CPU that `binding`
@@ -828,6 +857,8 @@ fn run_held<
         r.0.2 is Some ==> r.0.0 is Interrupted || r.0.0 is Shutdown,
         r.0.3@ is None <==> asleep is Some,
         r.0.3@ matches Some(n) ==> n.of(*old(rec), pic, r.0.0, r.0.1, *final(rec)),
+        r.0.4@.2 == *final(rec),
+        r.0.3@ is None ==> saved(*old(rec), r.0.4@.0, r.0.4@.2, r.0.4@.1),
         final(calls)@.made() == ran::calls(r.0.3@),
         final(cpu).runs_on() == old(cpu).runs_on(),
         ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.0.3@),
@@ -883,7 +914,8 @@ fn run_held<
         assert(stale ==> !cpu.linear().contains(tag));
         ran::lemma_loaded(*old(rec), *rec);
     }
-    let end = run_loaded::<P, H, M>(
+    let ghost first = *rec;
+    let (stop, untaken, wake, ran, Ghost(back)) = run_loaded::<P, H, M>(
         cpu,
         binding,
         slot,
@@ -899,15 +931,24 @@ fn run_held<
         regs,
         root,
     );
+    // A VP that sleeps never entered, so the host saved the record that the dispatch held, as the
+    // CPU loaded it, which keeps its guest.
+    let ghost shown = Record { block: old(rec).block, ..back.0 };
+    proof {
+        if asleep is Some {
+            ran::lemma_saved_loaded(*old(rec), first, back.0, back.2, back.1);
+        }
+    }
     let deadline = run_page_deadline::<P::Block, H>(host, bus, rec.apic);
-    (end, deadline)
+    ((stop, untaken, wake, ran, Ghost((shown, back.1, back.2))), deadline)
 }
 
 /// Ends the dispatch of the VP that `claim` holds in slot `slot`, whose run ended as `end` says: the
 /// host ends it while hv holds the VP (`Host::ended`), with the VP's timer deadline, `deadline`, and
 /// then hv parks the VP, or returns the claim on one that shut down. Its precondition says that both
 /// get what the run left, if the VP ran (`Ran`): the VP is parked with the record, and its run page
-/// takes the PIC's vector. `dispatch`'s own contract can't, since its caller doesn't see a parked
+/// takes the PIC's vector. A VP that sleeps is parked with the record that the end of its run saved
+/// (`ran::saved`). `dispatch`'s own contract can't say so, since its caller doesn't see a parked
 /// record.
 fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
     slot: &Slot<Record<P::Block>, M>,
@@ -918,6 +959,7 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
 ) -> (r: Option<Claim<Record<P::Block>, M>>)
     requires
         end.3@ matches Some(n) ==> n.left == claim.record() && n.pic == end.1,
+        end.3@ is None ==> end.4@.2 == claim.record(),
         end.2 is Some ==> end.0 is Interrupted || end.0 is Shutdown,
         slot.owns(claim),
         M::parked(slot.key(), slot.tag(), claim.record()),
@@ -927,7 +969,7 @@ fn end_run<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Blo
         r is Some == end.0 is Shutdown,
         r matches Some(c) ==> c == claim,
 {
-    let (stop, pic, wake, _) = end;
+    let (stop, pic, wake, _, _) = end;
     // A shutdown may supersede the interrupted stop, but not a receiver's completed delivery.
     host.ended(stop, pic, deadline, wake.unwrap_or(WakeSet([0;32])));
     if let Stop::Shutdown = stop {
