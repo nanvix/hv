@@ -164,7 +164,8 @@ a command itself, and as many changes as there were commands, when another CPU g
 case first has the handler change nothing. It also gives commands in the other widths, and reads the port.
 Under hv, as `svm-root-smi` and `vmx-root-smi` run it, the handler must find the command alone, and no command
 may change a register of any CPU, since a CPU may run hv just then (#3123). Commands must get through when two
-CPUs give them at once, too, and while hv kicks the CPUs all the time.
+CPUs give them at once, too, and while hv kicks the CPUs all the time. Last, the case sends every CPU an SMI by an
+IPI, which no command raised: natively, it runs the handlers, and under hv, it must reach no CPU (#3217).
 
 ## As a child's kernel
 

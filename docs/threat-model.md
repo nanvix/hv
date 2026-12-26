@@ -191,12 +191,27 @@ flowchart LR
   - **It changes only the general-purpose registers but RSP, and the status flags.** The memory where a processor saves
     its registers for SMM has RSP, RIP, and IA32_EFER, too, and a handler could write them, but hv's CPUs find their
     registers again by RSP.
-  - **No other SMI does that.** A handler takes its parameters from registers, or changes any, only for the SMI that an
-    access to the FADT's SMI command port raised. There's one exception: for a trapped IN, it puts the value into RAX of
-    the processor that executed it, and of no other. The root can raise SMIs in other ways, such as at another port that
-    the firmware traps, but on the chipsets that hv accepts, none is known to pass a command in registers.
-  - **An access raises one SMI, which comes soon, and everywhere.** It comes to every processor within 100 µs of the
-    access, about as long as Linux's gsmi driver waits for one.
+  - **No other SMI does that.** A handler takes its parameters from registers, or changes any of them or the flags,
+    only for the SMI of an access that hv makes to the FADT's SMI command port. There's one exception: for an IN or an
+    OUT at another port that the firmware traps, it may read RAX of the processor that executed it, and for an IN, it
+    puts the value there. It uses no other register, and no other processor's.
+  - **hv holds no CPU for the root's other SMIs (#3217).** It assumes that for them, the handler takes nothing from a
+    processor's registers, and changes neither a register nor the flags, but for RAX at a trapped IN or OUT, as above.
+    On the chipsets that hv accepts, we know of no firmware that does otherwise, and no document rules it out. There
+    are two kinds:
+    - **SMIs that no command caused,** such as one of the chipset's own timer (SMI_EN's SWSMI_TMR_EN), of a device's
+      interrupt message, or, on Intel's processors, of a local APIC's LVT entry. The port still has the last command
+      then. A handler that took it for a new one would run it again, and could change hv's registers. It can tell,
+      since the chipset notes whether a write to the port raised an SMI (SMI_STS's APM_STS, Intel's 631120 §4.2.6). EDK
+      II's dispatcher for Intel's 600 series goes by that, and so does coreboot. The root's SMI IPIs would be of this
+      kind, too, but hv drops them.
+    - **Commands that come another way,** such as by the graphics device's register for SMIs, which has a function
+      number (SWSMI, Intel's 631122 §4.1.52), or by the chipset's for "passing commands from the OS to the SMI handler"
+      (TCO_DAT_IN, 631120 §32.1.2). On AMD's processors, an LVT entry's SMI is one, too: the processor itself accesses
+      the port, as the firmware set it up in an MSR that hv hides from the root (55898-B1 §2.1.14.1.3).
+  - **An access raises at most one SMI, which comes soon, and everywhere.** It comes to every processor within 100 µs
+    of the access, about as long as Linux's gsmi driver waits for one. The firmware may send a processor that's late
+    another one, as EDK II does, but that one has no command, and changes neither a register nor the flags.
   - **The root can't put the SMI off.** With the chipset's switch for SMIs, it could turn them off, give a command, and
     turn them on again once hv's CPUs run on. The handler would then answer in hv's registers. So hv starts only where
     the firmware locked that switch (SMI_LOCK, which keeps GBL_SMI_EN as it is), and tries it at boot
@@ -207,7 +222,9 @@ flowchart LR
   - **A processor that comes back from SMM still blocks NMIs** if it did before, so that a CPU stays in hv's NMI
     handler. Intel's manual says so (SDM Vol. 3C §34.8, §34.14.2), and so do AMD's for its processors (56214-B0 §2.1.12.1.7,
     and those of other families): "NMI masking is restored to the state it was in before entering SMM".
-  - **A handler leaves the other registers alone** that an SMI doesn't save: CR2, DR0 to DR3, and the vector registers.
+  - **A handler leaves the other registers that an SMI doesn't save as it finds them,** at every SMI. The first
+    assumption above lists them, and says what the manuals ask. The MSRs that hv counts on are among them, such as
+    IA32_SPEC_CTRL.
 - The boot medium and hvloader are authentic: there's no Secure Boot signing or measured launch for hv yet.
 - The trusted base in [TRUSTED.md](TRUSTED.md) is correct, as are Verus, Z3, rustc, and the linker.
 - The root is configured as planned: no NMI watchdog at first, and s2idle as its only sleep state. How its VMMs start

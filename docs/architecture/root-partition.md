@@ -95,16 +95,17 @@ probe](../nested-probe.md), fallback 9).
   come later.
 - hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP, as
   the processor's own checks would: on AMD's processors, also bit 12, the delivery status, which Intel's ignore in
-  x2APIC mode. One with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs
-  they address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
-  physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast destination, or an x2APIC cluster
-  destination expands over the root's vCPUs only, and never reaches a parked sibling. The ICR emulation decodes both
-  destination modes, logical destinations by the logical IDs that x2APIC mode derives from the x2APIC IDs. Both
-  manuals state that derivation (SDM Vol. 3A §13.12.10.2, APM Vol. 2 §16.14), but an emulated APIC may not follow it:
-  QEMU's derives it otherwise for x2APIC IDs of 16 and up. So each root CPU checks at boot that its LDR reads its
-  own. Where one doesn't, hv gives every IPI to logical IDs #GP, as for reserved bits; the root uses physical mode,
-  so it sends none. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once each, and
-  never as INIT or SIPI.
+  x2APIC mode. One with a reserved delivery mode is dropped, and so is an SMI, for which the firmware's handler might
+  take the root's last command for a new one while a CPU runs hv ([below](#commands-to-the-firmwares-smi-handler)). INIT
+  and SIPI become hv's own signals to the root vCPUs they address ([boot](boot.md#ap-start-the-initsipi-state-machine)).
+  hv re-sends a fixed IPI or an NMI as one physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast
+  destination, or an x2APIC cluster destination expands over the root's vCPUs only, and never reaches a parked sibling.
+  The ICR emulation decodes both destination modes, logical destinations by the logical IDs that x2APIC mode derives
+  from the x2APIC IDs. Both manuals state that derivation (SDM Vol. 3A §13.12.10.2, APM Vol. 2 §16.14), but an emulated
+  APIC may not follow it: QEMU's derives it otherwise for x2APIC IDs of 16 and up. So each root CPU checks at boot that
+  its LDR reads its own. Where one doesn't, hv gives every IPI to logical IDs #GP, as for reserved bits; the root uses
+  physical mode, so it sends none. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once
+  each, and never as INIT, SIPI, or an SMI.
 - Under SVM and another hypervisor but KVM, the root's TPR writes exit too, and hv makes each of them on the same
   CPU, since WHPX's nested SVM never completes the root's own ([intercepts](#intercepts)). The TPR stays the root's.
 - hv keeps one table of the root's CPUs, by CPU index: each root vCPU's x2APIC ID, or none for a parked sibling or
@@ -196,6 +197,10 @@ hv then reports the exception, or, if it stopped meanwhile because a CPU didn't 
 
 The root can't put a command's SMI off until hv's CPUs go on: hv starts only where the firmware locked the chipset's
 switch for SMIs ([boot](boot.md#vt-d-first)).
+
+The root can raise SMIs in other ways, too, such as by a timer in the chipset, and then no CPU is held. hv assumes that
+the handler uses no processor's registers for those ([threat model](../threat-model.md#assumptions)). It drops the
+root's SMI IPIs, since the port still has the last command then, and a handler might take that for a new one.
 
 The handler finds the command in AL, the port in DX where that isn't B2h, and every other general-purpose register 0.
 hv drops what it leaves there, but for the value that an IN reads. So a driver of the root's that passes parameters in

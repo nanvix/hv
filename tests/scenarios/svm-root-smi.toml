@@ -34,6 +34,7 @@ com2 = [
     "PASS: smi: the handler finds the command of cpu 0, and nothing else",
     "PASS: smi: cpu 0 finds its registers and CF as they were",
     "PASS: smi: the port reads the last command, as a byte, a word, and a doubleword",
+    "PASS: smi: an SMI by an IPI of the root's reaches no CPU",
     "PASS: smi: every CPU's handler came to each command",
     "payloads: passed",
 ]

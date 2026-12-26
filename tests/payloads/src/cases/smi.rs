@@ -43,8 +43,11 @@ const APMC_EN: u32 = 1 << 5;
 const GBL_SMI_EN: u32 = 1 << 0;
 /// How many commands each AP gives while the BSP watches its own registers.
 const COMMANDS: u32 = 100;
-/// The ICR's start-up IPI, which a CPU that runs ignores.
+/// The ICR's start-up IPI, which a CPU that runs ignores, and its SMI.
 const SIPI: u32 = 0b110 << 8;
+const SMI: u32 = 0b010 << 8;
+/// How long an SMI by an IPI gets to reach a CPU, in microseconds.
+const SMI_US: u64 = 100_000;
 /// How long an AP may take to come online, to listen, and to run a call, in microseconds.
 const ONLINE_US: u64 = 1_000_000;
 const LISTEN_US: u64 = 1_000_000;
@@ -169,6 +172,7 @@ fn give(h: &mut Harness, count: usize) {
     }
     if done && (0..count).all(|n| callers_registers(h, n)) {
         widths(h);
+        by_ipi(h);
     }
 }
 
@@ -380,6 +384,27 @@ fn widths(h: &mut Harness) {
         "commands and reads that begin below the port get through",
         handler::settled(),
     );
+}
+
+/// The BSP sends every CPU, itself too, an SMI by an IPI, so that one comes that no command raised.
+/// Natively, every CPU's handler runs. hv drops it, since a firmware's handler could take the port's
+/// last command for a new one, and change the registers of a CPU that runs hv (T2, #3217).
+fn by_ipi(h: &mut Harness) {
+    handler::expect(0);
+    let before = handler::runs();
+    // SAFETY: the handler is in place, and changes nothing now.
+    let sent = unsafe { apic::send(0, apic::ALL | SMI) }.is_ok();
+    let came = time::wait_for(SMI_US, || handler::runs() != before) && handler::settled();
+    match h.env() {
+        Env::Native => h.check(
+            "an SMI by an IPI to every CPU runs the handler once on each",
+            sent && came && came_to(before, 1),
+        ),
+        Env::Hv => h.check(
+            "an SMI by an IPI of the root's reaches no CPU",
+            sent && !came && handler::runs() == before,
+        ),
+    }
 }
 
 /// Whether every CPU's handler has come to `given` commands since it had come to `before`.
