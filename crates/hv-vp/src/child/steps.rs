@@ -947,16 +947,20 @@ impl<B: ControlBlock> Steps<B> {
             )
     }
 
-    /// Each step's fact holds from the point where the one before it ended, no step but the last
-    /// one ends the run, and an access to the xAPIC page names the CPU's runs right before it
-    /// (`dated`).
+    /// Step `i`'s fact holds from the point where the one before it ended, it ends the run only if
+    /// it's the last one, and if it's an access to the xAPIC page, it names the CPU's runs right
+    /// before it (`dated`). Opaque, so that a query with the run's list in it unfolds only the steps
+    /// that it asks for.
+    #[verifier::opaque]
+    spec fn step_ok(self, i: int) -> bool {
+        &&& self.steps[i].0.ok(self.at(i), self.steps[i].1)
+        &&& i + 1 < self.steps.len() ==> self.steps[i].0.stop() is None
+        &&& dated(self.steps[i].0, self.before(i).now())
+    }
+
+    /// Each step is right (`step_ok`).
     spec fn ok(self) -> bool {
-        forall|i: int|
-            0 <= i < self.steps.len() ==> {
-                &&& (#[trigger] self.steps[i]).0.ok(self.at(i), self.steps[i].1)
-                &&& i + 1 < self.steps.len() ==> self.steps[i].0.stop() is None
-                &&& dated(self.steps[i].0, self.before(i).now())
-            }
+        forall|i: int| 0 <= i < self.steps.len() ==> #[trigger] self.step_ok(i)
     }
 
     /// The run's steps are right (`Steps::ok`), and lead to the point with record `rec`, the run
@@ -1022,6 +1026,34 @@ impl<B: ControlBlock> Steps<B> {
         assert(r.at(self.steps.len() as int) == self.at(self.steps.len() as int));
     }
 
+    /// Step `i` of steps `r`, which are these with `step` added, is right (`step_ok`). Apart from
+    /// `push`, which needs it of each one.
+    proof fn lemma_step_ok(self, r: Self, step: Step<B>, to: Point<B>, i: int)
+        requires
+            self.ok(),
+            0 < self.steps.len() ==> self.steps.last().0.stop() is None,
+            step.ok(self.at(self.steps.len() as int), to),
+            dated(step, self.now()),
+            r.steps == self.steps.push((step, to)),
+            r.start == self.start,
+            r.on == self.on,
+            0 <= i < r.steps.len(),
+        ensures
+            r.step_ok(i),
+    {
+        reveal(Steps::step_ok);
+        assert(r.at(i) == self.at(i));
+        if i < self.steps.len() {
+            assert(self.step_ok(i));
+            assert(self.steps[i] == r.steps[i]);
+            assert(r.steps.take(i) =~= self.steps.take(i));
+            assert(r.before(i) == self.before(i));
+        } else {
+            assert(r.steps.take(i) =~= self.steps);
+            assert(r.before(i) == self);
+        }
+    }
+
     /// `add`, but for the calls that the step asks for, and its entry. Apart from it, so that this query
     /// doesn't have them.
     proof fn push(
@@ -1049,24 +1081,9 @@ impl<B: ControlBlock> Steps<B> {
                 &&& r.did() == did
             }),
     {
-        hide(Step::ok);
-        hide(Steps::entries);
-        hide(dated);
         let r = Steps { start: self.start, on: self.on, steps: self.steps.push((step, to)) };
-        assert forall|i: int| 0 <= i < r.steps.len() implies {
-            &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
-            &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None
-            &&& dated(r.steps[i].0, r.before(i).now())
-        } by {
-            assert(r.at(i) == self.at(i));
-            if i < self.steps.len() {
-                assert(self.steps[i] == r.steps[i]);
-                assert(r.steps.take(i) =~= self.steps.take(i));
-                assert(r.before(i) == self.before(i));
-            } else {
-                assert(r.steps.take(i) =~= self.steps);
-                assert(r.before(i) == self);
-            }
+        assert forall|i: int| 0 <= i < r.steps.len() implies #[trigger] r.step_ok(i) by {
+            self.lemma_step_ok(r, step, to, i);
         }
         r
     }
@@ -1131,6 +1148,17 @@ impl<B: ControlBlock> Steps<B> {
                     &&& dated(step, self.before(i).now())
                 },
     {
+        assert forall|i: int| 0 <= i < self.steps.len() implies {
+            let (step, to) = #[trigger] self.steps[i];
+            &&& step.ok(self.at(i), to)
+            &&& self.at(i + 1) == to
+            &&& i + 1 < self.steps.len() ==> step.stop() is None
+            &&& i + 1 == self.steps.len() ==> step.stop() == stop
+            &&& dated(step, self.before(i).now())
+        } by {
+            reveal(Steps::step_ok);
+            assert(self.step_ok(i));
+        }
     }
 
     /// The entries of the run's first `i` steps (`upto`) are the first ones of the run's. Step `i`
