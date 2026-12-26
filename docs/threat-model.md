@@ -305,9 +305,10 @@ flowchart LR
 
   Until AMD's lock model covers them, hiding the functions is defense in depth
   ([boot](architecture/boot.md#open-points)).
-- **No interrupt remapping yet.** A device can send arbitrary interrupt messages, including NMIs and INITs, to any
-  CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
-  and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory, as
+- **No interrupt remapping yet.** A device can send arbitrary interrupt messages, including NMIs, INITs, and SMIs, to
+  any CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
+  and SIPI reach hv only through the ICR intercept. An SMI runs the firmware's handler, which hv assumes to leave hv's
+  registers alone then ([above](#assumptions), #3217). So this threatens the root's availability, not hv's memory, as
   long as every processor runs hv, which hv checks: an INIT and then a start-up message from a device would start the
   root's code on one that doesn't ([boot](architecture/boot.md#every-processor-runs-hv)). On AMD's processors, it's
   VM_CR.R_INIT that keeps a running processor in hv: it turns the INIT into #SX, which stops hv. AMD's manual leaves

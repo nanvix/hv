@@ -33,11 +33,13 @@ stateDiagram-v2
 A fatal error may leave hv's invariants broken, so hv fails stop on every CPU, not only on the one that reports
 it:
 
-- **The kick.** The reporting CPU first kicks every other CPU that runs hv with an NMI, as the cross-CPU requests
-  do, except that it sends the NMI even if a kick is already in flight: that kick's sender may have stopped
-  before it sent its own. Each one's NMI handler, before anything else, sees that another CPU stops hv, and stops
-  for good: it marks itself stopped and halts inside the handler, where NMIs stay blocked, so only the reset
-  ends it. A fatal error on another CPU while one reports stops that CPU the same way.
+- **The kick.** The reporting CPU first kicks every other CPU that runs hv with an NMI, as the cross-CPU requests do,
+  except that it sends the NMI even if a kick is already in flight: that kick's sender may have stopped before it sent
+  its own. Each one's NMI handler sees that another CPU stops hv, and stops for good: it marks itself stopped and halts
+  inside the handler, where NMIs stay blocked, so only the reset ends it. A fatal error on another CPU while one reports
+  stops that CPU the same way. Only an access of the root's to the SMI command port comes before that look
+  ([the root partition](root-partition.md#commands-to-the-firmwares-smi-handler)). A CPU that waits for one goes on once
+  hv stops, and the CPU that makes it looks right after it.
 - **No partition runs again.** A CPU that the kick finds in a partition takes an NMI exit, whose handling stops
   it the same way. Each run loop also checks right before every VM entry, so a CPU that checked just before the
   report began takes the kick's NMI as soon as it enters. The root's run loop and the children's make both checks.
