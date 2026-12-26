@@ -48,6 +48,31 @@ proof fn lemma_vmms<B: ControlBlock>(l: Late<B>)
     reveal(Late::ok_a);
 }
 
+/// Where a plan took an event fresh, hv-spec's `Inject` comes at the write that took it, where the VP has the
+/// events that the write found in its slot (`Leg::at_take`): the snapshot's, and others, all the VMM's, none
+/// of which the VP can take that goes first, as hv looked again after the write (`child::Planned::ok`). So the
+/// `Inject` may come there (`Leg::since`).
+proof fn lemma_since<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
+    requires
+        leg.step is Planned && leg.step->Planned_0 == l,
+        l.ok_a(),
+        holds(leg.s, leg.v, l.planned_a.rec),
+        leg.at_take(),
+    ensures
+        leg.since(),
+{
+    reveal(Late::ok_a);
+    let (x, a) = (leg.s.vp(leg.v), l.planned_a);
+    if let Some((found, _)) = a.taken {
+        let view = a.rec.view(found.value().events);
+        assert forall|f: Event| #[trigger]
+            x.events.contains(f) && !a.words.events.contains(f) implies f.source is Vmm && !(
+        can_take(x.regs, x.activity, f) && outranks(f, vmms(a.inject->Some_0))) by {
+            assert(hv_spec::exit::delivers(false, view, f));
+        }
+    }
+}
+
 /// hv-spec has a step for a plan: `Inject` of the event that the plan took fresh, or none
 /// (`switch::unplanned::lemma_late_a`), also where other events came in since hv read the slot, none of which
 /// goes first (`Leg::since`).
@@ -63,11 +88,12 @@ proof fn lemma_plan_steps<B: ControlBlock>(leg: Leg<B>, l: Late<B>)
     let (s, cpu, v, a) = (leg.s, leg.cpu, leg.v, l.planned_a);
     let (x, i) = (s.vp(v), fresh(a.redo, a.inject));
     let read = s.with_vp(v, Vp { events: a.words.events, ..x });
-    assert(l.ok_a() && runs_child(s, cpu, v, false) && holds(s, v, a.rec) && leg.since()) by {
+    assert(l.ok_a() && runs_child(s, cpu, v, false) && holds(s, v, a.rec) && leg.at_take()) by {
         reveal(at);
         reveal(Leg::given);
         reveal(Late::of);
     }
+    lemma_since(leg, l);
     lemma_vmms(l);
     let e = lemma_late_a(read, cpu, l, arbitrary());
     let t = if i is Some {
@@ -153,45 +179,25 @@ pub(super) proof fn lemma_planned<B: ControlBlock>(leg: Leg<B>)
     }
 }
 
-/// hv reads a stage A VP's slot for a plan at one time, and takes the event that the plan injects fresh from
-/// the slot in a later write (`child::Planned::words`, `taken`). hv-spec's `Inject` may come at any
-/// time in between, as long as no event has come in that goes first (`Leg::since`). What the write leaves in
-/// the slot is what the `Inject` leaves the VP (`Leg::leaves`), with the events that other CPUs asserted after
-/// it, which are hv-spec's steps from elsewhere. The same event, asserted again before the write, goes with the
-/// first, so the `Inject` has to come after that AssertInterrupt.
+/// hv takes the event that a stage A VP's plan injects fresh from the slot in one write, at which hv-spec's
+/// `Inject` comes (`Leg::at_take`): what the write leaves in the slot is what the `Inject` leaves the VP
+/// (`Leg::leaves`). The same event, asserted again before the write, joins the first in both, and leaves with
+/// it; one that goes first is none that the write found (`lemma_since`).
 pub proof fn lemma_taken<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.step is Planned,
         leg.step.ok(leg.from, leg.to),
         !leg.from.rec.apic,
-        leg.since(),
+        leg.at_take(),
     ensures
         ({
-            let (a, events) = (leg.step->Planned_0.planned_a, leg.s.vp(leg.v).events);
+            let a = leg.step->Planned_0.planned_a;
             &&& a.taken is Some == fresh(a.redo, a.inject) is Some
-            &&& a.taken matches Some((found, left)) ==> events.subset_of(found.value().events)
-                ==> left.value().events == leg.leaves().union(
-                found.value().events.difference(events),
-            )
+            &&& a.taken matches Some((_, left)) ==> left.value().events == leg.leaves()
         }),
 {
     reveal(Late::of);
     reveal(Late::ok_a);
-    let a = leg.step->Planned_0.planned_a;
-    if let Some((found, left)) = a.taken {
-        let i = a.inject->Some_0;
-        if let Injection::Interrupt { vector } = i {
-            assert(vectors(a.words.words).contains(vector as nat));
-        }
-        assert(a.words.events.contains(vmms(i)));
-        let events = leg.s.vp(leg.v).events;
-        assert(events.contains(vmms(i)));
-        if events.subset_of(found.value().events) {
-            assert(left.value().events =~= leg.leaves().union(
-                found.value().events.difference(events),
-            ));
-        }
-    }
 }
 
 /// The slot's write with which hv gives an event back to a stage A VP (`child::Given::ok`) leaves there what
