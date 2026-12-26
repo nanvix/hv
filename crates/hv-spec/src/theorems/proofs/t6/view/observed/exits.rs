@@ -107,7 +107,7 @@ pub proof fn lemma_exit_forwarded(
         crate::exit::exit(s2, t2, cpu, exit, info),
         exit is Mmio || exit is UnknownMsr || exit is ExternalInterrupt || exit is Nmi
             || exit is TripleFault || exit is PortIo || exit is Vmcall || exit is Hlt
-            || exit is Deliverable || exit is Yield,
+            || exit is Deliverable || exit is Yield || exit is EntryRefused,
     ensures
         keeps_view(t1, t2, p),
 {
@@ -211,7 +211,7 @@ pub proof fn lemma_exit_handled(
         !(exit is Cpuid || exit is StageBHlt || exit is Apic || exit is Mmio || exit is UnknownMsr
             || exit is ExternalInterrupt || exit is Nmi || exit is TripleFault || exit is PortIo
             || exit is Vmcall || exit is Hlt || exit is Deliverable || exit is Yield
-            || exit is FastCall || exit is FlushDone),
+            || exit is EntryRefused || exit is FastCall || exit is FlushDone),
     ensures
         keeps_view(t1, t2, p),
 {

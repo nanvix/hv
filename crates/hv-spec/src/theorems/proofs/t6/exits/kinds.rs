@@ -151,7 +151,7 @@ pub proof fn lemma_t6_exit_stop(
         crate::exit::exit(s2, t2, cpu, exit, info),
         exit is Mmio || exit is UnknownMsr || exit is ExternalInterrupt || exit is Nmi
             || exit is TripleFault || exit is PortIo || exit is Hlt || exit is Deliverable
-            || exit is Yield || exit is StageBHlt || exit is Apic,
+            || exit is Yield || exit is EntryRefused || exit is StageBHlt || exit is Apic,
     ensures
         agree(t1, t2, p),
 {
@@ -265,8 +265,9 @@ pub proof fn lemma_t6_exit_handled(
         crate::exit::exit(s2, t2, cpu, exit, info),
         !(exit is Cpuid || exit is Init || exit is Sipi || exit is Mmio || exit is UnknownMsr
             || exit is ExternalInterrupt || exit is Nmi || exit is TripleFault || exit is PortIo
-            || exit is Hlt || exit is Deliverable || exit is Yield || exit is StageBHlt
-            || exit is Apic || exit is Vmcall || exit is FastCall || exit is FlushDone),
+            || exit is Hlt || exit is Deliverable || exit is Yield || exit is EntryRefused
+            || exit is StageBHlt || exit is Apic || exit is Vmcall || exit is FastCall
+            || exit is FlushDone),
     ensures
         agree(t1, t2, p),
 {

@@ -77,7 +77,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol: an unmap returns once every CPU shows the new generation, or another partition; coverage, the quarantine, and the pool side; the assembly, and T4 next to T7; what a CPU may cache while hv changes a table (O1), and that a flush follows its generation (O2), for EPT and NPT; guests' and devices' writes; the IOMMUs' caches, drains, and DMA in flight, for VT-d and AMD-Vi; the machine's invariant (`system_ok`), from the start of the run loop and through each hold of the table's lock, while other CPUs run children, over traces that trusted rows vouch for; SVM's ASID pool; that a flush in hv's record of the CPUs' tags is one that the processor made, or under SVM, one of the pool's; that a stale VP enters with its tag flushed, in that record, and each VP's own VPID; that each entry uses up its CPU's latest check of what it caches, and that a child's VP enters on the child's own tables, and only while the child has it | — | Review of boot's order; that the flush rule is the right one for a VP's VPID, which stays argued by decision (#2602); that the root runs on its own tables, that a CPU's check is of the partition that it then enters, what changes the model's state, and what changes memory while no CPU holds the table's lock, are trusted |
 | [T5](#t5-interrupt-isolation) | Which event hv injects, and when: one that the guest can take, in order, and the one that the model injects; AssertInterrupt and AssertVirtualInterrupt; the slot's event words and their snapshot, and that a stage A VP's run takes the event that it injects from them and gives back to them the events that an exit displaces, and that its dispatch gives them the run page's event; under SVM, what became of an injected event, given KVM's rule where no intercept makes it certain, and the blocking of NMIs, as hv-hwspec's model of event delivery says; the vLAPIC and its timer, against hv-hwspec's models of the local APIC, which are trusted; what a stage B VP's run does to the VP's APIC and events at each hold, exit and return, as the model's steps, given T7's premises (#2231), and that by its steps, it gives back the events that an exit displaces, and no other, but a PIC vector for which its run page has no room; what an IPI does to each of its receivers, as the model's step, given that its sender runs in the model's state then (#3135) | — | T7's premises for stage B (#2784, #2820); that a run writes its VP's events only in its steps, but for an interrupt that a stage A plan takes and gives back, and an IPI that the VP sends itself (#3292) |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view, in the model (owner-approved); hv's choice of a partition's identifier, of a refusal's reason, and of where a rep call stops, as functions of that view; what a child's control block gives hv; on either backend, who has to switch each register on hv's list of those that a child reaches; that each guest finds its own registers as it enters, in the bits that its mode has: under VMX, CR2, DR0 to DR3, DR6, the general registers, IA32_SPEC_CTRL, and the ones that VM transitions switch, and under SVM, all that hv-svm switches; that each entry of a child in a dispatch finds these, but for DR6, and under SVM, RIP, RFLAGS, and IA32_DEBUGCTL, as the block in hv's record of the VP has them, and that at the child's own exit, that block has what it left; that a child in a dispatch finds its own values in the registers that hv switches itself, too, and the root its own again after it, given what hv's glue says of loading them; that what a child finds and leaves in all of these is what hv-spec's VP has there; the children's MSR filter, and hv's decisions at the exits that reach past a child's registers; the choice of each CPU's mitigations, and of the CPUs that may run children, and that each run of a guest gets the ones that its CPU chose; that the processor enters a child with its control block, under SVM as T3 has it; that a child's record holds its VP's registers in the model, and what hv plans next from them; the exits that hv handles itself as the model's `handled_effect`, given the backends' report of them (#2232); on both backends, that the exit that hv handles, forwards, or shuts a VP down on is the one that the processor reported (`Processor::took`, #3027); under SVM, which exits hv-svm's run may take back into the guest without a report, and exactly which guest goes in at each VMRUN of a run, and which one the run leaves (`processor::chain::Chain`, #3167, #3026), by the instruction that hv-svm fetched for that (#3287), and that a VMRUN finds nothing in the TLB from before hv changed the guest's paging registers, where hv has to flush for that (`Block::asid_suits`, #3209) | — | That hv-spec's VP has what a child finds in DR6, and under SVM, in RIP, RFLAGS, and IA32_DEBUGCTL; that a record can have what the CPU holds of a VP's XSAVE state and MSRs at each exit; the root's exits, opaque in the model (#2788); InsufficientMemory's inputs, argued, not proven; that on Intel's CPUs, the bits of a general register that a guest's mode doesn't have hold nothing of another partition's, is assumed |
-| [T7](#t7-hypercall-correctness) | Every call but DispatchVp as a step of the model, or, for a finalized AssertVirtualInterrupt, as the sequence of its holds, over hv's copies of the root's pages (`lemma_t7`); the VP records, their directory and the VP port, shut-down VPs included; that the CPUs can load every parked VP's record; fast paths 0, 1, 3, 4, and 5: what hv answers in the VP's registers, and the frames and the stores of their pages; what DispatchVp's checks of a VP's registers decide, what a refusal leaves of the VP, and what the VMM's inputs make of it; that a stage A VP's dispatch is the model's DispatchVp, given the glue's reading of the run page (`lemma_dispatch_a`), and a stage B VP's, given also the glue's model of its APIC side (`lemma_dispatch_b`); what a child's run does to its VP, as the model's steps, one after the other, given the premises that the section lists (#2231, #3034), for the exit that the processor reported, which T6 proves (#3027); and the windows that each entry of a run opens for the VMM | — | DispatchVp's return to the root where hv refuses the VP's entry (#3031), and where it shuts down a VP whose XSAVE area XRSTORS wouldn't take, which has no step by decision; that a dispatch saw the VP's own records, and that the run checks for 32-bit PAE paging before each entry (#3032); what hv reads and writes of the root's and the children's pages (#3033); a flush's marks, and what the ends of its wait mean (#2820); a vLAPIC access's registers (#2784); that the VMM gets the exit of a window that it asked for, and that a run goes by what its host answers of an exit (#3292); that a run looks before each entry for what has to end it (#3213); fast path 2 (#2385) |
+| [T7](#t7-hypercall-correctness) | Every call but DispatchVp as a step of the model, or, for a finalized AssertVirtualInterrupt, as the sequence of its holds, over hv's copies of the root's pages (`lemma_t7`); the VP records, their directory and the VP port, shut-down VPs included; that the CPUs can load every parked VP's record; fast paths 0, 1, 3, 4, and 5: what hv answers in the VP's registers, and the frames and the stores of their pages; what DispatchVp's checks of a VP's registers decide, what a refusal leaves of the VP, and what the VMM's inputs make of it; that a stage A VP's dispatch is the model's DispatchVp, given the glue's reading of the run page (`lemma_dispatch_a`), and a stage B VP's, given also the glue's model of its APIC side (`lemma_dispatch_b`); what a child's run does to its VP, as the model's steps, one after the other, given the premises that the section lists (#2231, #3034), for the exit that the processor reported, which T6 proves (#3027); and the windows that each entry of a run opens for the VMM | — | DispatchVp's return to the root where hv shuts down a VP whose XSAVE area XRSTORS wouldn't take, which has no step by decision; that a dispatch saw the VP's own records, and that the run checks for 32-bit PAE paging before each entry (#3032); what hv reads and writes of the root's and the children's pages (#3033); a flush's marks, and what the ends of its wait mean (#2820); a vLAPIC access's registers (#2784); that the VMM gets the exit of a window that it asked for, and that a run goes by what its host answers of an exit (#3292); that a run looks before each entry for what has to end it (#3213); fast path 2 (#2385) |
 | [T8](#t8-vm-entry-validity) | The entry checks, exact by hv-hwspec's models of VMX's and SVM's, to which hv-svm adds refusals of its own, and that every block passes them before hv enters it, the root's under SVM by its run loop, which is trusted; that hv-vmx rechecks its shadow of the VMCS and writes every field that the checks read, by its own record of the writes, without which it makes no entry, and that the shadow is its block's own; the checks' split into hv's controls and the guest's state; that what the root's CR0 mode switches leave passes them, and under VMX, that real-mode states do, a new child VP's among them; the root's signals; completion's single-step trap; what an entry of a child keeps; that hv's run knows of each NMI that an exit consumed, and of each machine check's exit, one that hv gives up included; the set of states that the model lets DispatchVp enter, as hv-vp defines it, and DispatchVp's check of a VP | Option B's VMCS model and the writes that it saves (#2084); SVM on AMD hardware (#2073) | What DispatchVp's contract leaves to its code: that it saw the VP's own records, and that the run checks for 32-bit PAE paging before each entry (#3032); that completing the root's instructions keeps its state valid, which is liveness, and which the CR0 mode switches take as a premise, with CR3 below 4 GiB under SVM |
 | [T9](#t9-panic-and-ub-freedom) | No overflow, out-of-bounds access, failed assertion, or panic in the verified crates' code but their trusted items, given that hv's glue meets its preconditions; every function's proof within rlimit 10 (#2416) | — | Trusted code by review only |
 
@@ -735,122 +735,115 @@ For both, a trusted row vouches (hv's run loop through a hold, below).
 - **On main.** hv-virt's injection planning injects only an event that the guest can take: an interrupted delivery
   first, then an NMI, then the interrupt. A fresh injection's event is the one that the model's injection step takes, in
   the ABI's order (#222), virt-arch-abstraction. A debug exception that the entry delivers first, the processor's trap
-  of the guest's last instruction, goes ahead of hv's fresh injections, which wait for it, but not of a delivery
-  (#1954, world-switch). AssertInterrupt's refinement (#645), hypercall-core. The child loop's
-  premises, spec-model: hv-spec defines when a VP can take an event (#1071), and hv-virt derives the injection
-  hook's premises from three facts that the child loop can supply: a snapshot of the asserted events stands for the
-  model's pending events, the highest of them, and what blocks events agrees (#1078). The vLAPIC, vlapic-hv, against
-  hv-hwspec's models of the local APIC, which are trusted: M1 of how it handles fixed interrupts (#827), and M2a, M2b,
-  and M3 (#832, #836, #878). hv-vlapic's sets of interrupt vectors (#828), and the vLAPIC's fixed interrupts, registers,
-  reads, writes, and accesses are verified against them (#829, #842, #852, #868, #870). The vLAPIC's IPIs: which of the
-  partition's VPs an ICR write addresses and which of them receive it (#890), with the sender's errors and each
-  receiver's take of the IPI (#896); and hv-hwspec's model of power-up, INIT, and mode switches (#897), which the owner
-  approved on 2026-12-03, with the vLAPIC's registers across them (#926) and IA32_APIC_BASE, with the interface that
-  each mode offers (#930); and its timer in TSC-deadline mode (#938), on hv-hwspec's model of that timer (#933), which
-  the owner approved on 2026-12-03, and in its one-shot and periodic modes (`Counter`, `Vlapic::expire_count`, #2803),
-  vlapic-hv. The vLAPIC's LINT pins and error interrupt (#1177), and its local interrupts and
-  IPIs' sends and receipts, with the error interrupt raised after each operation that can detect an error (#1178), on
-  hv-hwspec's model of the local APIC's local interrupts (#1156), and its injection interface, CR8, and the VMM's
-  fixed interrupts (#1179), vlapic-hv. An exit that cuts an NMI's delivery short leaves NMIs unblocked: hv-virt's
-  `Processor::enter` promises it, and hv-vmx keeps the promise (#785, virt-arch-abstraction, with vmx-enable's hv-vmx
-  lines from #802, which it supersedes). What blocks a child's events in hv-vp agrees with the model's (#1099),
-  which gives the third of #1078's facts, and the VP slot's event words, kept as a VerusSync protocol (#1149,
-  #1150), with what a read of them reports (#1201), spec-model. A read of the slot's event words as they all were at
-  one time (#1202), and their ghost view, which ties them to the events that they stand for (#1215), spec-model: with
-  #1201, they give #1078's other two facts, given that the slot's events are the model VP's, which the DispatchVp
-  glue's TRUSTED row says (with the call site), and that no write clears the words while the dispatching CPU reads
-  them, which the words' seal proves (#3030): a write that clears bits needs the seal, and the dispatch holds it. The
-  snapshot's call site in hv-vp's child loop (#1570, world-switch): before each entry, the run proves that it planned
-  the entry from the slot's snapshot (`HeldBus::snapshot`), whose words stand for the slot's ghost events and show
-  them, with blocking that agrees
-  with hv-spec's of the record's view, and that its injection is `plan`'s choice from them, but for an interrupt that
-  the record's CR8 holds back (`Host::planned`, `Planned::ok`, #2701), `lemma_plan_injects_first`'s premises at the
-  VP's level. The DispatchVp glue row links the slot's events to the model VP's, which AssertInterrupt and
-  DispatchVp's injection add as the VMM's (approved on 2026-12-05). From the same link, a stage A VP's run that ends
-  at an entry that ran nothing, refused or gated, leaves its record as the model's `Yield` leaves the VP right after
-  the `Inject` of the event that the plan took fresh (`switch::unplanned::lemma_late_a`, T7, #2783). The run takes
-  that event from the slot in one write (`HeldBus::take`), at which hv-spec's `Inject` comes: after taking an
-  interrupt, the run reads each word once more (`HeldBus::reread`), and if an event came in that the VP can take and
-  that goes first, it gives the interrupt back and plans anew, so the write found none (`Planned::ok`,
-  `switch::follows::planned::lemma_since`), and the same event, asserted again before it, goes with the first in
-  both (#3293). The run gives back to the slot, in one write each, the events
-  that an exit displaces, each a step of the run's (`child::Given`) and hv-spec's `Untake`
-  (`switch::follows::planned::lemma_given`); the dispatch gives the slot the event that the run page asks for
-  (`dispatch::spec::injected`, #3030).
-  Stage B, in which hv keeps each child VP's local APIC itself (M6, under #2025), vlapic-hv and spec-model: its
-  design, ABI, and hv-abi's encodings are on main (#1815, #1819, #1837), and so is its model in hv-spec, a stage B
-  VP's APIC registers and state (S2a, #1856, #1872, #1895, #1896), its events, injection, halts, latched INIT and
-  SIPI, and deliveries (S2b, #1852, #1862, #1877, #1887, #1897, #1901, #1911, #1938), the routing of its exits (S5,
-  #1933, #2117), its own accesses to its vLAPIC (S8b-0, #1975, #1989), its timer's expiry (S9-0, #1996), and an
-  event that an exit displaces pending again (S6, #1970). hv-vlapic says whether the vLAPIC accepts the PIC's
-  interrupts (`accepts_pic`, #1842), and reports and restores its APIC state (#1847, #1854, #1875, #1892). In hv-vp,
-  a stage B VP's APIC side sits behind a lock in its slot, with the history of its writes (`apic::history`, S7b,
-  #1953, #1987), its vLAPIC tied to its pending events (`tied`, #2004), which come only from its VMM or its
-  partition's VPs (`sourced`, #2162); a child's accesses to the local APIC's MSRs always exit, and the CPU
-  virtualizes none of its APIC (S8a, #1922, #1928, #1929). A dispatch plans the VP's entry from its side and takes
-  what the plan injects in one hold (`apic::plan::plan_take`, #2005, #2006), from what hv-spec's model of the VP
-  holds (`switch::stage_b`, `Record::view_b`), which gives hv-virt's `lemma_plan_injects_first_b` its premises
-  (#2007). A sender delivers under the receiver's lock (`apic::send::pend`, #2008, #2009), a displaced injection goes
-  back to the side (`apic::untake`, #2010), and the run reaches its VP's side through its APIC bus (`HeldBus::local`,
-  #1995, #2011, #2302). On main too, all through the side's lock: the VP's accesses to its vLAPIC's MSRs and CR8
-  (`apic::access::apply`, S8b, #1957, #2020, #2021); injection and the timer (S9, #2023, #2101, #2103); halts, whose
-  decision is hv-spec's (`exit::halt_decision`, S10, #2107, #2114, #2115, #2118); IPIs, resolved within the sender's
-  partition, with their receipts (`Directory::send_ipi`, S11, #2126, #2131, #2145, #2146, #2186 to #2188,
-  #2190), each of which is hv-spec's step at that receiver (`directory::ipi::model`, #3135);
-  INIT and SIPI, latched and applied at the VP's next dispatch (`dispatch::latch::latch_hold`, S12, #2220,
-  #2221, #2223 to #2229, #2239, #2241); and the VP calls for a stage B VP's APIC (S13, #2158, #2160 to #2163,
-  #2165 to #2168, #2170 to #2177, and S13c, #2181 to #2184, #2189, #2194, #2197, #2200 to #2209, #2211 to #2214,
-  #2216 to #2218). S14, stage B's AssertInterrupt and AssertVirtualInterrupt, is on main too (#2049): hv decodes
-  AssertVirtualInterrupt (0303h), and the partition table runs it and returns its wake set. For example, the
-  routing of the VMM's interrupts to a stage B VP in setup through the VP port and the partition table (#2270,
-  #2273), and a finalized child's scan, which runs under the table's hold (#2286), visits its receivers in index
-  order (#2248), and delivers to each within that receiver's own hold (`Slot::assert_at`, #2583), matching the
-  VMM's destination in the receiver's mode (`Vlapic::is_destination`, #2237), are on main, and calls reach both at
-  run time since S15f turned stage B on (#2638). In the model, stage B's
-  destination-based call, AssertVirtualInterrupt, pends the VMM's interrupt
-  only at VPs of the partition that it names, its exact receivers among them, as hv-hwspec's IPI destinations and
-  receivers allow, with the error interrupts that a pulse raises the receiver's own (`hypercall::interrupt`,
-  `lemma_delivered`, #2045). The model keeps each VP's PIC events to one at most, with an external interrupt's
-  vector (`invariant::inv_pic`, #2278): DispatchVp's input makes the run page's vector a stage B VP's only one, an
-  `Untake` puts it back only as the only one, and no other step adds one. hv's run gives the vector back only to a run
-  page that holds none or the same one (hv-vp's `Pic::handled` ensures it, #2313). So in every state
-  that the model reaches, the vector of a VP's one PIC event, if any, stands for it alone (hv-virt's `lemma_pic_alone`,
-  with `pic_vector`), as the finalized scan's step at each receiver needs. The PIC's vector that hv keeps for a
-  stage B VP stands for the model's one PIC event, which meets `inv_pic`'s clause for the VP
-  (`switch::stage_b::pic::lemma_pic_b`, #2672). That an idle VP's vector is the one that its last dispatch left in
-  the run page, not the page's current one, is the composition's, stated in docs/composition.md and not proven,
-  since the VP port's views hold no PIC event (#2635). A dispatch holds the slot that its APIC
-  bus names, and the bus that it hands its run is checked against its claim on the slot (hv-vp's
-  `child::HeldBus`, #2195, vlapic-hv), and can't outlive the claim: it borrows the seal of the slot's APIC side,
-  which the slot takes back as it parks the VP, and parking a VP shut needs the side's mark, which the dispatch never
-  gets, since `Slot::create` gives it to its caller, and its only production caller is the VP port's CreateVp
-  (#2301). The dispatch's own holds of the VP's APIC side (`latch::latch_hold`, `shown_cr8`,
-  `run_page_deadline`, and `finish_run`'s `apic::shut::unhalt`) and the run's steps reach the side, and send the
-  VP's ICRs, only through that `HeldBus`, whose methods hand them the held slot's side and send within the bus's
-  partition, and never the bus itself, whose fields are private (#2302): so every hold of the VP's
-  own side in the dispatch is of that slot's
-  side, and the VP's ICRs reach only VPs of its partition, whose sides a send holds only to find its targets and
-  deliver to them.
-  S15, stage B's glue and enablement (#2050), split into S15a to S15f (#2633 to #2638): hv-vp maps a stage B VP's holds
-  to hv-spec's steps on the VP's model (`Record::view_b`, `switch::stage_b`), vlapic-hv. Its timer's expiry is
-  `Step::Expire` (`lemma_expire_b`, #2647), from the side that the plan's, the halt decision's or the latch hold found
-  (#2654); the plan's take is `Inject`, with the NMI's, the PIC vector's and the vLAPIC vector's cases and the stutter,
-  and a run that ends before its entry, since hvdrv's timer would miss the vLAPIC's deadline, is `Yield` right after it
-  (`lemma_inject_b`, `lemma_early_b`, #2657), S15a (#2633). The VP's accesses to its vLAPIC are `Exit::Apic`
-  (`lemma_access_b`, #2664); its take-backs are `Untake`, the PIC's give-back too where the run page held none or the
-  same vector, and its drop no step, and a displaced redo goes back as the PIC's exactly when the VP's PIC origin is set
-  (`lemma_untake_b`, `lemma_pic_back_b`, `lemma_origin_b`, #2665), S15b (#2634). These are on the model's side; hv-spec
-  defines `exit::injected`, and a run that ends before its entry, or at an entry that ran nothing, leaves its record
-  and run page as the model's `Yield` leaves the VP (`lemma_late_b`, #2231). hv-spec defines `exit::saved`, and hv's
-  completion of a HLT leaves the VP's model as it says (`switch::stage_b::hlt`, #2231), so the run's HLT is
-  `StageBHlt` (`switch::stage_b::halted`, #2231). T7 has the run's other steps (#2231): its returns, its exits' handling
-  of the PIC's vectors, and the activity that DispatchVp checks a VP in. S15f (#2638) turns stage B on: hv's glue passes
-  the partition table at boot that the platform runs stage B partitions, and discovery's features leaf reports it, from
-  one constant (docs/TRUSTED.md, "hv's hypercall glue" and "hv's root policies"); the root payloads' `stage_b` case runs
-  a stage B child, nested, on the KVM lane's VMX and SVM jobs (#2636). The partition table keeps each child's stage
-  (#2183), which CreatePartition takes from its stage B flag where the platform runs stage B partitions, a setting that
-  the table takes at boot (#2637), and hv's platform runs them since S15f (#2638). The stage B scenarios have landed
-  (S20, #2051), and OpenVMM picks stage B for its children by default (S18d, #2052).
+  of the guest's last instruction, goes ahead of hv's fresh injections, which wait for it, but not of a delivery (#1954,
+  world-switch). AssertInterrupt's refinement (#645), hypercall-core. The child loop's premises, spec-model: hv-spec
+  defines when a VP can take an event (#1071), and hv-virt derives the injection hook's premises from three facts that
+  the child loop can supply: a snapshot of the asserted events stands for the model's pending events, the highest of
+  them, and what blocks events agrees (#1078). The vLAPIC, vlapic-hv, against hv-hwspec's models of the local APIC,
+  which are trusted: M1 of how it handles fixed interrupts (#827), and M2a, M2b, and M3 (#832, #836, #878). hv-vlapic's
+  sets of interrupt vectors (#828), and the vLAPIC's fixed interrupts, registers, reads, writes, and accesses are
+  verified against them (#829, #842, #852, #868, #870). The vLAPIC's IPIs: which of the partition's VPs an ICR write
+  addresses and which of them receive it (#890), with the sender's errors and each receiver's take of the IPI (#896);
+  and hv-hwspec's model of power-up, INIT, and mode switches (#897), which the owner approved on 2026-12-03, with the
+  vLAPIC's registers across them (#926) and IA32_APIC_BASE, with the interface that each mode offers (#930); and its
+  timer in TSC-deadline mode (#938), on hv-hwspec's model of that timer (#933), which the owner approved on 2026-12-03,
+  and in its one-shot and periodic modes (`Counter`, `Vlapic::expire_count`, #2803), vlapic-hv. The vLAPIC's LINT pins
+  and error interrupt (#1177), and its local interrupts and IPIs' sends and receipts, with the error interrupt raised
+  after each operation that can detect an error (#1178), on hv-hwspec's model of the local APIC's local interrupts
+  (#1156), and its injection interface, CR8, and the VMM's fixed interrupts (#1179), vlapic-hv. An exit that cuts an
+  NMI's delivery short leaves NMIs unblocked: hv-virt's `Processor::enter` promises it, and hv-vmx keeps the promise
+  (#785, virt-arch-abstraction, with vmx-enable's hv-vmx lines from #802, which it supersedes). What blocks a child's
+  events in hv-vp agrees with the model's (#1099), which gives the third of #1078's facts, and the VP slot's event
+  words, kept as a VerusSync protocol (#1149, #1150), with what a read of them reports (#1201), spec-model. A read of
+  the slot's event words as they all were at one time (#1202), and their ghost view, which ties them to the events that
+  they stand for (#1215), spec-model: with #1201, they give #1078's other two facts, given that the slot's events are
+  the model VP's, which the DispatchVp glue's TRUSTED row says (with the call site), and that no write clears the words
+  while the dispatching CPU reads them, which the words' seal proves (#3030): a write that clears bits needs the seal,
+  and the dispatch holds it. The snapshot's call site in hv-vp's child loop (#1570, world-switch): before each entry,
+  the run proves that it planned the entry from the slot's snapshot (`HeldBus::snapshot`), whose words stand for the
+  slot's ghost events and show them, with blocking that agrees with hv-spec's of the record's view, and that its
+  injection is `plan`'s choice from them, but for an interrupt that the record's CR8 holds back (`Host::planned`,
+  `Planned::ok`, #2701), `lemma_plan_injects_first`'s premises at the VP's level. The DispatchVp glue row links the
+  slot's events to the model VP's, which AssertInterrupt and DispatchVp's injection add as the VMM's (approved on
+  2026-12-05). From the same link, a stage A VP's run that ends at an entry that ran nothing, refused or gated, leaves
+  its record as the model's `Yield`, or `EntryRefused`, leaves the VP right after the `Inject` of the event that the
+  plan took fresh (`switch::unplanned::lemma_late_a`, `switch::refused::lemma_refused_a`, T7, #2783). The run takes that
+  event from the slot in one write (`HeldBus::take`), at which hv-spec's `Inject` comes: after taking an interrupt, the
+  run reads each word once more (`HeldBus::reread`), and if an event came in that the VP can take and that goes first,
+  it gives the interrupt back and plans anew, so the write found none (`Planned::ok`,
+  `switch::follows::planned::lemma_since`), and the same event, asserted again before it, goes with the first in both
+  (#3293). The run gives back to the slot, in one write each, the events that an exit displaces, each a step of the
+  run's (`child::Given`) and hv-spec's `Untake` (`switch::follows::planned::lemma_given`); the dispatch gives the slot
+  the event that the run page asks for (`dispatch::spec::injected`, #3030). Stage B, in which hv keeps each child VP's
+  local APIC itself (M6, under #2025), vlapic-hv and spec-model: its design, ABI, and hv-abi's encodings are on main
+  (#1815, #1819, #1837), and so is its model in hv-spec, a stage B VP's APIC registers and state (S2a, #1856, #1872,
+  #1895, #1896), its events, injection, halts, latched INIT and SIPI, and deliveries (S2b, #1852, #1862, #1877, #1887,
+  #1897, #1901, #1911, #1938), the routing of its exits (S5, #1933, #2117), its own accesses to its vLAPIC (S8b-0,
+  #1975, #1989), its timer's expiry (S9-0, #1996), and an event that an exit displaces pending again (S6, #1970).
+  hv-vlapic says whether the vLAPIC accepts the PIC's interrupts (`accepts_pic`, #1842), and reports and restores its
+  APIC state (#1847, #1854, #1875, #1892). In hv-vp, a stage B VP's APIC side sits behind a lock in its slot, with the
+  history of its writes (`apic::history`, S7b, #1953, #1987), its vLAPIC tied to its pending events (`tied`, #2004),
+  which come only from its VMM or its partition's VPs (`sourced`, #2162); a child's accesses to the local APIC's MSRs
+  always exit, and the CPU virtualizes none of its APIC (S8a, #1922, #1928, #1929). A dispatch plans the VP's entry from
+  its side and takes what the plan injects in one hold (`apic::plan::plan_take`, #2005, #2006), from what hv-spec's
+  model of the VP holds (`switch::stage_b`, `Record::view_b`), which gives hv-virt's `lemma_plan_injects_first_b` its
+  premises (#2007). A sender delivers under the receiver's lock (`apic::send::pend`, #2008, #2009), a displaced
+  injection goes back to the side (`apic::untake`, #2010), and the run reaches its VP's side through its APIC bus
+  (`HeldBus::local`, #1995, #2011, #2302). On main too, all through the side's lock: the VP's accesses to its vLAPIC's
+  MSRs and CR8 (`apic::access::apply`, S8b, #1957, #2020, #2021); injection and the timer (S9, #2023, #2101, #2103);
+  halts, whose decision is hv-spec's (`exit::halt_decision`, S10, #2107, #2114, #2115, #2118); IPIs, resolved within the
+  sender's partition, with their receipts (`Directory::send_ipi`, S11, #2126, #2131, #2145, #2146, #2186 to #2188,
+  #2190), each of which is hv-spec's step at that receiver (`directory::ipi::model`, #3135); INIT and SIPI, latched and
+  applied at the VP's next dispatch (`dispatch::latch::latch_hold`, S12, #2220, #2221, #2223 to #2229, #2239, #2241);
+  and the VP calls for a stage B VP's APIC (S13, #2158, #2160 to #2163, #2165 to #2168, #2170 to #2177, and S13c, #2181
+  to #2184, #2189, #2194, #2197, #2200 to #2209, #2211 to #2214, #2216 to #2218). S14, stage B's AssertInterrupt and
+  AssertVirtualInterrupt, is on main too (#2049): hv decodes AssertVirtualInterrupt (0303h), and the partition table
+  runs it and returns its wake set. For example, the routing of the VMM's interrupts to a stage B VP in setup through
+  the VP port and the partition table (#2270, #2273), and a finalized child's scan, which runs under the table's hold
+  (#2286), visits its receivers in index order (#2248), and delivers to each within that receiver's own hold
+  (`Slot::assert_at`, #2583), matching the VMM's destination in the receiver's mode (`Vlapic::is_destination`, #2237),
+  are on main, and calls reach both at run time since S15f turned stage B on (#2638). In the model, stage B's
+  destination-based call, AssertVirtualInterrupt, pends the VMM's interrupt only at VPs of the partition that it names,
+  its exact receivers among them, as hv-hwspec's IPI destinations and receivers allow, with the error interrupts that a
+  pulse raises the receiver's own (`hypercall::interrupt`, `lemma_delivered`, #2045). The model keeps each VP's PIC
+  events to one at most, with an external interrupt's vector (`invariant::inv_pic`, #2278): DispatchVp's input makes the
+  run page's vector a stage B VP's only one, an `Untake` puts it back only as the only one, and no other step adds one.
+  hv's run gives the vector back only to a run page that holds none or the same one (hv-vp's `Pic::handled` ensures it,
+  #2313). So in every state that the model reaches, the vector of a VP's one PIC event, if any, stands for it alone
+  (hv-virt's `lemma_pic_alone`, with `pic_vector`), as the finalized scan's step at each receiver needs. The PIC's
+  vector that hv keeps for a stage B VP stands for the model's one PIC event, which meets `inv_pic`'s clause for the VP
+  (`switch::stage_b::pic::lemma_pic_b`, #2672). That an idle VP's vector is the one that its last dispatch left in the
+  run page, not the page's current one, is the composition's, stated in docs/composition.md and not proven, since the VP
+  port's views hold no PIC event (#2635). A dispatch holds the slot that its APIC bus names, and the bus that it hands
+  its run is checked against its claim on the slot (hv-vp's `child::HeldBus`, #2195, vlapic-hv), and can't outlive the
+  claim: it borrows the seal of the slot's APIC side, which the slot takes back as it parks the VP, and parking a VP
+  shut needs the side's mark, which the dispatch never gets, since `Slot::create` gives it to its caller, and its only
+  production caller is the VP port's CreateVp (#2301). The dispatch's own holds of the VP's APIC side
+  (`latch::latch_hold`, `shown_cr8`, `run_page_deadline`, and `finish_run`'s `apic::shut::unhalt`) and the run's steps
+  reach the side, and send the VP's ICRs, only through that `HeldBus`, whose methods hand them the held slot's side and
+  send within the bus's partition, and never the bus itself, whose fields are private (#2302): so every hold of the VP's
+  own side in the dispatch is of that slot's side, and the VP's ICRs reach only VPs of its partition, whose sides a send
+  holds only to find its targets and deliver to them. S15, stage B's glue and enablement (#2050), split into S15a to
+  S15f (#2633 to #2638): hv-vp maps a stage B VP's holds to hv-spec's steps on the VP's model (`Record::view_b`,
+  `switch::stage_b`), vlapic-hv. Its timer's expiry is `Step::Expire` (`lemma_expire_b`, #2647), from the side that the
+  plan's, the halt decision's or the latch hold found (#2654); the plan's take is `Inject`, with the NMI's, the PIC
+  vector's and the vLAPIC vector's cases and the stutter, and a run that ends before its entry, since hvdrv's timer
+  would miss the vLAPIC's deadline, is `Yield` right after it (`lemma_inject_b`, `lemma_early_b`, #2657), S15a (#2633).
+  The VP's accesses to its vLAPIC are `Exit::Apic` (`lemma_access_b`, #2664); its take-backs are `Untake`, the PIC's
+  give-back too where the run page held none or the same vector, and its drop no step, and a displaced redo goes back as
+  the PIC's exactly when the VP's PIC origin is set (`lemma_untake_b`, `lemma_pic_back_b`, `lemma_origin_b`, #2665),
+  S15b (#2634). These are on the model's side; hv-spec defines `exit::injected`, and a run that ends before its entry,
+  or at an entry that ran nothing, leaves its record and run page as the model's `Yield` leaves the VP (`lemma_late_b`,
+  #2231), or its `EntryRefused`, where hv's checks refused the entry (`switch::refused::lemma_refused_b`, #3031).
+  hv-spec defines `exit::saved`, and hv's completion of a HLT leaves the VP's model as it says (`switch::stage_b::hlt`,
+  #2231), so the run's HLT is `StageBHlt` (`switch::stage_b::halted`, #2231). T7 has the run's other steps (#2231): its
+  returns, its exits' handling of the PIC's vectors, and the activity that DispatchVp checks a VP in. S15f (#2638) turns
+  stage B on: hv's glue passes the partition table at boot that the platform runs stage B partitions, and discovery's
+  features leaf reports it, from one constant (docs/TRUSTED.md, "hv's hypercall glue" and "hv's root policies"); the
+  root payloads' `stage_b` case runs a stage B child, nested, on the KVM lane's VMX and SVM jobs (#2636). The partition
+  table keeps each child's stage (#2183), which CreatePartition takes from its stage B flag where the platform runs
+  stage B partitions, a setting that the table takes at boot (#2637), and hv's platform runs them since S15f (#2638).
+  The stage B scenarios have landed (S20, #2051), and OpenVMM picks stage B for its children by default (S18d, #2052).
 - **Not proved.**
   - That each hold of a stage B VP's lock in its run finds the APIC side that hv-spec's steps left, which other CPUs'
     deliveries write, too: [composition](composition.md#transitions-and-the-abstraction) argues it (#2820).
@@ -1242,13 +1235,14 @@ For both, a trusted row vouches (hv's run loop through a hold, below).
 | A child's run returns its steps: each starts from the record, and the run page's PIC vector, where the one before it ended, and holds its fact: at every exit, what hv left of the VP there. A lemma below takes each, but for what the end of a stage B VP's access to its vLAPIC leaves (#2784). And the run ends with its last step's stop, which is the exit's own where hv forwards it, and the one that hv's work for the exit calls for, once it's done: a stage B VP's HLT, or an EOI that its vLAPIC broadcasts | hv-vp `child::run`, `child::steps::Steps::ends`, `Step::ok`, `Own`, `finished`, `child::handed` |
 | A dispatch hands on its run's steps: they start from the record that its checks left, once loaded, and the run page's vector, and end at the record that it hands back or parks, but for what the host saves, and the vector that the run page gets; and it reports the run's stop, or a shutdown for a VP whose XSAVE area hv lost, since XRSTORS wouldn't take it | hv-vp `dispatch::dispatch`, `end_run`, `dispatch::ran::Ran::ok`, `loaded`, `saved`, `reported` |
 | At each entry, the plan that the run enters opens the windows that hv's own events need and the windows that the VMM asked for, which the run reads for each entry through a call in its log (`Host::asked`; [T6](#t6-cpu-state-isolation) has the log). It opens the VMM's interrupt window where the VMM asked for one and, for a stage A VP, the VP's CR8 is below the class that the VMM asked for, or the VMM asked for none; for a stage B VP, where the vLAPIC accepts the PIC's interrupts and the run page's vector has gone. It opens the VMM's NMI window where the VMM asked for one. Neither opens while the entry holds back a delivery that it doesn't inject. The block that the run hands the processor holds the plan's windows (`enter_planned`). That the call returns the run page's windows is trusted (below) | hv-vp `child::steps::opens`, `child::steps::opening`, `apic::plan::spec::windowed`, `Host::asked`, `child::plan_entry`, `child::before_entry`, `child::enter_run`, `child::enter_planned` |
-| hv-spec goes along with a child's run: whatever the other CPUs, the root, and the devices do in between, it has steps of its own for each of the run's, and wherever they lead, the VP is as the run has it, with the XSAVE area and the switched MSRs that the CPU holds in place of its record's old ones, in stage A with its pending events, less the one that a plan takes and with each one that goes back, and in stage B with the APIC side that the run's hold left. That's given the grounds on which hv forwards an exit or serves it itself, as the host told the run, with what hv read of the host as the model has it (the row on what hv-spec allows, below), that a VP whose call hv serves waits for no flush already, and that hv-spec has steps for hv's wait at a call that flushes (#2820); for a stage A VP, that its pending events are the ones that a plan's take found in its slot, or, where a plan takes none, that the ones that hv read there are pending (T5); and for a stage B VP, that each hold of its lock found the side that hv-spec's steps left (#2820), that hv-spec's VP may make the vLAPIC access that hv served, and then has the registers that hv completed it with (#2784), and that hv read the window that its VMM asks for as the model has it. Where hv stops the machine, hv-spec has no step | hv-vp `switch::follows::lemma_run`, `switch::follows::spec::follows`, `Leg::takes`, `Leg::given`; `switch::follows::tail::lemma_tail`; `switch::follows::live` |
-| A run that ends before an entry, at one that ran nothing, or at one of its two bounds, leaves the VP as `Yield` does | hv-vp `switch::unplanned::lemma_unplanned_a`, `lemma_unplanned_b`, `lemma_late_a`; `switch::stage_b::early::lemma_late_b` |
+| hv-spec goes along with a child's run: whatever the other CPUs, the root, and the devices do in between, it has steps of its own for each of the run's, and wherever they lead, the VP is as the run has it, with the XSAVE area and the switched MSRs that the CPU holds in place of its record's old ones, in stage A with its pending events, less the one that a plan takes and with each one that goes back, and in stage B with the APIC side that the run's hold left. That's given the grounds on which hv forwards an exit or serves it itself, as the host told the run, with what hv read of the host as the model has it (the row on what hv-spec allows, below), that hv-spec lets hv refuse an entry that hv's checks refused (the row on that, below), that a VP whose call hv serves waits for no flush already, and that hv-spec has steps for hv's wait at a call that flushes (#2820); for a stage A VP, that its pending events are the ones that a plan's take found in its slot, or, where a plan takes none, that the ones that hv read there are pending (T5); and for a stage B VP, that each hold of its lock found the side that hv-spec's steps left (#2820), that hv-spec's VP may make the vLAPIC access that hv served, and then has the registers that hv completed it with (#2784), and that hv read the window that its VMM asks for as the model has it. Where hv stops the machine, hv-spec has no step | hv-vp `switch::follows::lemma_run`, `switch::follows::spec::follows`, `Leg::takes`, `Leg::given`; `switch::follows::tail::lemma_tail`; `switch::follows::live` |
+| A run that ends before an entry, at one that the backend held back, or at one of its two bounds, leaves the VP as `Yield` does | hv-vp `switch::unplanned::lemma_unplanned_a`, `lemma_unplanned_b`, `lemma_late_a`; `switch::stage_b::early::lemma_late_b` |
 | These bounds are 64 exits that hv handled itself, and a second NMI's exit in a row: the run goes on after neither | hv-vp `child::at_bound`, `child::second_kick`, and the invariant of `child::run`'s loop |
 | An NMI's exit that the backend reports as one never goes to the VMM. hv serves the NMI, by a call that the run's log has ([T6](#t6-cpu-state-isolation)), and the exit changes nothing of the VP's record but its delivery to redo, to the one that the exit cut short, or else the one that the entry held back, and its PIC mark. An NMI's exit that the backend gave up shuts the VP down, and hv serves that NMI, too | hv-virt `exit::route`, `Processor::enter` (`gave_up_on`); hv-vp `child::leads`, `child::handle_exit`, `child::steps::Step::Passed`, `child::steps::entered` |
+| A run whose entry hv's checks refused leaves the VP as `EntryRefused` does, and hv-spec allows it: the platform can't enter the VP in its state, or the VP has a pending interruption | hv-vp `child::enter_planned`, `child::turned_away`, `record::spec::admitted`; `switch::refused::lemma_refused_a`, `lemma_refused_b`, `lemma_refusable`, `lemma_admits` |
 | A forwarded exit, a stage A VP's HLT among them (from a record whose IA32_DEBUGCTL is 0, as the run states), and a shutdown, leave it as `to_root` does | hv-vp `switch::exited::lemma_exited_a`, `lemma_exited_b`, `lemma_hlt_a`; `switch::shut::lemma_shut_a`, `lemma_shut_b` |
 | hv-spec allows each exit that hv forwards, or serves itself as `child::serves_itself` has it (so none of a stage B VP's HLT and accesses to its vLAPIC), but a call that flushes, given what the host told the run of an MSR, a nested fault, or a VMCALL (three rows of [composition](composition.md#the-child-run-loop-dispatchvp)), that what hv read of the host to answer one is the model's, and that a VP whose call hv serves waits for no flush already (#2820) | hv-vp `switch::forwarded::lemma_forwarded`, `grounds`, and `switch::exited::lemma_hlt_a` for a stage A VP's HLT; `switch::serving::lemma_handled`, `lemma_answered`, `grounds`, `unwaiting`; for an exception that hv reflects, `switch::follows::served::lemma_injected`, `switch::follows::stage_b::exits::lemma_injected`; hv-virt `lemma_route` |
-| DispatchVp gives the root in RDX the outcome of hv-spec's return, for each stop with which it ends but a refused entry's (#3031): an exit that hv forwards, given what the host told the run, a stage A VP's HLT, a shutdown, hv's own return, a stage B VP's EOI for its VMM and its HLT, and a stage B VP that the dispatch finds asleep and doesn't wake | hv-vp `child::Stop::outcome`, `switch::returned`; hv's glue writes it (docs/TRUSTED.md) |
+| DispatchVp gives the root in RDX the outcome of hv-spec's return, for each stop with which it ends (#3031): an exit that hv forwards, given what the host told the run, a stage A VP's HLT, a shutdown, an entry that hv refuses, hv's own return, a stage B VP's EOI for its VMM and its HLT, and a stage B VP that the dispatch finds asleep and doesn't wake | hv-vp `child::Stop::outcome`, `switch::returned`; hv's glue writes it (docs/TRUSTED.md) |
 | A stage B VP's HLT leaves it as `StageBHlt` does, from a record whose IA32_DEBUGCTL is 0, as the run states, and so does the end of its exit, whether the VP sleeps or wakes | hv-vp `switch::stage_b::halted::lemma_halted_b`, `child::halting`; `lemma_finished_hlt_b`, `child::steps::finished` |
 | An exit that hv serves itself leaves the VP as `handled` or the exit's own step does, and never goes to the VMM, from a record with `features_hosted` and `limits_ok`, as the run states | hv-vp `switch::served::lemma_served_a`, `lemma_served_b`; `switch::own::lemma_answered_a`, `lemma_answered_b`; for a reflected exception, `switch::reflected::lemma_reflected_a`, `lemma_reflected_b`, `lemma_injected_a`, `lemma_injected_b`; `child::handle_exit` |
 | A flush, once hv waited, leaves the VP as `fast_call`, other CPUs' steps, and `FlushDone` do, given that the ends of the wait are the model's (#2820) | hv-vp `switch::flushed::lemma_flushed_a`, `lemma_flushed_b`, and `Directory::flush` for why each wait ended; hv-spec `system::proofs::elsewhere::lemma_runs_stay` |
@@ -1641,6 +1635,14 @@ returns, under the premises that stand below, under "Not proved", "Trusted", and
     view reads (`lemma_replanned_view_a`). The fresh injection rests on T5's links in the DispatchVp glue
     (docs/TRUSTED.md): the slot's ghost events are the model VP's, and none of them is the PIC's, since a stage A VP's
     events come from its VMM alone (#2783).
+  - Where hv's checks refused that entry, the return is hv-spec's `Exit::EntryRefused`: it leaves the VP as `Yield`
+    does, and the root reads `EXIT`, with a message for the VMM (#3031). hv-spec allows it only for a VP that the
+    platform can't enter in its state, or that has a pending interruption (`exit::refusable`). The run says which
+    (`child::turned_away`): if the VP that it returns has no delivery to redo, the guest's state isn't one that its
+    checks admit on the run's CPU (`record::spec::admitted`, from `child::enter_planned`). `switch::refused` proves the
+    exit hv-spec's in both stages (`lemma_refused_a`, `lemma_refused_b`, `lemma_refusable`), on a platform with the
+    enterable set that the refinement gives it (`lemma_admits`). If the VP has a delivery to redo, no proof says whether
+    the checks refused the state or the injection.
   - A run that returns the CPU to the root before it plans an entry leaves the record and the run page's PIC vector as
     its iteration found them. It returns so for something that hv owes the root on that CPU (`Host::reopen`), another
     VP's TLB flush (`HeldBus::is_stale`), a partition that's closing (`Host::refresh`), or a stage B VP whose plan finds
@@ -1862,15 +1864,16 @@ returns, under the premises that stand below, under "Not proved", "Trusted", and
   - So each hold, exit and return of a child's run is the model's step for the VP (#2231), world-switch, by the run's
     own steps, given four premises, and, for a stage A VP, T5's links in the glue (#2783). At each, a lemma of `switch`
     proves the record that the run leaves the VP as the model's steps leave it: before a plan, or at one of the run's
-    two bounds (`unplanned`), or before a VP's entry (`lemma_late_a`, `lemma_late_b`), `Yield`; after a forwarded exit
-    (`exited`) or one that shuts the VP down (`shut`), `to_root`; after a stage B HLT (`halted`), `StageBHlt`; after an
-    exit that hv serves itself, `handled` (`served`) or the exit's own step (`own`), then `to_root` at a yield, or, for
-    a reflected exception that shuts the VP down (`reflected`), `handled` and then `to_root`; and a stage B VP's access
-    to its vLAPIC that hv serves is `Exit::Apic` as far as the vLAPIC goes (`child::accessed`, `lemma_access_b`). No
-    exit that hv serves itself ends the run for the VMM, and hv checks a stage B VP's record in the activity in which
-    DispatchVp checks its model. All of it is for the exit that hv decoded, which is the one that the processor
-    reported: [T6](#t6-cpu-state-isolation) proves it of `Processor::enter` on both backends (`Processor::took`, #3027).
-    The premises, of which two have an issue under #2033, are:
+    two bounds (`unplanned`), or before a VP's entry (`lemma_late_a`, `lemma_late_b`), `Yield`; at an entry that hv's
+    checks refused (`refused`), `EntryRefused`; after a forwarded exit (`exited`) or one that shuts the VP down
+    (`shut`), `to_root`; after a stage B HLT (`halted`), `StageBHlt`; after an exit that hv serves itself, `handled`
+    (`served`) or the exit's own step (`own`), then `to_root` at a yield, or, for a reflected exception that shuts the
+    VP down (`reflected`), `handled` and then `to_root`; and a stage B VP's access to its vLAPIC that hv serves is
+    `Exit::Apic` as far as the vLAPIC goes (`child::accessed`, `lemma_access_b`). No exit that hv serves itself ends the
+    run for the VMM, and hv checks a stage B VP's record in the activity in which DispatchVp checks its model. All of it
+    is for the exit that hv decoded, which is the one that the processor reported: [T6](#t6-cpu-state-isolation) proves
+    it of `Processor::enter` on both backends (`Processor::took`, #3027). The premises, of which two have an issue under
+    #2033, are:
     - the registers that hv-spec's `exit::handled_effect` gives the exits that it handles, which the model defines
       for a child's exits and leaves opaque for the rest (#2788), and which `switch::effected` proves for a child's
       exits that hv handles itself, from the backend's report of their exit reason and qualification as hv-spec
@@ -1905,10 +1908,12 @@ returns, under the premises that stand below, under "Not proved", "Trusted", and
     list (above). What it needs of hv-spec's state, it names (`Leg::given`). For an exit that hv forwards or serves
     itself, that's the grounds on which hv does so (`switch::forwarded::grounds`, `switch::serving::grounds`): hv's
     DispatchVp glue vouches for what it answers the run, and that the run asks it about this exit, and goes by the
-    answer, is the run's code (#3292). The rest is open: that hv-spec has steps for hv's wait at a call that flushes,
-    and that a VP whose call hv serves waits for no flush already (#2820), that hv-spec's VP may make the vLAPIC access
-    that hv served, and then has the registers that hv completed it with (#2784), and that each hold of a stage B VP's
-    lock found the APIC side that hv-spec's steps left, which
+    answer, is the run's code (#3292). For an entry that hv's checks refused, it's that hv-spec lets hv refuse the VP,
+    which `switch::refused::lemma_refusable` proves from what the run says of those checks, on a platform with the
+    enterable set that the refinement gives it (above). The rest is open: that hv-spec has steps for hv's wait at a call
+    that flushes, and that a VP whose call hv serves waits for no flush already (#2820), that hv-spec's VP may make the
+    vLAPIC access that hv served, and then has the registers that hv completed it with (#2784), and that each hold of a
+    stage B VP's lock found the APIC side that hv-spec's steps left, which
     [composition](composition.md#transitions-and-the-abstraction) argues (#2820). For a stage A VP's plan, it also takes
     that the VP's pending events are the ones that the plan's take found in its slot, or, where it takes none, that the
     ones that hv read there are pending, on the word of hv's DispatchVp glue ([T5](#t5-interrupt-isolation)). At a stage
@@ -1935,9 +1940,7 @@ returns, under the premises that stand below, under "Not proved", "Trusted", and
   - **The exit of the VMM's window (#3292).** A run opens the windows that the VMM asks for (above). That it hands the
     exit of such a window to the VMM, and doesn't pass over it as over one of its own (`child::steps::passes`), is the
     code's. Host tests check it.
-  - **DispatchVp's return to the root (#3031).** hv's glue writes the outcome of the stop that the dispatch reports, and
-    `switch::returned` proves it the one of the model's return, but in one place: a VP that hv refuses to enter in the
-    run goes to the VMM as `EXIT`, with a message, where the model's `Yield` returns `INTERRUPTED`. Where
+  - **What two of DispatchVp's returns leave.** Where
     `dispatch::finish_run` makes the run a shutdown, since XRSTORS wouldn't take the XSAVE area that it left, the
     dispatch says so (`dispatch::ran::Ran::lost`). That's an exception by decision: hv-spec has no step for it, since no
     processor writes such an area. And after a stage B VP's access to its vLAPIC, as

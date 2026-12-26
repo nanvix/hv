@@ -268,7 +268,8 @@ that stays unproven; see each path's "Nothing checks".
   redo, with the same PIC mark, and the entry changed only the block's plan and TSC offset, which the model doesn't
   read (`child::enter_run`, `child::requeue`, `child::replanned`, #2231). A stage A VP's entry that ran nothing
   leaves its record as `Yield` leaves the VP right after the plan's `Inject`, from T5's links in the glue
-  (`child::Late::ok_a`, `switch::unplanned::lemma_late_a`, #2783). The dispatch's
+  (`child::Late::ok_a`, `switch::unplanned::lemma_late_a`, #2783). In both stages, the return of an entry that hv's
+  checks refused is the model's `EntryRefused` rather than its `Yield` (`switch::refused`, #3031). The dispatch's
   reads as it returns, of the TPR's class, which the VP's record takes for the register page and the exit message
   (hv-vp's `apic::regs::cr8`), and of the deadline, are holds that only read. The read of the TPR's class comes after
   the dispatch's holds of the side before it, its latch hold and its run's, by proof: the run leaves the last entry of
@@ -422,31 +423,31 @@ that stays unproven; see each path's "Nothing checks".
   4. the exit that returns the CPU to the root, with the exit message.
 
   The T7 refinement of its steps is on main (#2231): each hold, exit and return of the run is the model's step for the
-  VP, by the run's own steps, but for two returns: where hv refuses the VP's entry (#3031), and where it shuts down a VP
-  whose XSAVE area XRSTORS wouldn't take, which has no step by decision. It's given four premises, which the paragraph
-  below names where it takes them. The run returns its own steps, each from where the one before it ended, a stage B
-  VP's holds at an exit among them (`child::steps::Steps`), and the dispatch hands them on. hv-vp proves that hv-spec's
-  go along with them, whatever comes from elsewhere in between, under premises that it names
-  (`switch::follows::lemma_run`, `spec::Leg::given`). One of these is argued here: that each hold of a stage B VP's lock
-  found the APIC side that hv-spec's steps left. The side's history orders the holds. The run's own are its steps, but
-  for an IPI that the VP sent itself, and every other one that writes the side while the VP runs is a delivery, which is
-  hv-spec's step at this VP (`apic::send`, above). In stage A, each plan has one: that the VP's pending events are the
-  ones that the plan's take found in its slot, or, where it takes none, that the ones that hv read there are pending, on
-  the word of hv's DispatchVp glue. The run's own writes there are its steps, too, but for an interrupt that a plan
-  takes and gives back (`child::plan_a`), and every other one while the VP runs is an AssertInterrupt. Of the four
-  premises that the run's steps are given, two have an issue under #2033: the cross-CPU part of a flush wait's end, and
-  of a stage B VP's events during it and between the run's other steps (#2820), and the registers that a stage B VP's
-  vLAPIC access completes (#2784). The third, the registers of the exits that hv serves itself, `switch::effected`
-  proves from the backends' report of the exit, which `Processor::enter` ensures and the run states (#2787). The fourth,
-  under which `switch::answered` proves the registers of the exits that take steps of their own, rests on the word of
-  hv's DispatchVp glue since #2938, but for a stage B flush's part, which is #2820's. #912, on main, maps a parked VP's
-  record to hv-spec's model of the VP, which it needs. For a stage B VP, hv-vp maps each of its holds to hv-spec's steps
-  on the VP's model (`Record::view_b`, `switch::stage_b`), as the steps above say, and the refinement ties those maps to
-  the run (#2231). It also ties the activity in which hv checks a stage B VP's record to the one in which hv-spec's
-  DispatchVp checks the VP's model (`entry_activity`), since hv's checks decide the same for the model only in the same
-  activity (`lemma_view_b_enterable`): a stage B VP's control block never waits for a SIPI (`Record::wf`), since no
-  child's run leaves it waiting unless it was (hv-virt's `Processor::enter`), so once the dispatch has refused a VP that
-  shut down, hv checks the record in the active state that DispatchVp checks the model in
+  VP, by the run's own steps, but for one return: where hv shuts down a VP whose XSAVE area XRSTORS wouldn't take, which
+  has no step by decision. It's given four premises, which the paragraph below names where it takes them. The run
+  returns its own steps, each from where the one before it ended, a stage B VP's holds at an exit among them
+  (`child::steps::Steps`), and the dispatch hands them on. hv-vp proves that hv-spec's go along with them, whatever
+  comes from elsewhere in between, under premises that it names (`switch::follows::lemma_run`, `spec::Leg::given`). One
+  of these is argued here: that each hold of a stage B VP's lock found the APIC side that hv-spec's steps left. The
+  side's history orders the holds. The run's own are its steps, but for an IPI that the VP sent itself, and every other
+  one that writes the side while the VP runs is a delivery, which is hv-spec's step at this VP (`apic::send`, above). In
+  stage A, each plan has one: that the VP's pending events are the ones that the plan's take found in its slot, or,
+  where it takes none, that the ones that hv read there are pending, on the word of hv's DispatchVp glue. The run's own
+  writes there are its steps, too, but for an interrupt that a plan takes and gives back (`child::plan_a`), and every
+  other one while the VP runs is an AssertInterrupt. Of the four premises that the run's steps are given, two have an
+  issue under #2033: the cross-CPU part of a flush wait's end, and of a stage B VP's events during it and between the
+  run's other steps (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784). The third, the
+  registers of the exits that hv serves itself, `switch::effected` proves from the backends' report of the exit, which
+  `Processor::enter` ensures and the run states (#2787). The fourth, under which `switch::answered` proves the registers
+  of the exits that take steps of their own, rests on the word of hv's DispatchVp glue since #2938, but for a stage B
+  flush's part, which is #2820's. #912, on main, maps a parked VP's record to hv-spec's model of the VP, which it needs.
+  For a stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model (`Record::view_b`,
+  `switch::stage_b`), as the steps above say, and the refinement ties those maps to the run (#2231). It also ties the
+  activity in which hv checks a stage B VP's record to the one in which hv-spec's DispatchVp checks the VP's model
+  (`entry_activity`), since hv's checks decide the same for the model only in the same activity
+  (`lemma_view_b_enterable`): a stage B VP's control block never waits for a SIPI (`Record::wf`), since no child's run
+  leaves it waiting unless it was (hv-virt's `Processor::enter`), so once the dispatch has refused a VP that shut down,
+  hv checks the record in the active state that DispatchVp checks the model in
   (`switch::stage_b::valid::lemma_refused_b`). hv-spec decides a stage B VP's halt at its HLT (`exit::hlt_vp`) on the
   registers that `exit::saved` gives, which hv-spec now defines as hv's record once hv completed the HLT (hv-vp's
   `root::spec::completed`, hv-spec's `abi::past_vmcall`): RIP past the instruction, no STI blocking, RFLAGS.RF clear,
@@ -1056,9 +1057,8 @@ Nothing checks:
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
-- that DispatchVp returns to the root as the model's step does in two cases: where hv shuts down a VP whose
-  XSAVE area XRSTORS wouldn't take, which has no step by decision, and where it refuses the VP's entry, whose outcome
-  differs from the model's (#3031). And of
+- that DispatchVp returns to the root as the model's step does where hv shuts down a VP whose
+  XSAVE area XRSTORS wouldn't take, which has no step by decision. And of
   a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does, and that the run
   checks for 32-bit PAE paging before each entry (#3032). All of this is code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;

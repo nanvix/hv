@@ -178,7 +178,8 @@ pub proof fn lemma_observed_exit(
                 | Exit::Vmcall
                 | Exit::Hlt
                 | Exit::Deliverable
-                | Exit::Yield => lemma_exit_forwarded(s1, s2, t1, t2, p, cpu, exit, info),
+                | Exit::Yield
+                | Exit::EntryRefused => lemma_exit_forwarded(s1, s2, t1, t2, p, cpu, exit, info),
                 Exit::FastCall { .. } | Exit::FlushDone => lemma_exit_fast(
                     s1,
                     s2,

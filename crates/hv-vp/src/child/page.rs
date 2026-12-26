@@ -16,6 +16,14 @@ use hv_abi_verus::vp::WakeSet;
 use hv_guest::mov::decode;
 use hv_hwspec::insn::Mode;
 use hv_hwspec::insn::mov::Mov;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::insn::mov::encodes;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::linear::Features;
+#[cfg(verus_keep_ghost)]
+use hv_spec::exit::{ApicAccess, mov_size};
+#[cfg(verus_keep_ghost)]
+use hv_spec::prim::CpuId;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 #[cfg(verus_keep_ghost)]
@@ -23,6 +31,8 @@ use hv_virt::event::spec::len_fits;
 #[cfg(verus_keep_ghost)]
 use hv_virt::exit::Exit;
 use hv_virt::exit::ExitInfo;
+#[cfg(verus_keep_ghost)]
+use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -37,13 +47,15 @@ use super::{HeldBus, Host, Last, Stop, fetch, keep, vlapic_access};
 #[cfg(verus_keep_ghost)]
 use super::{Probed, concluded, redone, spec};
 #[cfg(verus_keep_ghost)]
-use crate::apic::access::spec::spec_page_index;
+use crate::apic::access::spec::{page_gpa, spec_page_index};
 use crate::apic::access::{Access, Outcome, apply};
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::ready;
+#[cfg(verus_keep_ghost)]
+use crate::root::hvctl::spec::operand;
 use crate::root::hvctl::store_value;
 #[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
@@ -66,6 +78,45 @@ fn code_mode<B: ControlBlock>(block: &B) -> (m: Mode)
     } else {
         Mode::Legacy { d: cs & 0x4000 != 0 }
     }
+}
+
+/// MOV `mov`, `len` bytes long, which bytes `insn` encode in the code of guest `g`, and which hv
+/// fetched there as `at` says, with the paging features `f`, is access `access` to the xAPIC page
+/// (`spec::page_op`). Apart from `page_exit`, whose query otherwise has to find `f` among all that the
+/// call of `vlapic_access` asks for, and may not.
+proof fn lemma_page_op(
+    g: Guest,
+    access: Access,
+    index: nat,
+    mov: Mov,
+    len: u8,
+    insn: Seq<u8>,
+    gpr: u8,
+    value: u64,
+    at: (CpuId, nat),
+    f: Features,
+)
+    requires
+        access is PageRead || access is PageWrite,
+        page_gpa(access) % 16 == 0,
+        index == spec_page_index(page_gpa(access)) as nat,
+        mov_size(mov) == 4,
+        (mov is Load) == (access is PageRead),
+        encodes(spec::code_mode(g), insn, mov, len as nat),
+        fetch::spec::fetched_at(f, at.0, at.1, g, insn),
+        mov matches Mov::Load { dst, .. } ==> dst.index == gpr,
+        value == operand(g, mov),
+    ensures
+        spec::page_op(
+            g,
+            access,
+            ApicAccess::Page { index, mov, len: len as nat, insn },
+            gpr,
+            len,
+            value,
+            at,
+        ),
+{
 }
 
 /// Handles exit `info` of the stage B VP of record `rec`, a nested fault of its final translation
@@ -254,12 +305,13 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
     } else {
         Access::PageWrite(gpa)
     };
-    let ghost op = hv_spec::exit::ApicAccess::Page {
-        index: spec_page_index(gpa) as nat,
-        mov: found.mov,
-        len: found.len as nat,
-        insn: bytes@,
-    };
+    let ghost index = spec_page_index(gpa) as nat;
+    let ghost op = ApicAccess::Page { index, mov: found.mov, len: found.len as nat, insn: bytes@ };
+    proof {
+        let at = (cpu.cpu(), cpu.runs().len());
+        let g = rec.block.guest();
+        lemma_page_op(g, page, index, found.mov, found.len, bytes@, gpr, store, at, features@);
+    }
     let (outcome, receivers, _) = vlapic_access::<P, _, _, _>(
         rec,
         bus,

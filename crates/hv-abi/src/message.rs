@@ -51,10 +51,11 @@ impl MessageType {
     pub const UNMAPPED_GPA: Self = Self(0x8000_0000);
     /// An access to a mapped guest page that its rights deny: [`MemoryIntercept`].
     pub const GPA_INTERCEPT: Self = Self(0x8000_0001);
-    /// VM entry rejected the VP's state, which the VMM must fix before the VP runs again:
-    /// [`InvalidVpRegister`].
+    /// hv's checks before a VM entry refuse the VP's state, which the VMM must fix before the VP
+    /// runs again: [`InvalidVpRegister`].
     pub const INVALID_VP_REGISTER_VALUE: Self = Self(0x8000_0020);
-    /// A triple fault, which shut the VP down for good: an [`InterceptHeader`].
+    /// A triple fault, or hv can't run the VP on: the VP is shut down until its VMM writes its
+    /// activity state. The payload is an [`InterceptHeader`].
     pub const UNRECOVERABLE_EXCEPTION: Self = Self(0x8000_0021);
     /// `VMCALL`, a Hyper-V hypercall for the VMM's emulator: [`HypercallIntercept`].
     pub const HYPERCALL_INTERCEPT: Self = Self(0x8000_0050);

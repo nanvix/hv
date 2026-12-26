@@ -31,6 +31,7 @@ use hv_ept::child as ept;
 use hv_ept::mtrr::Kind;
 use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
+use hv_hwspec::vmx::exit_info::EXIT_INVALID_GUEST_STATE;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
 use hv_paging::nested::{MemType, Nested};
@@ -937,7 +938,24 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     fn exited(&mut self, info: &ExitInfo, _: &mut Tracked<Calls>) {
         watchdog::enter();
         watchdog::check();
-        stats::exit(false, K::stats_reason(info));
+        let counted = K::stats_reason(info);
+        stats::exit(false, counted);
+        if let Exit::Unsupported { reason } = info.exit {
+            // The run gives the VP up for it. Its VMM sees a triple fault, unless the exit was a
+            // machine check's, for which hv stops. An entry that the backend itself refused has no
+            // exit reason.
+            error!(
+                "world: partition {} VP {}: {} ({reason:#x}, exit reason {:#x})",
+                self.partition,
+                self.vp,
+                if info.reason != 0 && counted == Some(usize::from(EXIT_INVALID_GUEST_STATE)) {
+                    "the processor refused its entry, which passed hv's checks"
+                } else {
+                    "hv can't run it on"
+                },
+                info.reason,
+            );
+        }
     }
 
     fn nmi(&mut self, _: &mut Tracked<Calls>) {
