@@ -941,15 +941,17 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         let counted = K::stats_reason(info);
         stats::exit(false, counted);
         if let Exit::Unsupported { reason } = info.exit {
-            // The run shuts the VP down for it, which its VMM sees as a triple fault.
+            // The run gives the VP up for it. Its VMM sees a triple fault, unless the exit was a
+            // machine check's, for which hv stops. An entry that the backend itself refused has no
+            // exit reason.
             error!(
-                "world: partition {} VP {} shuts down: {} ({reason:#x}, exit reason {:#x})",
+                "world: partition {} VP {}: {} ({reason:#x}, exit reason {:#x})",
                 self.partition,
                 self.vp,
-                if counted == Some(usize::from(EXIT_INVALID_GUEST_STATE)) {
+                if info.reason != 0 && counted == Some(usize::from(EXIT_INVALID_GUEST_STATE)) {
                     "the processor refused its entry, which passed hv's checks"
                 } else {
-                    "hv can't run it on after its exit"
+                    "hv can't run it on"
                 },
                 info.reason,
             );

@@ -6733,10 +6733,10 @@ fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: 
 /// then comes at or after (`Host::shown`), or `last` as it was if it holds the side in none. Its log,
 /// `calls`, has exactly the calls of the host that its steps ask for (`Steps::calls`). Where its last
 /// step says that the gate held the entry back (`Steps::gated`), it leaves the block of such an entry
-/// (`held_back`), and where it says that hv's checks refused it (`Steps::refused`), a VP that they
-/// don't admit (`turned_away`). The runs of guests that the CPU made meanwhile are the ones of its
-/// steps' entries, and in each the VP ran on its own registers (`runs::all_on_own`, T6), unless a
-/// machine check stops hv.
+/// (`held_back`), and where it says that hv's checks refused it (`Steps::refused`), a VP whose state
+/// they don't admit, unless it has a delivery to redo (`turned_away`). The runs of guests that the CPU
+/// made meanwhile are the ones of its steps' entries, and in each the VP ran on its own registers
+/// (`runs::all_on_own`, T6), unless a machine check stops hv.
 #[allow(clippy::too_many_arguments, reason = "the VP, its dispatch's state, and its steps")]
 #[verifier::spinoff_prover]
 pub fn run<P: Processor, H: Host<P::Block>>(

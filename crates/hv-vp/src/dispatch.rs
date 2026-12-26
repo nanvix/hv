@@ -1036,11 +1036,11 @@ fn hold<P: Processor, M: Records<Record<P::Block>> + Blocks<P::Block>>(
 /// each entry (`Host::refresh`), which its caller lends it, and `calls` an empty log, which has, at the
 /// end, exactly the calls of the host that the run's steps ask for (`ran::calls`). Where the run's last
 /// step says that the gate held an entry back, the run ended with the block of such an entry
-/// (`child::held_back`), and at a refused one, the VP is one that hv's checks don't admit
-/// (`child::turned_away`). The runs of guests that the CPU made for the dispatch are the ones of its run's
-/// entries, and in each the VP ran on its own registers (`ran::on_own`, T6). `regs` says what the CPU
-/// holds in the registers that hv switches itself, and `root` that the host keeps nothing of the root's
-/// yet. The CPU then holds the same there as before (`given_back`).
+/// (`child::held_back`), and at a refused one, with a VP whose state hv's checks don't admit, unless it
+/// has a delivery to redo (`child::turned_away`). The runs of guests that the CPU made for the dispatch
+/// are the ones of its run's entries, and in each the VP ran on its own registers (`ran::on_own`, T6).
+/// `regs` says what the CPU holds in the registers that hv switches itself, and `root` that the host
+/// keeps nothing of the root's yet. The CPU then holds the same there as before (`given_back`).
 // Its own prover, so that the module's other queries don't crowd its own (#3036).
 #[allow(clippy::too_many_arguments, reason = "the CPU, the VP, and what the glue lends the dispatch")]
 #[verifier::spinoff_prover]

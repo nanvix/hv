@@ -1889,7 +1889,8 @@ returns, under the premises that stand below, under "Not proved", "Trusted", and
     itself, that's the grounds on which hv does so (`switch::forwarded::grounds`, `switch::serving::grounds`): hv's
     DispatchVp glue vouches for what it answers the run, and that the run asks it about this exit, and goes by the
     answer, is the run's code (#3292). For an entry that hv's checks refused, it's that hv-spec lets hv refuse the VP,
-    which `switch::refused::lemma_refusable` proves from what the run says of those checks. The rest is open: that
+    which `switch::refused::lemma_refusable` proves from what the run says of those checks, on a platform with the
+    enterable set that the refinement gives it (above). The rest is open: that
     hv-spec has steps for hv's wait at a call that flushes, and that a VP whose call hv serves waits for no flush
     already (#2820), that hv-spec's VP may make the vLAPIC access that hv served, and then has the registers that hv
     completed it with (#2784), and that each hold of a stage B VP's lock found the APIC side that hv-spec's steps left,
