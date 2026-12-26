@@ -105,7 +105,7 @@ pub open spec fn routed(
 /// step of its own (`switch::answered`), CPUID, a synthetic MSR, or a call that hv serves
 /// (`served`), and no exception, which hv reflects (`switch::reflected`).
 pub open spec fn modeled(info: ExitInfo, served: Option<CallRegs>, apic: bool, x: Exit) -> bool {
-    &&& served is None
+    &&& info.exit is Hypercall ==> served is None
     &&& !(info.exit is Cpuid || info.exit is Exception)
     &&& info.exit matches HvExit::Msr { msr, .. } ==> !synthetic_msr(msr)
     &&& exists|

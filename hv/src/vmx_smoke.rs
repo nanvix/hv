@@ -116,6 +116,14 @@ fn bitmaps() -> u64 {
     physical(&raw const BITMAPS as u64)
 }
 
+/// The filter of the shared bitmaps.
+fn filter() -> Filter {
+    let filters = &raw const BITMAPS;
+    // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
+    // hv's image, at `bitmaps()`.
+    unsafe { Filter::new(&*filters, bitmaps()) }
+}
+
 /// A filter policy that intercepts no MSR and no port.
 struct Native;
 
@@ -300,11 +308,13 @@ fn spec_entry(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, switch: &mut Switch) {
         run::run(
             vmx.caps(),
             vmcs,
+            &filter(),
             None,
             switch,
             &mut soft_switch(),
             false,
             Tracked::assume_new(),
+            &mut Tracked::assume_new(),
         )
     } {
         Ok(exit) if exit.reason == EXIT_VMCALL => {
@@ -444,11 +454,13 @@ fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
         run::run(
             vmx.caps(),
             vmcs,
+            &filter(),
             None,
             &mut switch,
             &mut soft_switch(),
             false,
             Tracked::assume_new(),
+            &mut Tracked::assume_new(),
         )
     } {
         Ok(exit) if exit.reason == reason => {
@@ -495,10 +507,7 @@ fn run_virt(index: u32, vmx: &mut Cpu) {
     let regions = &raw const VMCSS;
     // SAFETY: only the address is taken.
     let pa = physical(unsafe { &raw const (*regions)[index as usize] } as u64);
-    let filters = &raw const BITMAPS;
-    // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
-    // hv's image, at `bitmaps()`.
-    let filter = unsafe { Filter::new(&*filters, bitmaps()) };
+    let filter = filter();
     let (host, _) = vmx.host();
     // SAFETY: the region is this CPU's VMCS region, which starts with the revision identifier, and
     // no other block uses it.
@@ -516,7 +525,11 @@ fn run_virt(index: u32, vmx: &mut Cpu) {
             stop::fatal(|| error!("vmx: CPU {index}: the block fails the VM-entry checks"));
         }
         // No CPU changes the test's tables, so its entries need no check of them.
-        let info = vmx.enter(&mut block, Tracked::assume_new());
+        let info = vmx.enter(
+            &mut block,
+            Tracked::assume_new(),
+            &mut Tracked::assume_new(),
+        );
         let rip = block.reg(Reg::Rip);
         block.set_reg(Reg::Rip, rip + u64::from(info.insn_len));
         *exit = info.exit;
@@ -569,10 +582,7 @@ fn run_soft(index: u32, vmx: &mut Cpu) {
 /// and then sets it to `set`; otherwise it's the root's, whose guest runs `SOFT_CODE`, which only
 /// reads DR0.
 fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<(u64, u64)>) -> (u64, u64) {
-    let filters = &raw const BITMAPS;
-    // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
-    // hv's image, at `bitmaps()`.
-    let filter = unsafe { Filter::new(&*filters, bitmaps()) };
+    let filter = filter();
     let (host, _) = vmx.host();
     // SAFETY: the region is one of this CPU's VMCS regions, which starts with the revision
     // identifier, and no other block uses it.
@@ -612,7 +622,11 @@ fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<(u64, u64)>) -> (u
     if !vmx.check(&block) {
         stop::fatal(|| error!("vmx: CPU {index}: the DR0 block fails the VM-entry checks"));
     }
-    let info = vmx.enter(&mut block, Tracked::assume_new());
+    let info = vmx.enter(
+        &mut block,
+        Tracked::assume_new(),
+        &mut Tracked::assume_new(),
+    );
     let read = (block.reg(Reg::Gpr(0)) & 0xffff_ffff, block.reg(Reg::Dr(0)));
     vmx.clear(&mut block);
     if info.exit != VirtExit::Hypercall {

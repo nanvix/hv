@@ -37,6 +37,8 @@ use hv_virt::event::Injection;
 use hv_virt::guest::spec::{Guest, child_fixed, real_mode};
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
+#[cfg(verus_only)]
+use super::blocks::filtered;
 use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
 use super::policy::{RESET_LIMITS, value_valid};
@@ -844,7 +846,7 @@ pub fn reset<B: ControlBlock>(b: &mut B)
 
 /// The record of VP `i` of partition `p`, a new VP, whose nested tables' root is at physical
 /// address `nested_root`, which hv's CPUs can load, by its token, which the record keeps, with
-/// the VP tag that CreateVp gives the VP
+/// the children's filter (`Blocks::filter`), and the VP tag that CreateVp gives the VP
 /// (`tags::child_vp_tag`): its own if hv's processors give each child VP one (`own`), which no other
 /// VP of the partition takes as its own (`tags::proofs::lemma_child_apart`), and the children's
 /// shared one otherwise; its control block in the frame at physical address `region`, from
@@ -886,6 +888,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.idle(M::caps()),
         r.areas::<M>(),
         r.block.guest().vp_tag == spec_child_vp_tag(own, p as nat, i as nat),
+        filtered::<B, M>(r.block.guest().filter),
         r.rooted(VpRef { partition: p as nat, index: i as nat }),
         forall|j: nat| j != i ==> #[trigger] spec_own_vp_tag(p as nat, j) != r.block.guest().vp_tag,
         r.last_cpu is None,

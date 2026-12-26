@@ -22,6 +22,7 @@ use crate::block::complete::mode;
 use crate::block::events::spec::{
     exit_interrupted, exit_nmi_blocked, rewinds, rewound, window_open,
 };
+use crate::block::run::regs::fault;
 use crate::decode as insn;
 use crate::exits::Handled;
 use crate::exits::cr::Access;
@@ -153,6 +154,19 @@ pub open spec fn exited(b: Block, armed: Option<Armed>) -> Guest {
     }
 }
 
+/// Guest `h` is the one that hv sees after an exit that it reports, which cut short the delivery of
+/// `i`, where the exit left guest `g` (`exited`): the same, but for NMIs, unblocked where that event is
+/// an NMI, since its handler doesn't run yet.
+#[verifier::opaque]
+pub open spec fn reported(g: Guest, i: Option<Injection>, h: Guest) -> bool {
+    h == (Guest { nmi_blocked: g.nmi_blocked && i != Some(Injection::Nmi), ..g })
+}
+
+/// The page fault that block `b`'s exit reports, by its address, if it's one (`run::regs::fault`).
+pub open spec fn page_fault(b: Block) -> Option<u64> {
+    fault(b.page().control.exit_code, b.page().control.exit_info2)
+}
+
 /// The event whose delivery block `b`'s exit with EXITINTINFO `events` cut short
 /// (`events::spec::exit_interrupted`), with the bytes `bytes` at RIP: a software event of the guest's
 /// own has the length of the instruction there.
@@ -203,6 +217,7 @@ pub open spec fn read(
         code,
         info1,
         info2,
+        control: b.page()@.control,
         dr6: g.reg(Reg::Dr6),
         kicked,
         window: window_open(g),

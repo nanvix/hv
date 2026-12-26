@@ -17,9 +17,9 @@
 //! that hv's exit is the model's, that what hv read of the host to answer a synthetic MSR is the
 //! model's (`read_as`), on the word of hv's DispatchVp glue, from which an RDMSR reads the model's
 //! value and hv refuses exactly the WRMSRs that the model refuses, and that the input and XMMs
-//! that hv read for a call are the model's input and the ones that `leave` saves (`saved`), from
-//! which the call that hv decodes is hv-spec's `child_call` of the VP's registers
-//! (`lemma_decoded`). The run states that a child's IA32_DEBUGCTL is 0 and that hv owns no CR0.PE
+//! that hv read for a call are the model's input and the ones that the CPU holds of the VP
+//! (`super::follows::live`), from which the call that hv decodes is hv-spec's `child_call` of the VP's
+//! registers (`lemma_decoded`). The run states that a child's IA32_DEBUGCTL is 0 and that hv owns no CR0.PE
 //! (`record::spec::child_guest`, `child::handled_itself`), and that the call's other registers
 //! are the block's (`call::spec::of_guest`). The steps while hv waits for a flush's targets keep
 //! its reps, and a stage A caller's registers (`hv_spec::system::keeps_wait`); a stage B flush
@@ -67,18 +67,15 @@ use crate::exits::cpuid::child_cpuid;
 use crate::record::Record;
 use crate::record::spec::child_guest;
 use crate::root::spec::edx_eax;
-use crate::switch::cpuid::{
-    dynamic_agree, lemma_child_cpuid, lemma_cpuid_return, lemma_dynamic_kept,
-};
+use crate::switch::cpuid::{lemma_child_cpuid, lemma_cpuid_return, lemma_dynamic_kept};
 use crate::switch::exited::{lemma_held_saved, reports};
 use crate::switch::fast::lemma_fast_return;
-use crate::switch::flushed::{flush_run, lemma_flush_events};
+use crate::switch::flushed::{flush_run, lemma_flush_returns};
 use crate::switch::msr_exit::lemma_value;
 use crate::switch::stage_b::hlt::lemma_long_mode_held;
 use crate::switch::stage_b::lemma_view_b_regs;
 use crate::switch::synthetic::{lemma_msr_read, lemma_msr_refused, lemma_msr_written};
 use crate::switch::view::lemma_held;
-use crate::vps::regs::proofs::lemma_loc;
 use crate::vps::regs::spec::{area, at as placed_value, held, loc, xmm_bits};
 
 verus! {
@@ -98,9 +95,10 @@ pub open spec fn call_return(call: ChildCall) -> (nat, nat) {
 /// read of the host to answer a synthetic MSR is the model's (`read_as`), so an RDMSR reads the
 /// model's value, and hv refuses exactly the WRMSRs that the model refuses (`lemma_own_msr`); and
 /// the input that hv read for a call is the model's, and the XMMs that it read for it
-/// (`Host::xmm`) are the ones that `exited`'s record holds, as `Host::leave` saves them (`saved`),
-/// so that the call that hv decoded is hv-spec's `child_call` of the VP's registers
-/// (`lemma_own_call`).
+/// (`Host::xmm`) are the ones in `exited`'s XSAVE area, so that the call that hv decoded is hv-spec's
+/// `child_call` of the VP's registers (`lemma_own_call`). hv reads them from the CPU, and the run's
+/// record has that area from before the run, so the lemma on the run takes `exited` with what the CPU
+/// holds in its place (`super::follows::live::live_exit`).
 pub open spec fn answered_as<B: ControlBlock>(
     s: State,
     v: VpRef,
@@ -124,73 +122,6 @@ pub open spec fn answered_as<B: ControlBlock>(
             0 <= k < 6 ==> #[trigger] r.xmm[k] == xmm_bits(area(exited.ran), k),
         _ => false,
     }
-}
-
-/// `exited` with the XSAVE area of record `left` in both its records: as `Host::leave` saves the
-/// VP's, which the CPU holds while the VP runs, rather than the run's records. `answered_as` takes
-/// the XMMs that hv read for a call from it. The switched MSRs stay the run's: no call reads them,
-/// and hv answers CPUID from the record's IA32_XSS (`exits::cpuid::child_cpuid`), which is never
-/// old there, since a child's accesses to it exit. The others, KERNEL_GS_BASE for one, can be old
-/// in the record during a run, but no answer reads them and no premise ties them to the CPU's, so
-/// `env::run` can give them the values that `leave` saves in the VP's last stretch.
-pub open spec fn saved<B: ControlBlock>(exited: Exited<B>, left: Record<B>) -> Exited<B> {
-    Exited {
-        ran: Record { xsave_perm: left.xsave_perm, ..exited.ran },
-        rec: Record { xsave_perm: left.xsave_perm, ..exited.rec },
-        ..exited
-    }
-}
-
-/// What `lemma_own_regs` and `lemma_flush_regs` take of `exited` but `answered_as` holds as well
-/// with the XSAVE area that `Host::leave` saves (`saved`), for every step of the VP's own: the run
-/// answered the exit, the child's guest is as `child_guest` says, and the report and CPUID table
-/// are the same.
-pub proof fn lemma_saved<B: ControlBlock>(
-    exited: Exited<B>,
-    left: Record<B>,
-    served: Option<CallRegs>,
-    read: HostRead,
-)
-    requires
-        exited.answered(served, read),
-        child_guest(exited.ran),
-    ensures
-        ({
-            let x = saved(exited, left);
-            &&& x.answered(served, read)
-            &&& child_guest(x.ran)
-            &&& x.info == exited.info
-            &&& x.ran.view(Set::<Event>::empty()).cpuid == exited.ran.view(
-                Set::<Event>::empty(),
-            ).cpuid
-        }),
-{
-    reveal(Exited::answered);
-    let (x, g) = (saved(exited, left), exited.ran.block.guest());
-    assert(x.at() == Record { xsave_perm: left.xsave_perm, ..exited.at() });
-    if exited.info.exit is Cpuid {
-        let (a, c) = (g.reg(Reg::Gpr(0)) as u32 as nat, g.reg(Reg::Gpr(1)) as u32 as nat);
-        lemma_area_cpuid(x.ran, exited.ran, a, c);
-    }
-}
-
-/// Records `a` and `b`, which differ only in their XSAVE area, answer CPUID alike
-/// (`exits::cpuid::child_cpuid`): `abi::cpuid::dynamic` reads none of the area's registers.
-proof fn lemma_area_cpuid<B: ControlBlock>(a: Record<B>, b: Record<B>, leaf: nat, subleaf: nat)
-    requires
-        a == (Record { xsave_perm: a.xsave_perm, ..b }),
-    ensures
-        child_cpuid(a, leaf, subleaf) == child_cpuid(b, leaf, subleaf),
-{
-    let (cr4, xfem, xss) = (reg(name::CR4), reg(name::XFEM), reg(name::XSS));
-    lemma_loc(cr4);
-    lemma_loc(xfem);
-    lemma_loc(xss);
-    let e = Set::<Event>::empty();
-    assert(a.view(e).regs == held(a, a.limits.features));
-    assert(b.view(e).regs == held(b, b.limits.features));
-    assert(dynamic_agree(a.view(e).regs, b.view(e).regs));
-    assert(a.view(e).cpuid == b.view(e).cpuid);
 }
 
 /// What hv read of the host to answer VP `v`'s RDMSR or WRMSR (`write`) of the synthetic MSR `msr`
@@ -581,13 +512,27 @@ proof fn lemma_own_msr<B: ControlBlock>(
         if !write && msr != MSR_GUEST_OS_ID && msr != MSR_HYPERCALL && msr != MSR_REFERENCE_TSC {
             lemma_time_value(s, v, msr, tsc, read);
         }
-        let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
-        page.to_set_ensures();
-        assert(page[0] == MSR_GUEST_OS_ID as nat && page[1] == MSR_HYPERCALL as nat);
-        assert(page_msrs().contains(MSR_GUEST_OS_ID as nat));
-        assert(page_msrs().contains(MSR_HYPERCALL as nat));
-        assert(page_exit(v, x) || time_exit(v, x));
+        lemma_synthetic_step(v, msr, write, tsc);
     }
+}
+
+/// A child's access to a synthetic MSR has a step of its own in hv-spec: the hypercall page's
+/// (`page_exit`), or the VP index's and reference time's (`time_exit`).
+pub(super) proof fn lemma_synthetic_step(v: VpRef, msr: u32, write: bool, tsc: nat)
+    requires
+        v.partition != ROOT,
+        synthetic_msr(msr),
+    ensures
+        ({
+            let x = Exit::Msr { msr: msr as nat, write, tsc };
+            page_exit(v, x) || time_exit(v, x)
+        }),
+{
+    let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
+    page.to_set_ensures();
+    assert(page[0] == MSR_GUEST_OS_ID as nat && page[1] == MSR_HYPERCALL as nat);
+    assert(page_msrs().contains(MSR_GUEST_OS_ID as nat));
+    assert(page_msrs().contains(MSR_HYPERCALL as nat));
 }
 
 /// `lemma_own_regs` for a call that fails: hv-spec's `fast_return` of its status.
@@ -716,16 +661,13 @@ pub proof fn lemma_flush_regs<B: ControlBlock>(
 {
     let (v, at) = (s.running(cpu), exited.at());
     let (r, regs) = (served->Some_0, s.vp(v).regs);
-    lemma_flush_events(s, t, steps, w, u, cpu, input, m, n);
-    assert(t.vp(v).regs == regs);
+    lemma_flush_returns(s, t, steps, w, u, cpu, input, m, n);
     lemma_call_regs(exited, r, read, n, l, pic);
     if regs == held(at, at.limits.features) {
         lemma_decoded(exited, r, read, regs, input, l, pic);
     } else if regs == at.view_b(ls, ps).regs {
         lemma_decoded(exited, r, read, regs, input, ls, ps);
     }
-    let call = child_call(regs, input);
-    assert(t.partitions[v.partition].flushes[v.index].reps == call->Flush_reps);
 }
 
 } // verus!

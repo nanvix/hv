@@ -390,6 +390,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             child_smoke::migrate::<Vmx>(cpu);
             child_smoke::delivery_loop::<Vmx>(cpu);
             child_smoke::interrupt::<Vmx>(cpu);
+            child_smoke::give_up(cpu);
         }
     };
     for cpu in percpu::cpus()

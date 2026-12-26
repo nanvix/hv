@@ -71,15 +71,9 @@ env:
   # is here until its first clean day on main (docs/ci.md records the date), and these stay for a
   # reason of their own:
   # - child-linux-smp-stagea: its child's slowdown on one runner model (#2715);
-  # - child-linux-hv1: that model's slow exits, which used to keep its child from coming up in time
-  #   (#2374);
   # - svm-child-azurelinux, svm-child-azurelinux-xapic, and svm-child-azurelinux-stagea: their child's
-  #   UEFI firmware overflows its stack where it runs too slowly (#2108);
-  # - child-linux-apic-timer: its checks fail on slow Intel runners. svm-child-linux-apic-timer waits
-  #   with it (#3013);
-  # - child-snapshots and svm-child-snapshots: they look for their children's last lines, which can get
-  #   lost when a child powers off (#3052).
-  NONBLOCKING: child-linux-hv1 svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-azurelinux-stagea child-linux-apic-timer svm-child-linux-apic-timer child-snapshots svm-child-snapshots child-machine-check svm-child-machine-check
+  #   UEFI firmware overflows its stack where it runs too slowly (#2108).
+  NONBLOCKING: svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-azurelinux-stagea child-machine-check svm-child-machine-check
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, whose driver waits longer under KVM
   # (child-linux/timeouts-kvm*.sh).

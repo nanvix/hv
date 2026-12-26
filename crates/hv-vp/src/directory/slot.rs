@@ -24,6 +24,7 @@ use hv_intrinsics::cpu::pause;
 use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_pos_bound};
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
+use vstd::pervasive::unreached;
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
 use vstd::rwlock::RwLock;
@@ -35,9 +36,13 @@ use hv_spec::state::{Event, IrqSource};
 use hv_virt::event::Injection;
 use hv_vlapic::vlapic::Destination;
 
+#[cfg(verus_only)]
+use super::events::proofs::{lemma_covers, lemma_events_grown, lemma_has};
 use super::events::protocol::EventProtocol;
 #[cfg(verus_only)]
-use super::events::spec::{after, quiet, reports, shows, standing};
+use super::events::protocol::Seal;
+#[cfg(verus_only)]
+use super::events::spec::{covers, gave, has, reports, shows, standing, took, vector_of};
 use super::events::{Entry, EventWords, NMI, interrupt, locate};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
@@ -133,7 +138,7 @@ pub tracked struct ShutRecord<R, M: Records<R>> {
     #[allow(dead_code)]
     run: RunProtocol::shut<R, M>,
     #[allow(dead_code)]
-    words: EventProtocol::sealed,
+    words: EventProtocol::seal,
 }
 
 /// A VP's run counters (hv-abi's `VpStats`). Nothing relies on their values.
@@ -177,14 +182,14 @@ type WordToken<R, M> = RunProtocol::word<R, M>;
 /// CreateVp gives the VP port for as long as the VP exists, and DeleteVp gives back, and while no
 /// claim holds the slot, the side's seal (`crate::apic::history::LocalHistory::sealed`), which a
 /// claim carries otherwise, or the VP port keeps while the VP is parked shut. The mark and the seal
-/// of the slot's event words (`EventProtocol::mark`, `EventProtocol::sealed`), the last two, go the
+/// of the slot's event words (`EventProtocol::mark`, `EventProtocol::seal`), the last two, go the
 /// same ways, but the token of a VP that's parked shut carries that seal.
 type WordGhost<R, M> = (
     WordToken<R, M>,
     Option<LocalHistory::mark>,
     Option<LocalHistory::sealed>,
     Option<EventProtocol::mark>,
-    Option<EventProtocol::sealed>,
+    Option<EventProtocol::seal>,
 );
 
 struct_with_invariants! {
@@ -249,8 +254,9 @@ struct_with_invariants! {
 /// The ownership of a VP's record: the partition calls' while they set the VP up or hold it, or a
 /// dispatching CPU's. It carries the seal of the slot's APIC side
 /// (`crate::apic::history::LocalHistory::sealed`), which every write of the side but a delivery
-/// needs, unless the VP port took it (`take_seal`). It always carries the seal of the slot's event
-/// words (`EventProtocol::sealed`), which every write of them needs but the port's assertions.
+/// needs, unless the VP port took it (`take_seal`), and the seal of the slot's event words
+/// (`EventProtocol::seal`), which every write of them needs but the port's assertions. A dispatch
+/// takes both for its run (`Slot::take_unsealed`), and puts them back before it parks the VP.
 pub struct Claim<R, M: Records<R>> {
     frame: u64,
     // Only ghost code reads them, and plain builds erase ghost code.
@@ -263,7 +269,7 @@ pub struct Claim<R, M: Records<R>> {
     #[allow(dead_code)]
     apic: Ghost<InstanceId>,
     #[allow(dead_code)]
-    words: Tracked<EventProtocol::sealed>,
+    words: Tracked<Option<EventProtocol::seal>>,
 }
 
 /// What `Slot::create` gives the VP port: the claim on the new VP's record, and the marks of the
@@ -416,7 +422,7 @@ impl<R, M: Records<R>> ShutRecord<R, M> {
     }
 
     /// The seal of the slot's event words, which the token carries.
-    pub closed spec fn words(&self) -> EventProtocol::sealed {
+    pub closed spec fn words(&self) -> EventProtocol::seal {
         self.words
     }
 }
@@ -444,8 +450,8 @@ impl<R, M: Records<R>> Claim<R, M> {
         }
     }
 
-    /// The seal of the slot's event words, which the claim carries.
-    pub closed spec fn words(&self) -> EventProtocol::sealed {
+    /// The seal of the slot's event words, if the claim carries it.
+    pub closed spec fn words(&self) -> Option<EventProtocol::seal> {
         self.words@
     }
 
@@ -490,6 +496,26 @@ impl<R, M: Records<R>> Claim<R, M> {
             final(self).sealed() == Some(s@.value()),
     {
         self.seal = Tracked(Some(s.get()));
+    }
+
+    /// Puts seal `w` of the slot's event words in the claim.
+    // Only ghost code reads `w`, and plain builds erase ghost code.
+    #[allow(unused_variables)]
+    pub fn put_words(&mut self, w: Tracked<EventProtocol::seal>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).key() == old(self).key(),
+            final(self).frame() == old(self).frame(),
+            final(self).status() == old(self).status(),
+            final(self).record() == old(self).record(),
+            final(self).apic_id() == old(self).apic_id(),
+            final(self).sealed() == old(self).sealed(),
+            final(self).words() == Some(w@),
+    {
+        self.words = Tracked(Some(w.get()));
     }
 
     /// Puts seal `s` of the slot's APIC side in the claim, unless the claim has a seal.
@@ -575,6 +601,20 @@ impl<R, M: Records<R>> Claim<R, M> {
     }
 }
 
+/// The vector of `e`, as hv-spec numbers events: 2 for the NMI.
+fn vector(e: Injection) -> (v: u8)
+    requires
+        e is Nmi || e is Interrupt,
+    ensures
+        v as nat == vector_of(e),
+{
+    match e {
+        Injection::Nmi => 2,
+        Injection::Interrupt { vector } => vector,
+        _ => unreached(),
+    }
+}
+
 impl<R, M: Records<R>> Slot<R, M> {
     pub closed spec fn key(&self) -> nat {
         self.key@
@@ -611,7 +651,7 @@ impl<R, M: Records<R>> Slot<R, M> {
         &&& claim.instance_id() == self.instance_id()
         &&& claim.key() == self.key()
         &&& claim.apic_id() == self.apic_id()
-        &&& claim.words().instance_id() == self.events_id()
+        &&& claim.words() matches Some(w) ==> w.instance_id() == self.events_id()
     }
 
     /// `t` is the token of this slot's shut-down VP (`park_shut`).
@@ -644,7 +684,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                     &&& c.status() is Setup
                     &&& c.record() == record@.value()
                     &&& c.sealed() is Some
-                    &&& c.words().value()
+                    &&& c.words() matches Some(s) && s.value() is Shut
                     &&& m@.instance_id() == self.apic_id()
                     &&& w@.instance_id() == self.events_id()
                     &&& w@.value().events == Set::<Event>::empty()
@@ -661,7 +701,7 @@ impl<R, M: Records<R>> Slot<R, M> {
         let tracked mut mark: Option<LocalHistory::mark> = None;
         let tracked mut seal: Option<LocalHistory::sealed> = None;
         let tracked mut words_mark: Option<EventProtocol::mark> = None;
-        let tracked mut words_seal: Option<EventProtocol::sealed> = None;
+        let tracked mut words_seal: Option<EventProtocol::seal> = None;
         let result =
             atomic_with_ghost!(
             &self.word => compare_exchange(EMPTY, new);
@@ -701,7 +741,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                             record,
                             seal: Tracked(seal),
                             apic: Ghost(self.apic@.id()),
-                            words: Tracked(words_seal),
+                            words: Tracked(Some(words_seal)),
                         },
                         Tracked(mark.tracked_unwrap()),
                         Tracked(words_mark),
@@ -724,7 +764,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                 self.key(),
                 self.tag(),
                 c.record(),
-            ) && c.sealed() is Some,
+            ) && c.sealed() is Some && c.words() is Some,
             r matches Err(Observed::Running { cpu }) ==> cpu < self.cpus() && cpu != me,
     {
         proof {
@@ -748,7 +788,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                         RunProtocol::holder<R, M>,
                         PointsTo<R>,
                         Option<LocalHistory::sealed>,
-                        Option<EventProtocol::sealed>,
+                        Option<EventProtocol::seal>,
                     ),
                 > = None;
                 let result =
@@ -774,7 +814,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                             record: Tracked(perm),
                             seal: Tracked(seal),
                             apic: Ghost(self.apic@.id()),
-                            words: Tracked(words.tracked_unwrap()),
+                            words: Tracked(words),
                         },
                     );
                 }
@@ -847,6 +887,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             self.owns(claim),
             M::parked(self.key(), self.tag(), claim.record()),
             claim.sealed() is Some,
+            claim.words() is Some,
     {
         proof {
             use_type_invariant(self);
@@ -861,7 +902,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             ghost g => {
                 let tracked (w0, m0, _, wm0, _) = g;
                 let tracked w = self.instance.borrow().park(self.key@, record, w0, holder, record);
-                g = (w, m0, seal, wm0, Some(words));
+                g = (w, m0, seal, wm0, words);
             }
         );
     }
@@ -884,11 +925,12 @@ impl<R, M: Records<R>> Slot<R, M> {
             self.owns(claim),
             M::parked(self.key(), self.tag(), claim.record()),
             claim.sealed() is None,
+            claim.words() is Some,
             mark@.instance_id() == self.apic_id(),
         ensures
             self.redeems(t@),
             t@.value() == (claim.frame() as nat, claim.record()),
-            t@.words() == claim.words(),
+            Some(t@.words()) == claim.words(),
     {
         proof {
             use_type_invariant(self);
@@ -913,7 +955,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                 token = Some(s);
             }
         );
-        Tracked(ShutRecord { run: token.tracked_unwrap(), words })
+        Tracked(ShutRecord { run: token.tracked_unwrap(), words: words.tracked_unwrap() })
     }
 
     /// Holds the slot's VP, which a triple fault shut down and `park_shut` parked with token `t`,
@@ -931,7 +973,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             c.status() is Held,
             c.frame() as nat == t@.value().0,
             c.record() == t@.value().1,
-            c.words() == t@.words(),
+            c.words() == Some(t@.words()),
             M::parked(self.key(), self.tag(), c.record()),
             c.sealed() is None,
     {
@@ -980,7 +1022,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                     record: Tracked(perm),
                     seal: Tracked(None),
                     apic: Ghost(self.apic@.id()),
-                    words: Tracked(words),
+                    words: Tracked(Some(words)),
                 };
             }
             pause();
@@ -1003,6 +1045,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             self.owns(claim),
             claim.status() is Setup || claim.status() is Held,
             claim.sealed() is Some,
+            claim.words() is Some,
             mark@.instance_id() == self.apic_id(),
             words@.instance_id() == self.events_id(),
         ensures
@@ -1026,7 +1069,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             ghost g => {
                 let tracked (w0, _m0, _s0, _wm0, _ws0) = g;
                 let tracked w = self.instance.borrow().discard(self.key@, w0, holder);
-                g = (w, Some(m), seal, Some(wm), Some(ws));
+                g = (w, Some(m), seal, Some(wm), ws);
             }
         );
         (claim.frame, claim.record)
@@ -1059,32 +1102,39 @@ impl<R, M: Records<R>> Slot<R, M> {
         (&self.local, Tracked(self.apic.borrow()))
     }
 
-    /// Takes the seal of the slot's APIC side from `claim`, which the slot owns, and unseals it,
-    /// for the claim holder's writes of the side. It unseals the slot's event words too, for a
-    /// dispatch's writes of them (`give`, `take`), with the seal that the claim keeps.
-    pub fn take_unsealed(&self, claim: &mut Claim<R, M>) -> (s: Tracked<LocalHistory::sealed>)
+    /// Takes the seals of the slot's APIC side and of its event words from `claim`, which the slot
+    /// owns, and unseals both, for a dispatch's writes of the side and of the words (`give`, `take`).
+    /// The dispatch puts them back before it parks the VP (`Claim::put_seal`, `Claim::put_words`).
+    pub fn take_unsealed(&self, claim: &mut Claim<R, M>) -> (r: (
+        Tracked<LocalHistory::sealed>,
+        Tracked<EventProtocol::seal>,
+    ))
         requires
             self.owns(*old(claim)),
             old(claim).sealed() is Some,
+            old(claim).words() is Some,
         ensures
             self.owns(*final(claim)),
             final(claim).frame() == old(claim).frame(),
             final(claim).status() == old(claim).status(),
             final(claim).record() == old(claim).record(),
             final(claim).sealed() is None,
-            !final(claim).words().value(),
-            s@.instance_id() == self.apic_id(),
-            !s@.value(),
+            final(claim).words() is None,
+            r.0@.instance_id() == self.apic_id(),
+            !r.0@.value(),
+            r.1@.instance_id() == self.events_id(),
+            r.1@.value() is Open,
     {
         proof {
             use_type_invariant(self);
         }
         let Tracked(mut s) = claim.take_seal();
+        let tracked mut w = claim.words.borrow_mut().tracked_take();
         proof {
             self.apic.borrow().unseal(&mut s);
         }
-        self.events.unseal(Tracked(claim.words.borrow_mut()));
-        Tracked(s)
+        self.events.unseal(Tracked(&mut w));
+        (Tracked(s), Tracked(w))
     }
 
     /// Seals the slot's event words with the seal that `claim` carries, and marks them with the VP
@@ -1095,6 +1145,7 @@ impl<R, M: Records<R>> Slot<R, M> {
     pub fn look(&self, claim: &mut Claim<R, M>, Tracked(mark): Tracked<&mut EventProtocol::mark>)
         requires
             self.owns(*old(claim)),
+            old(claim).words() is Some,
             old(mark).instance_id() == self.events_id(),
         ensures
             self.owns(*final(claim)),
@@ -1102,11 +1153,13 @@ impl<R, M: Records<R>> Slot<R, M> {
             final(claim).status() == old(claim).status(),
             final(claim).record() == old(claim).record(),
             final(claim).sealed() == old(claim).sealed(),
-            final(claim).words().value(),
+            final(claim).words() matches Some(w) && w.value() is Shut,
             final(mark).instance_id() == self.events_id(),
             standing(final(mark).value()),
     {
-        self.events.look(Tracked(mark), Tracked(claim.words.borrow_mut()));
+        let tracked mut w = claim.words.borrow_mut().tracked_take();
+        self.events.look(Tracked(mark), Tracked(&mut w));
+        claim.words = Tracked(Some(w));
     }
 
     /// The CPU that runs the slot's VP, if the slot's word names one when the call reads it.
@@ -1264,68 +1317,131 @@ impl<R, M: Records<R>> Slot<R, M> {
         self.events.set(i, bits, Ghost(vector as nat), Tracked(mark));
     }
 
-    /// Asserts `e`, the event that the VP's run page asks hv to inject, for a dispatch of the
-    /// slot's VP, whose claim carries the seal of the slot's event words, `seal`, unsealed
-    /// (`take_unsealed`): it waits until a dispatch injects it. An external interrupt with vector 2
-    /// asserts an NMI, as with `assert`.
-    pub fn give(&self, e: Injection, Tracked(seal): Tracked<&EventProtocol::sealed>)
+    /// Asserts `e`, an NMI or an external interrupt, for a dispatch of the slot's VP, which has the
+    /// seal of the slot's event words, `seal`, unsealed (`take_unsealed`): the run page's event, or
+    /// one that an exit displaced. It waits until a dispatch injects it. An external interrupt with
+    /// vector 2 asserts an NMI, as with `assert`. Returns the history's entries for the words that
+    /// it found and left: only this event joined them (`gave`).
+    pub fn give(&self, e: Injection, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r: Tracked<
+        (Entry, Entry),
+    >)
         requires
+            e is Nmi || e is Interrupt,
             seal.instance_id() == self.events_id(),
-            !seal.value(),
+            seal.value() is Open,
+        ensures
+            r@.0.instance_id() == self.events_id(),
+            gave(r@.0, r@.1, vector_of(e)),
     {
-        let vector = match e {
-            Injection::Nmi => 2,
-            Injection::Interrupt { vector } => vector,
-            _ => return,
-        };
+        let vector = vector(e);
         let (i, bits) = locate(vector);
-        self.events.give(i, bits, Ghost(vector as nat), Tracked(seal));
-    }
-
-    /// The events asserted for the slot's VP, as they all were at one time during the call
-    /// (`snapshot`): whether an NMI was, and the highest vector of the external interrupts that
-    /// were.
-    pub fn events(&self) -> Events {
-        self.snapshot().0
+        self.events.give(i, bits, Ghost(vector as nat), Tracked(seal))
     }
 
     /// The events asserted for the slot's VP, as they all were at one time during the call: whether
     /// an NMI was, and the highest vector of the external interrupts that were, with the history's
-    /// entries for the call's first read, for that time, and for its last read. The entry for that
-    /// time stands for the events that the words held then, and they report the words if no write
-    /// cleared bits during the call: only the CPU that dispatches the VP clears them, in `take`,
-    /// never during this call (the DispatchVp glue's premise). Then they show the events as a
-    /// dispatch plans its entry from them (`shows`).
-    pub fn snapshot(&self) -> (r: (Events, Tracked<(Entry, Entry, Entry)>))
+    /// entry for that time. The words then stood for the entry's events, and the events that the
+    /// call returns show them as a dispatch plans its entry from them (`shows`). The caller has the
+    /// seal of the slot's event words, `seal`, unsealed (`take_unsealed`), so no write clears bits
+    /// during the call: only `take` does, with the same seal, which counts those writes
+    /// (`super::events::protocol`). So the entry has every event of an earlier one, `prev`, from
+    /// which no write cleared bits either.
+    pub fn snapshot(
+        &self,
+        prev: Tracked<Option<Entry>>,
+        Tracked(seal): Tracked<&EventProtocol::seal>,
+    ) -> (r: (Events, Tracked<Entry>))
+        requires
+            prev@ matches Some(p) ==> p.instance_id() == self.events_id(),
+            seal.instance_id() == self.events_id(),
+            seal.value() is Open,
         ensures
-            r.1@.0.instance_id() == self.events_id(),
-            after(r.1@.0, r.1@.1),
-            after(r.1@.1, r.1@.2),
-            standing(r.1@.1.value()),
-            quiet(r.1@.0, r.1@.2) ==> reports(r.1@.1.value().words, r.0.nmi, r.0.interrupt),
-            quiet(r.1@.0, r.1@.2) ==> shows(r.1@.1.value(), r.0.nmi, r.0.interrupt),
+            r.1@.instance_id() == self.events_id(),
+            standing(r.1@.value()),
+            r.1@.value().clears == seal.value()->clears,
+            reports(r.1@.value().words, r.0.nmi, r.0.interrupt),
+            shows(r.1@.value(), r.0.nmi, r.0.interrupt),
+            prev@ matches Some(p) ==> standing(p.value()) && p.value().clears
+                == seal.value()->clears ==> p.value().events.subset_of(r.1@.value().events),
     {
-        let (words, seen) = self.events.snapshot();
+        let ghost first = prev@;
+        let (words, seen) = self.events.snapshot(prev, Tracked(seal));
+        proof {
+            if let Some(p) = first {
+                if standing(p.value()) && p.value().clears == seal.value()->clears {
+                    lemma_events_grown(p.value(), seen@.value());
+                }
+            }
+        }
         (Events { nmi: words[NMI] != 0, interrupt: interrupt(&words) }, seen)
     }
 
-    /// Takes `e`, an event that `events` reported, which a dispatch injects, with the unsealed seal
-    /// of the slot's event words, `seal`, as `give` has it: no event with its vector is asserted
-    /// any more. An external interrupt with vector 2 takes the NMI, as hv-spec numbers events, the
-    /// NMI as vector 2: `events` never reports one, as nothing asserts it.
-    pub fn take(&self, e: Injection, Tracked(seal): Tracked<&EventProtocol::sealed>)
+    /// A second look at the events asserted for the slot's VP, after `prev`, the history's entry for
+    /// a write that left the words, with one read of each word (`EventWords::reread`): whether an
+    /// NMI was, and the highest vector of the external interrupts that were, with the entry for the
+    /// last read, which has those events (`has`). With the seal of the slot's event words, `seal`,
+    /// unsealed, as `snapshot` has it, the events that it returns go no lower than any of `prev`'s,
+    /// if no write cleared bits since (`covers`).
+    pub fn reread(&self, prev: Tracked<Entry>, Tracked(seal): Tracked<&EventProtocol::seal>) -> (r:
+        (Events, Tracked<Entry>))
         requires
+            prev@.instance_id() == self.events_id(),
             seal.instance_id() == self.events_id(),
-            !seal.value(),
+            seal.value() is Open,
+        ensures
+            r.1@.instance_id() == self.events_id(),
+            standing(r.1@.value()),
+            r.1@.value().clears == seal.value()->clears,
+            has(r.1@.value(), r.0.nmi, r.0.interrupt),
+            standing(prev@.value()) && prev@.value().clears == seal.value()->clears ==> covers(
+                prev@.value(),
+                r.0.nmi,
+                r.0.interrupt,
+            ),
     {
-        match e {
-            Injection::Nmi => self.events.unset(NMI, 1, Tracked(seal)),
-            Injection::Interrupt { vector } => {
-                let (i, bits) = locate(vector);
-                self.events.unset(i, bits, Tracked(seal));
-            },
-            _ => {},
+        let ghost p = prev@;
+        let (words, read) = self.events.reread(prev, Tracked(seal));
+        let interrupt = interrupt(&words);
+        proof {
+            lemma_has(words@, read@.value(), interrupt);
+            if standing(p.value()) && p.value().clears == seal.value()->clears {
+                lemma_covers(p.value(), words@, interrupt);
+            }
         }
+        (Events { nmi: words[NMI] != 0, interrupt }, read)
+    }
+
+    /// Takes `e`, an NMI or an external interrupt that `snapshot` reported, which a dispatch injects,
+    /// with the unsealed seal of the slot's event words, `seal`, as `give` has it: no event with its
+    /// vector is asserted any more. An external interrupt with vector 2 takes the NMI, as hv-spec
+    /// numbers events, the NMI as vector 2: `snapshot` never reports one, as nothing asserts it.
+    /// Returns the history's entries for the words that it found and left: only this event left them
+    /// (`took`). `planned` is the entry that `snapshot` returned: if this is the first take since,
+    /// every event of that entry was still there, `e` among them.
+    pub fn take(
+        &self,
+        e: Injection,
+        Tracked(planned): Tracked<Entry>,
+        Tracked(seal): Tracked<&mut EventProtocol::seal>,
+    ) -> (r: Tracked<(Entry, Entry)>)
+        requires
+            e is Nmi || e is Interrupt,
+            planned.instance_id() == self.events_id(),
+            standing(planned.value()),
+            old(seal).instance_id() == self.events_id(),
+            old(seal).value() is Open,
+        ensures
+            final(seal).instance_id() == self.events_id(),
+            final(seal).value() == (Seal::Open { clears: old(seal).value()->clears + 1 }),
+            r@.0.instance_id() == self.events_id(),
+            took(r@.0, r@.1, vector_of(e)),
+            r@.1.value().clears == final(seal).value()->clears,
+            planned.value().clears == old(seal).value()->clears
+                ==> planned.value().events.subset_of(r@.0.value().events),
+    {
+        let vector = vector(e);
+        let (i, bits) = locate(vector);
+        self.events.unset(i, bits, Ghost(vector as nat), Tracked(planned), Tracked(seal))
     }
 }
 

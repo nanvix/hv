@@ -32,14 +32,18 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps as virt;
 use hv_virt::guest::Reg;
+#[cfg(verus_only)]
+use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
 #[cfg(verus_only)]
-use super::entry::spec::{controls_ok, entered, spec_ctrl_ok, valid};
+use super::Controls;
 #[cfg(verus_only)]
-use super::spec::maps_ok;
+use super::entry::spec::{controls_ok, entered, spec_ctrl_ok, valid};
 use super::{Block, DEBUGCTL_BTF, page_mut};
+#[cfg(verus_only)]
+use crate::cpu::State;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -52,7 +56,7 @@ verus! {
 /// (`spec::debugctl`).
 pub fn debugctl(b: &Block, armed: bool) -> (v: u64)
     ensures
-        v == spec::debugctl(*b, armed),
+        v == spec::debugctl(b.guest(), armed),
 {
     let d = b.reg(Reg::DebugCtl);
     if armed {
@@ -88,7 +92,9 @@ impl Block {
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
             final(self).spec_iret_step() == old(self).spec_iret_step(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
+            final(self).flush_due() == old(self).flush_due(),
+            final(self).asid_given_up() == old(self).asid_given_up(),
+            final(self).spec_tag() == old(self).spec_tag(),
         no_unwind
     {
         proof {
@@ -126,8 +132,8 @@ impl Block {
         ensures
             *final(s) == (Switch {
                 guest_spec_ctrl: spec::guest_spec_ctrl(*self, old(s).host_spec_ctrl),
-                guest_debugctl: spec::debugctl(*self, armed),
-                debugctl: spec::debugctl(*self, armed) != 0,
+                guest_debugctl: spec::debugctl(self.guest(), armed),
+                debugctl: spec::debugctl(self.guest(), armed) != 0,
                 ..*old(s)
             }),
             final(s).guest_debugctl & !DEBUGCTL_BTF == 0,
@@ -173,47 +179,80 @@ impl Block {
             !ok ==> final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             ok ==> spec_ctrl_ok(*final(self)),
             final(self).page() == old(self).page(),
-            ok && switched ==> final(self).guest() == old(self).guest().with_reg(
-                Reg::DebugCtl,
-                spec::debugctl_taken(*old(self), *s),
-            ),
-            !(ok && switched) ==> final(self).guest() == old(self).guest(),
+            ok && switched ==> final(self).guest() == (Guest {
+                spec_ctrl: final(self).spec_ctrl_view(),
+                ..old(self).guest().with_reg(Reg::DebugCtl, spec::debugctl_taken(*old(self), *s))
+            }),
+            !(ok && switched) ==> final(self).guest() == (Guest {
+                spec_ctrl: final(self).spec_ctrl_view(),
+                ..old(self).guest()
+            }),
             final(self).placement() == old(self).placement(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
-            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
             final(self).spec_iret_step() == old(self).spec_iret_step(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             old(self).exited() ==> final(self).exited(),
-            final(self).state() == old(self).state(),
+            ok ==> final(self).state() == (State {
+                spec_ctrl: spec::taken(*old(self), *s),
+                debugctl: final(self).state().debugctl,
+                ..old(self).state()
+            }),
+            final(self).spec_routed() == old(self).spec_routed(),
     {
-        // The filter stays as it is, so this proof doesn't look into where its maps are.
-        hide(maps_ok);
         proof {
             use_type_invariant(&*self);
         }
-        let bits = self.controls.spec_ctrl_bits;
-        let taken = if self.controls.spec_ctrl_virtualized {
-            self.spec_ctrl()
-        } else if s.spec_ctrl {
-            s.guest_spec_ctrl
-        } else {
-            self.controls.spec_ctrl
-        };
-        let ok = taken & !bits == 0;
+        let taken = self.taken_spec_ctrl(s);
+        let ok = taken & !self.controls.spec_ctrl_bits == 0;
         if ok && !self.controls.spec_ctrl_virtualized {
-            self.controls.spec_ctrl = taken;
-            proof {
-                super::proofs::lemma_controls_keep_regs(*old(self), *self);
-            }
+            self.take_spec_ctrl(taken);
         }
         if ok && switched {
             self.take_btf_clear(s.guest_debugctl);
         }
         ok
+    }
+
+    /// The VP's IA32_SPEC_CTRL as the block's run through switch `s` left it (`spec::taken`).
+    fn taken_spec_ctrl(&self, s: &Switch) -> (v: u64)
+        ensures
+            v == spec::taken(*self, *s),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        if self.controls.spec_ctrl_virtualized {
+            self.spec_ctrl()
+        } else if s.spec_ctrl {
+            s.guest_spec_ctrl
+        } else {
+            self.controls.spec_ctrl
+        }
+    }
+
+    /// Makes `v` the value beside the VMCB, which is the VP's IA32_SPEC_CTRL where the processor
+    /// doesn't virtualize the MSR, and changes nothing else of the block.
+    fn take_spec_ctrl(&mut self, v: u64)
+        requires
+            !old(self).virtualizes_spec_ctrl(),
+        ensures
+            *final(self) == (Block {
+                controls: Controls { spec_ctrl: v, ..old(self).controls },
+                ..*old(self)
+            }),
+            final(self).guest() == (Guest { spec_ctrl: v, ..old(self).guest() }),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.spec_ctrl = v;
+        proof {
+            super::proofs::lemma_controls_keep_regs(*old(self), *self);
+        }
     }
 
     /// Clears BTF in the VP's IA32_DEBUGCTL where `read`, the value that the trampoline read back,

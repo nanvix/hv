@@ -35,6 +35,10 @@ pub spec const IA32_XSS: u32 = 0xda0;
 
 pub spec const IA32_STAR: u32 = 0xc000_0081;
 
+pub spec const IA32_LSTAR: u32 = 0xc000_0082;
+
+pub spec const IA32_CSTAR: u32 = 0xc000_0083;
+
 pub spec const IA32_FMASK: u32 = 0xc000_0084;
 
 pub spec const IA32_KERNEL_GS_BASE: u32 = 0xc000_0102;

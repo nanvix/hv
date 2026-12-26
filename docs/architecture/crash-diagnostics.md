@@ -18,7 +18,7 @@ stateDiagram-v2
     direction LR
     [*] --> Running
     Running --> Fatal: exception, panic, watchdog, machine check
-    Fatal --> Reported: the other CPUs stop, and the report goes to every console and both logs
+    Fatal --> Reported: the other CPUs stop, and the report goes to the serial console and both logs
     Reported --> Shown: the panic screen, with a GOP console
     Shown --> [*]: the panic delay, then a platform reset, unless QEMU ends a test run first
     Reported --> [*]: without a GOP console, a platform reset, unless QEMU ends a test run first
@@ -140,9 +140,10 @@ warm reboot.
   text, and counts every byte written.
 - **Writes that reach memory.** Every record that goes to the log ring also goes to the region, and hv writes the
   cache lines that it touched back to memory at once, with `clflush`, which every x86-64 processor has in
-  practice, although CPUID may say otherwise (hv then warns, and leaves the lines to the caches). So a reset
+  practice, although CPUID may say otherwise (hv then warns, and leaves the lines to the caches). A fence on each
+  side orders that on every processor: AMD's order `clflush` with less than Intel's do. So a reset
   that hv doesn't see, such as a platform watchdog, the reset button, or a triple fault, still leaves every
-  record logged before it.
+  record logged before it. A record that a fatal error cuts short goes back to memory with the report's start.
 - **The next boot.** Once BootInfo is valid, hv checks the region's header. If the header is valid, hv logs the
   last lines of the previous boot's log, within its last 4 KiB, as records marked `previous boot:`, each at the
   level that the previous boot logged it at, so that `log` in `hv.toml` filters them as it filters this boot's:
@@ -192,15 +193,17 @@ of hv's in the region, and hv starts it over at boot 0. Only the firmware can tu
 hv draws its text console on the GOP framebuffer until it starts the root; then the framebuffer belongs to the
 root ([consoles and logging](consoles-and-logging.md)). On a fatal error, hv takes it back without asking.
 The CPU that reports the error first takes the log ring, the GOP console, and the persistent log region over
-for good, so that its report always reaches them, while other CPUs' records reach only the serial console from
+for good, so that its report always reaches both logs, while other CPUs' records reach only the serial console from
 then on. A record on its own CPU that the error interrupted never goes on, so it takes them over from that
 record at once. A record on another CPU gets up to a second to end its line; after that, the take-over
 happens anyway, and that record then doesn't release them. The report is then best-effort: while hv goes
-down, the late record and the report may write the ring, the screen, and the region at once, and their lines
-may interleave there; the serial console still gets the whole report. After the report, the CPU clears the
-screen to red and draws, in white, the end of the log, as much of its last 4 KiB as fits, whose last records
-are the report, and a last line that says when the platform resets. Then it says on the serial console that
-the screen is shown, for whoever watches it, such as a test that dumps the screen.
+down, the late record may write the ring and the region while the report does, and the screen while the panic
+screen appears, so their lines may interleave there; the serial console still gets the whole report. The
+report's records don't draw on the screen, so a graphics device that takes no more stores can't cost any of
+them. After them, the CPU clears the screen to red and draws, in white, the end of the log, as much of its
+last 4 KiB as fits, whose last records are the report, and a last line that says when the platform resets.
+Then it says on the serial console that the screen is shown, for whoever watches it, such as a test that dumps
+the screen.
 
 Then it waits the panic delay, so that a person can read the screen, and resets the platform explicitly (§4.3).
 The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. The TSC times it; before

@@ -159,6 +159,11 @@ stateDiagram-v2
   (`Processor::given_up`), as where the state that the exit saved fails a check. hv acts on both all the same: VMX's
   exit consumes the NMI, so hv's handler still takes it, and a child's machine check stops hv. SVM's exit leaves the
   NMI pending for hv's handler;
+- a child runs on its own registers, in each register that the backend switches but the few that T6 names
+  ([theorem coverage](../theorem-coverage.md#t6-cpu-state-isolation)): it finds what its block has for it, and at an
+  exit of its own, its block then has what it left. At an exit that the backend makes itself, such as the NMI window's
+  under SVM, the backend may have completed one of its instructions since, or handed it a page fault, with the address
+  in CR2. Where the backend gives up on an exit, the block may have what the child found (`Processor::lemma_own`);
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
   it tracks for the CPU;
 - the CPU virtualizes none of the guest's APIC: a block that passes the entry checks has each APIC virtualization
@@ -168,13 +173,14 @@ stateDiagram-v2
 
 **Which registers a backend switches.** A backend says of each of the processor's registers whether it keeps each
 guest's own value of it from run to run (`ControlBlock::switches`), or leaves it alone (`untouched`). Every backend
-switches those that hv leaves to it, and leaves alone XCR0, the XSAVE components but CET's, `TSC_AUX`, and
-`IA32_XSS`, so that hv-vp can switch them around a child's runs. SVM's switches the SYSCALL MSRs and
-`KERNEL_GS_BASE` too, and VMX's leaves them alone. SVM's claims nothing of CET's registers, since the APM doesn't
-say whether VMRUN loads them, and children don't have CET. What the processor's transitions switch is derived from
-hv-hwspec's model of them, and what the backend's own code switches is a list, so this says who is responsible for a
-register, and not that the switch happens ([state-switch
-obligations](partitions-and-world-switch.md#state-switch-obligations)).
+switches those that hv leaves to it, and leaves alone XCR0, the XSAVE components but CET's, `TSC_AUX`, and `IA32_XSS`,
+so that hv-vp can switch them around a child's runs. Each entry takes a token of what the CPU holds in the ones of these
+that a child may have (`held::Held`), and says that the guest finds it there, and what the guest leaves
+(`Processor::lemma_passes`). SVM's switches the SYSCALL MSRs and `KERNEL_GS_BASE` too, and VMX's leaves them alone.
+SVM's claims nothing of CET's registers, since the APM doesn't say whether VMRUN loads them, and children don't have
+CET. What the processor's transitions switch is derived from hv-hwspec's model of them, and what the backend's own code
+switches is a list, so this says who is responsible for a register, and not that the switch happens, which a run
+promises (above; [state-switch obligations](partitions-and-world-switch.md#state-switch-obligations)).
 
 ## Exits and routing
 

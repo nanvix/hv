@@ -54,9 +54,9 @@ pub struct VmcallRegs {
 pub enum Return {
     /// Injects #UD, with RIP still at the VMCALL: the root's user mode called hv.
     Ud,
-    /// The call completed: RAX gets `rax`, RDX and R8 a fast call's outputs, and RIP moves past
-    /// the VMCALL.
-    Complete { rax: u64, fast_out: Option<(u64, u64)> },
+    /// The call completed: RAX gets `rax`, and RIP moves past the VMCALL. RDX and R8 stay: none of
+    /// the calls that complete so returns anything there (docs/abi.md, "Calls").
+    Complete { rax: u64 },
     /// The rep call continues: RCX gets the control word with the new rep start index, and RIP
     /// stays at the VMCALL.
     Continue { rcx: u64 },
@@ -400,10 +400,10 @@ fn complete(status: Status, reps: u16) -> (ret: Return)
     requires
         reps <= hv_abi_verus::hypercall::control::MAX_REPS,
     ensures
-        ret == (Return::Complete { rax: ret->rax, fast_out: None }),
+        ret is Complete,
         ret->rax as nat == hv_spec::abi::result_value(result::spec::status(status), reps as nat),
 {
-    Return::Complete { rax: result::value(status, reps), fast_out: None }
+    Return::Complete { rax: result::value(status, reps) }
 }
 
 } // verus!

@@ -20,6 +20,8 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::hypercall::status;
+use hv_spec::exit::flush::{child_call, fast_return};
 use hv_spec::exit::{Exit, ExitInfo as Report, exit, to_root};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT};
@@ -91,6 +93,35 @@ pub proof fn lemma_flush_events(
     lemma_runs_stay(t, steps, w, cpu);
     lemma_stays_trans(s, t, w, cpu);
     lemma_flush_done(w, u, cpu, n);
+}
+
+/// What a flush's run (`flush_run`) of a child does to the caller's registers. `fast_call` keeps
+/// them, and in stage A so do the steps in between (`system::keeps_wait`). `FlushDone` then returns
+/// from the call with success, and with the reps of the call that the caller made.
+pub proof fn lemma_flush_returns(
+    s: State,
+    t: State,
+    steps: Seq<Step>,
+    w: State,
+    u: State,
+    cpu: CpuId,
+    input: Option<Seq<u8>>,
+    m: Report,
+    n: Report,
+)
+    requires
+        flush_run(s, t, steps, w, u, cpu, input, m, n),
+        s.running(cpu).partition != ROOT,
+        child_call(s.vp(s.running(cpu)).regs, input) is Flush,
+    ensures
+        ({
+            let v = s.running(cpu);
+            let reps = child_call(s.vp(v).regs, input)->Flush_reps;
+            &&& !s.partitions[v.partition].apic ==> w.vp(v).regs == s.vp(v).regs
+            &&& u.vp(v).regs == fast_return(w.vp(v).regs, status::SUCCESS.0 as nat, reps, n)
+        }),
+{
+    lemma_flush_events(s, t, steps, w, u, cpu, input, m, n);
 }
 
 /// A stage A VP's run that serves a child's flush, as `exited` says (`child::Exited::served`),
