@@ -627,9 +627,10 @@ pub open spec fn probed<B: ControlBlock>(p: Probed, from: Point<B>, to: Point<B>
 }
 
 /// Access `a` is the exit of a stage B VP at point `from` (`Accessed::named`), from the record that
-/// the entry left, and hv completed its instruction at `to` (`spec::vlapic_access`), and changed
-/// nothing else. hv does it once, unless the vLAPIC no longer claims the page, and it leaves to the exit's
-/// end what `Own::accessed` says.
+/// the entry left, with the guest that hv keeps a ready block's (`child_guest`), and hv completed its
+/// instruction at `to` (`spec::vlapic_access`), through the block between its write of a read's value
+/// and its completion (`spec::access_answered`), and changed nothing else. hv does it once, unless the
+/// vLAPIC no longer claims the page, and it leaves to the exit's end what `Own::accessed` says.
 pub open spec fn accessed<B: ControlBlock>(a: Accessed<B>, from: Point<B>, to: Point<B>) -> bool {
     &&& from.rec.apic
     &&& from.phase matches Phase::Exited { info, held, carried, did } && {
@@ -641,6 +642,7 @@ pub open spec fn accessed<B: ControlBlock>(a: Accessed<B>, from: Point<B>, to: P
     &&& a.named()
     &&& a.access is PageRead || a.access is PageWrite || a.len == a.info.insn_len
     &&& a.rec == from.rec
+    &&& child_guest(a.rec)
     &&& limits_ok(a.rec.table(), a.rec.limits)
     &&& to == Point { rec: Record { block: to.rec.block, ..from.rec }, phase: to.phase, ..from }
     &&& to.rec.block.guest() == spec::vlapic_access(
@@ -650,6 +652,7 @@ pub open spec fn accessed<B: ControlBlock>(a: Accessed<B>, from: Point<B>, to: P
         a.gpr,
         a.len,
     )
+    &&& spec::access_answered(a.rec.block, to.rec.block, a.access, a.outcome, a.gpr, a.len)
 }
 
 /// Step `step`, if it's an access to the xAPIC page, served the MOV that hv fetched on the CPU and

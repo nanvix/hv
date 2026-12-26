@@ -53,7 +53,7 @@ use crate::apic::access::{Access, Outcome, apply};
 use crate::directory::ipi::spec::bits;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
-use crate::record::spec::ready;
+use crate::record::spec::{child_guest, ready};
 #[cfg(verus_keep_ghost)]
 use crate::root::hvctl::spec::operand;
 use crate::root::hvctl::store_value;
@@ -141,7 +141,8 @@ proof fn lemma_page_op(
 /// fault that did, so nothing is displaced. It keeps `handle_exit`'s frame of the record, and
 /// `last` takes the last entry of its holds of the APIC side. A run that it ends for the root
 /// without a stop of its own is `handle_exit`'s forwarded one (`redone`). The access is the run's
-/// next step (`steps`), with the run page's PIC vector `left`.
+/// next step (`steps`), with the run page's PIC vector `left`, and the guest that hv keeps a ready
+/// block's (`record::spec::child_guest`).
 #[verifier::spinoff_prover]
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the fault's address and rights")]
 pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
@@ -162,6 +163,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         old(rec).apic,
+        child_guest(*old(rec)),
         info.wf(),
         info.exit matches Exit::NestedFault {
             gpa: g,

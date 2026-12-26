@@ -3427,12 +3427,14 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
 /// Completes the stage B VP's vLAPIC access `access` of `len` bytes, of block `block`, whose outcome
 /// is `o` (`spec::vlapic_access`): a read's value goes to general register `gpr` for a MOV from CR8
 /// or a load from the xAPIC page, and to EDX:EAX otherwise, and a read or a write completes the
-/// instruction. Any other outcome leaves the block as it was. A ready block stays ready.
+/// instruction (`spec::access_answered`). Any other outcome leaves the block as it was. A ready
+/// block stays ready.
 fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, gpr: u8, len: u8)
     requires
         gpr < 16,
     ensures
         final(block).guest() == spec::vlapic_access(old(block).guest(), access, o, gpr, len),
+        spec::access_answered(*old(block), *final(block), access, o, gpr, len),
         final(block).placement() == old(block).placement(),
         !(o is Read || o is Written) ==> *final(block) == *old(block),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
@@ -3450,7 +3452,15 @@ fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, g
                 block.set_reg(Reg::Gpr(0), value & 0xffff_ffff);
                 block.set_reg(Reg::Gpr(2), value >> 32);
             }
+            let ghost mid = *block;
             complete(block, len);
+            proof {
+                if access is Cr8Read || access is PageRead {
+                    assert(spec::gpr_answered(before, mid, *block, gpr, value, len));
+                } else {
+                    assert(spec::msr_answered(before, mid, *block, value, len));
+                }
+            }
         },
         Outcome::Written(_) => complete(block, len),
         _ => {},
@@ -3488,7 +3498,8 @@ proof fn lemma_unclaimed<B: ControlBlock>(a: Accessed<B>)
 /// send's last entry of the sender's side, if the send held it (`HeldBus::send_ipi`). `info` is the
 /// exit that the entry on `cpu` returned (`returned`), and an access to the xAPIC page is the
 /// instruction's own, not one of an event's delivery. The access is the next step of the run
-/// (`steps`), which is at that exit, with the run page's vector and the phase that `at` gives.
+/// (`steps`), which is at that exit, with the run page's vector and the phase that `at` gives, and
+/// with the guest that hv keeps a ready block's (`record::spec::child_guest`).
 #[allow(clippy::too_many_arguments, reason = "the VP, its bus, the access and its MOV, and its ghost state")]
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>, K: Kick>(
@@ -3508,6 +3519,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
 ) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
     requires
         old(rec).apic,
+        child_guest(*old(rec)),
         gpr < 16,
         reports(info, old(rec).block.exit_report()),
         info.exit.described(old(rec).block.exit_report()),
@@ -5650,6 +5662,9 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 None
             };
             let h = if let Some((access, gpr)) = apic {
+                proof {
+                    lemma_child_guest(*rec, caps);
+                }
                 let (outcome, receivers, _) = vlapic_access::<P, _, _, _>(
                     rec,
                     bus,
@@ -6149,6 +6164,9 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         Exit::NestedFault { gpa, access, final_translation: true, reserved: false, .. },
         true,
     ) = (disposition, info.exit, rec.apic) {
+        proof {
+            lemma_child_guest(*rec, cpu.caps());
+        }
         page::page_exit::<P, _, _>(
             rec,
             host,
