@@ -32,6 +32,8 @@
 //! - a WRMSR that hv makes for the root completes if the CPU takes it, and raises #GP otherwise;
 //!   an access of an MSR that doesn't exit, string I/O that hv forwards, and port I/O of a size
 //!   that no instruction has go to the caller;
+//! - an access to the SMI command port takes the VP's general-purpose registers and CF to the
+//!   firmware's SMI handler, and the VP gets what the handler leaves there, but in RSP;
 //! - the CPU is asked for what the exit needs and no more, as `Platform`'s preconditions allow;
 //! - the hypercall, the ICR, the MTRRs, resets, and the exits that aren't the root's instructions
 //!   go to the caller, with the VP unchanged;
@@ -39,6 +41,8 @@
 //!
 //! The VP is hv-virt's mock control block (crates/hv-virt/tests/mock), which asserts the trait's
 //! preconditions, as hv-vp's own tests of children use it.
+
+use core::array;
 
 use arbitrary::Arbitrary;
 use hv_partition::root::cpuid::{self, Regs};
@@ -49,7 +53,7 @@ use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::guest::{Activity, Reg, Segment};
-use hv_vp::root::{Next, Platform, Policy, handle};
+use hv_vp::root::{Next, Platform, Policy, SmiRegs, handle};
 
 use crate::root::Config;
 use crate::root::io::{Port, Ports};
@@ -180,6 +184,15 @@ impl Step {
     /// What a RDMSR that the CPU takes reads: CPUID's EDX:EAX.
     fn read(&self) -> u64 {
         (u64::from(self.native[3]) << 32) | u64::from(self.native[0])
+    }
+
+    /// What the firmware's SMI handler leaves in the registers: a value of its own in each, made from
+    /// CPUID's EDX:EAX, and CF as `taken` says.
+    fn smi(&self) -> SmiRegs {
+        SmiRegs {
+            gpr: array::from_fn(|i| self.read().rotate_left(4 * i as u32) ^ i as u64),
+            carry: self.taken,
+        }
     }
 }
 
@@ -337,7 +350,7 @@ enum Call {
     In(u16, u32),
     Out(u16, u32, u32),
     Config(u16, u32, Option<u32>),
-    Smi(u16, u32, Option<u32>),
+    Smi(u16, u32, bool, SmiRegs),
 }
 
 /// The CPU under the root VP: it answers as the step says, records what hv asks of it, and asserts
@@ -418,10 +431,11 @@ impl Platform for Cpu<'_> {
         self.step.input
     }
 
-    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
-        self.port_passes(port, size, write, io::Outcome::Smi);
-        self.calls.push(Call::Smi(port, size, write));
-        self.step.input
+    fn smi(&mut self, port: u16, size: u32, write: bool, regs: SmiRegs) -> SmiRegs {
+        let value = write.then_some((regs.gpr[0] & operand(size)) as u32);
+        self.port_passes(port, size, value, io::Outcome::Smi);
+        self.calls.push(Call::Smi(port, size, write, regs));
+        self.step.smi()
     }
 }
 
@@ -737,10 +751,15 @@ fn model_msr(
     }
 }
 
+/// The bits of RAX that port I/O of `size` bytes (1, 2, or 4) names: AL, AX, or EAX.
+fn operand(size: u32) -> u64 {
+    u64::MAX >> (64 - 8 * size)
+}
+
 /// What hv does with the root's port access `(port, size, write, string)`: an access of a size
 /// that no instruction has goes to the caller, and the policy's answer otherwise says whether hv
-/// raises #GP, leaves string I/O to the caller, answers an IN or drops an OUT itself, or forwards
-/// the access to the CPU.
+/// raises #GP, leaves string I/O to the caller, answers an IN or drops an OUT itself, forwards the
+/// access to the CPU, or makes it with the root's registers, for the firmware's SMI handler.
 fn model_io(
     vp: &mut Vp,
     len: u8,
@@ -751,8 +770,8 @@ fn model_io(
     if !matches!(size, 1 | 2 | 4) {
         return (Next::Other, vec![]);
     }
-    // AL, AX, or EAX; an IN of EAX zero-extends into RAX, and one of AL or AX keeps the rest.
-    let mask = u64::MAX >> (64 - 8 * size);
+    // An IN of EAX zero-extends into RAX, and one of AL or AX keeps the rest.
+    let mask = operand(size);
     let rax = vp.reg(Reg::Gpr(0));
     let into = |v: u32| match size {
         4 => u64::from(v),
@@ -770,11 +789,18 @@ fn model_io(
             (ENTER, vec![Call::Config(port, size, value)])
         }
         io::Outcome::Smi => {
-            if value.is_none() {
-                vp.set(Reg::Gpr(0), into(step.input));
+            let flags = vp.reg(Reg::Rflags);
+            let found = SmiRegs {
+                gpr: array::from_fn(|i| vp.reg(Reg::Gpr(i as u8))),
+                carry: flags & 1 != 0,
+            };
+            let answer = step.smi();
+            for (i, &left) in (0..).zip(&answer.gpr).filter(|&(i, _)| i != 4) {
+                vp.set(Reg::Gpr(i), left);
             }
+            vp.set(Reg::Rflags, flags & !1 | u64::from(answer.carry));
             vp.complete(len);
-            (ENTER, vec![Call::Smi(port, size, value)])
+            (ENTER, vec![Call::Smi(port, size, write, found)])
         }
         io::Outcome::Value(v) => {
             vp.set(Reg::Gpr(0), into(v));

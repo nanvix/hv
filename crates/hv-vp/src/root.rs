@@ -113,15 +113,35 @@ pub trait Platform {
                 == io::Outcome::Config,
     ;
 
-    /// The root's access of `size` bytes at the SMI command port, an IN if `write` is `None` and an
-    /// OUT of `write` otherwise, which hv makes while every CPU that runs hv has its registers in
-    /// memory, since the firmware's SMI handler may change any CPU's (T2, #3123). It returns the
-    /// IN's value; the dispatcher ignores what it returns for an OUT.
-    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32
+    /// The root's access of `size` bytes at the SMI command port, an OUT of AL, AX, or EAX if
+    /// `write`, and otherwise an IN into it, which hv makes while every CPU that runs hv has its
+    /// registers in memory, since the firmware's SMI handler may change any CPU's (T2, #3123). The
+    /// handler finds the root's registers `regs` on the CPU that makes the access, and the function
+    /// returns what it leaves there for the root.
+    fn smi(&mut self, port: u16, size: u32, write: bool, regs: SmiRegs) -> SmiRegs
         requires
             size == 1 || size == 2 || size == 4,
-            io::spec::handle(port, size, write, false, old(self).policy().io) == io::Outcome::Smi,
+            io::spec::handle(
+                port,
+                size,
+                if write {
+                    Some(spec::out_value(regs.gpr@[0], size))
+                } else {
+                    None
+                },
+                false,
+                old(self).policy().io,
+            ) == io::Outcome::Smi,
     ;
+}
+
+/// The root's registers at an access to the SMI command port, through which a command's caller and
+/// the firmware's SMI handler talk: the general-purpose ones, as instructions number them, and
+/// RFLAGS.CF. RSP's is unused: the CPU keeps hv's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmiRegs {
+    pub gpr: [u64; 16],
+    pub carry: bool,
 }
 
 /// The root's policies on one CPU.
@@ -143,12 +163,25 @@ pub struct Policy {
 }
 
 /// What the CPU answered while hv handled an exit: CPUID's results, whether it took a WRMSR or a
-/// RDMSR, what the RDMSR read, and what an IN read. An exit uses at most one of them.
+/// RDMSR, what the RDMSR read, what an IN read, and what the firmware's SMI handler left in the
+/// registers. An exit uses at most one of them.
 pub struct Observed {
     pub native: Regs,
     pub taken: bool,
     pub input: u32,
     pub read: u64,
+    pub smi: Option<SmiRegs>,
+}
+
+/// What the CPU answered to an exit for which hv asked it nothing.
+pub open spec fn unasked() -> Observed {
+    Observed {
+        native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 },
+        taken: false,
+        input: 0,
+        read: 0,
+        smi: None,
+    }
 }
 
 /// What comes after `handle`.
@@ -348,14 +381,8 @@ pub fn handle<B: ControlBlock, P: Platform>(
         old(block).canonical() ==> final(block).canonical(),
 {
     let len = info.insn_len;
-    let none = Ghost(
-        Observed {
-            native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 },
-            taken: false,
-            input: 0,
-            read: 0,
-        },
-    );
+    let none = Ghost(unasked());
+
     match info.exit {
         Exit::Cpuid => {
             let leaf = block.reg(Reg::Gpr(0)) as u32;
@@ -365,7 +392,7 @@ pub fn handle<B: ControlBlock, P: Platform>(
             } else {
                 let native = platform.cpuid(leaf, subleaf);
                 let r = cpuid::view(leaf, subleaf, native, block.reg(Reg::Cr4), policy.cpuid);
-                (r, Ghost(Observed { native, taken: false, input: 0, read: 0 }))
+                (r, Ghost(Observed { native, ..unasked() }))
             };
             block.set_reg(Reg::Gpr(0), r.eax as u64);
             block.set_reg(Reg::Gpr(3), r.ebx as u64);
@@ -525,14 +552,8 @@ fn decided<B: ControlBlock, P: Platform>(
         final(block).placement() == old(block).placement(),
         old(block).canonical() ==> final(block).canonical(),
 {
-    let none = Ghost(
-        Observed {
-            native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 },
-            taken: false,
-            input: 0,
-            read: 0,
-        },
-    );
+    let none = Ghost(unasked());
+
     match exits::decide(e) {
         Effect::Ud => (ud(block), none),
         Effect::Wbinvd => {
@@ -578,14 +599,8 @@ fn handle_msr<B: ControlBlock, P: Platform>(
         final(block).placement() == old(block).placement(),
         old(block).canonical() ==> final(block).canonical(),
 {
-    let none = Ghost(
-        Observed {
-            native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 },
-            taken: false,
-            input: 0,
-            read: 0,
-        },
-    );
+    let none = Ghost(unasked());
+
     if !msr::exits(m, write, &policy.msr_config) {
         return (Next::Other, none);
     }
@@ -613,7 +628,7 @@ fn handle_msr<B: ControlBlock, P: Platform>(
         },
         msr::Outcome::WriteMsr(v) => {
             let taken = platform.write_msr(m, v);
-            let observed = Ghost(Observed { native: none@.native, taken, input: 0, read: 0 });
+            let observed = Ghost(Observed { taken, ..unasked() });
             if taken {
                 complete(block, len);
                 (Next::Enter { raise: None }, observed)
@@ -628,15 +643,64 @@ fn handle_msr<B: ControlBlock, P: Platform>(
                 block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
                 block.set_reg(Reg::Gpr(2), v >> 32);
                 complete(block, len);
-                (
-                    Next::Enter { raise: None },
-                    Ghost(Observed { native: none@.native, taken: true, input: 0, read: v }),
-                )
+                (Next::Enter { raise: None }, Ghost(Observed { taken: true, read: v, ..unasked() }))
             },
             None => (gp(block), none),
         },
         msr::Outcome::Gp => (gp(block), none),
     }
+}
+
+/// The root's registers for an access to the SMI command port.
+fn smi_regs<B: ControlBlock>(block: &B) -> (r: SmiRegs)
+    ensures
+        forall|k: int| 0 <= k < 16 ==> #[trigger] r.gpr@[k] == block.guest().reg(Reg::Gpr(k as u8)),
+        r.carry == (block.guest().reg(Reg::Rflags) & 1 != 0),
+{
+    let mut gpr = [0u64;16];
+    let mut i: usize = 0;
+    while i < 16
+        invariant
+            i <= 16,
+            forall|k: int|
+                0 <= k < i ==> #[trigger] gpr@[k] == block.guest().reg(Reg::Gpr(k as u8)),
+        decreases 16 - i,
+    {
+        gpr[i] = block.reg(Reg::Gpr(i as u8));
+        i += 1;
+    }
+    SmiRegs { gpr, carry: block.reg(Reg::Rflags) & 1 != 0 }
+}
+
+/// Gives the root what the firmware's SMI handler left in its registers.
+fn answer_smi<B: ControlBlock>(block: &mut B, answer: SmiRegs)
+    ensures
+        final(block).guest() == spec::smi_answered(old(block).guest(), answer),
+        final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
+{
+    let ghost before = block.guest();
+    let mut i: usize = 0;
+    while i < 16
+        invariant
+            i <= 16,
+            block.guest() == spec::with_gprs(before, answer.gpr@, i as nat),
+            block.placement() == old(block).placement(),
+            old(block).canonical() ==> block.canonical(),
+        decreases 16 - i,
+    {
+        if i != 4 {
+            block.set_reg(Reg::Gpr(i as u8), answer.gpr[i]);
+        }
+        i += 1;
+    }
+    let rflags = block.reg(Reg::Rflags);
+    let carry = if answer.carry {
+        1u64
+    } else {
+        0
+    };
+    block.set_reg(Reg::Rflags, rflags & !1u64 | carry);
 }
 
 /// Handles the root's port I/O exit, whose `access` gives its port, its size, and whether it
@@ -664,14 +728,8 @@ fn handle_io<B: ControlBlock, P: Platform>(
         final(block).placement() == old(block).placement(),
         old(block).canonical() ==> final(block).canonical(),
 {
-    let none = Ghost(
-        Observed {
-            native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 },
-            taken: false,
-            input: 0,
-            read: 0,
-        },
-    );
+    let none = Ghost(unasked());
+
     let (port, size, write, string) = access;
     let size = size as u32;
     if !(size == 1 || size == 2 || size == 4) {
@@ -708,27 +766,23 @@ fn handle_io<B: ControlBlock, P: Platform>(
             let input = platform.port_in(port, size);
             block.set_reg(Reg::Gpr(0), rax_after_in(rax, size, input));
             complete(block, len);
-            (
-                Next::Enter { raise: None },
-                Ghost(Observed { native: none@.native, taken: false, input, read: 0 }),
-            )
+            (Next::Enter { raise: None }, Ghost(Observed { input, ..unasked() }))
         },
-        io::Outcome::Config | io::Outcome::Smi => {
-            let input = if matches!(out, io::Outcome::Config) {
-                platform.config_port(port, size, value)
-            } else {
-                platform.smi(port, size, value)
-            };
+        io::Outcome::Smi => {
+            let answer = platform.smi(port, size, write, smi_regs(block));
+            answer_smi(block, answer);
+            complete(block, len);
+            (Next::Enter { raise: None }, Ghost(Observed { smi: Some(answer), ..unasked() }))
+        },
+        io::Outcome::Config => {
+            let input = platform.config_port(port, size, value);
             if write {
                 complete(block, len);
                 (Next::Enter { raise: None }, none)
             } else {
                 block.set_reg(Reg::Gpr(0), rax_after_in(rax, size, input));
                 complete(block, len);
-                (
-                    Next::Enter { raise: None },
-                    Ghost(Observed { native: none@.native, taken: false, input, read: 0 }),
-                )
+                (Next::Enter { raise: None }, Ghost(Observed { input, ..unasked() }))
             }
         },
         io::Outcome::Gp => (gp(block), none),

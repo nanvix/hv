@@ -12,7 +12,7 @@ use hv_intrinsics::{cpu, msr, port};
 use hv_partition::root::cpuid::Regs;
 use hv_partition::root::io::{self, PciOutcome, Pm1};
 use hv_smp::lock::{TicketLock, Unconstrained};
-use hv_vp::root::Platform;
+use hv_vp::root::{Platform, SmiRegs};
 
 use crate::log::info;
 use crate::smi;
@@ -173,8 +173,8 @@ impl Platform for Native {
         self.config_access(port, size, write)
     }
 
-    fn smi(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
-        smi::access(port, size, write)
+    fn smi(&mut self, port: u16, size: u32, write: bool, regs: SmiRegs) -> SmiRegs {
+        smi::access(port, size, write, regs)
     }
 }
 

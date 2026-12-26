@@ -2,10 +2,11 @@
 # Licensed under the MIT License.
 
 # The root test payloads' smi case as hv's root, under SVM: an SMI handler of the payload's own,
-# which QEMU runs on every CPU for each of the root's commands to it, changes no register that hv or
-# the root goes on with, neither on the CPU that gives the command nor on another one, and finds
-# none of hv's (#3123). smi-native.toml is its baseline. It needs QEMU's SMM, which TCG and KVM have,
-# and WHPX doesn't: there, the case skips, and the scenario fails.
+# which QEMU runs on every CPU for each of the root's commands to it, finds the registers of the CPU
+# that gives the command, and none of hv's or of another CPU's, and changes none that hv goes on with
+# (#3123). The CPU that gave the command finds the answer, as in smi-native.toml, the baseline. It
+# needs QEMU's SMM, which TCG and KVM have, and WHPX doesn't: there, the case skips, and the scenario
+# fails.
 timeout-secs = 300
 debug-exit = 0x20
 svm = true
@@ -29,10 +30,10 @@ com2 = [
     "PASS: smi: 100 commands from cpu 1 change none of the BSP's registers",
     "PASS: smi: 200 commands from cpu 1 and cpu 2 run the handler as often on every CPU",
     "PASS: smi: 200 commands from cpu 1 and cpu 2 change none of the BSP's registers",
-    "PASS: smi: the handler finds the commands of cpu 1 and cpu 2, and nothing else",
+    "PASS: smi: the handler finds the registers of cpu 1 and cpu 2, and of no other CPU",
     "PASS: smi: 100 commands get through while hv kicks the CPUs all the time",
-    "PASS: smi: the handler finds the command of cpu 0, and nothing else",
-    "PASS: smi: cpu 0 finds its registers and CF as they were",
+    "PASS: smi: the handler finds the registers of cpu 0, and of no other CPU",
+    "PASS: smi: cpu 0 finds the handler's answer in 15 registers and CF",
     "PASS: smi: the port reads the last command, as a byte, a word, and a doubleword",
     "PASS: smi: an SMI by an IPI of the root's reaches no CPU",
     "PASS: smi: every CPU's handler came to each command",
