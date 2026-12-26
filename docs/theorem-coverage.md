@@ -920,7 +920,8 @@ hold, below).
   of checks (#997). The values that each VP register takes (#801, world-switch), and the CPU-support model behind the
   CPUID policy (#812, #823, hv-abi-v0 and hypercall-core), which offers children IBRS and IBPB again now that hv
   decides their IA32_PRED_CMD (#1304, #839), and LA57 (#864), hv-abi-v0. What a child's block must give hv,
-  virt-arch-abstraction: hv owns CR0's CD and NW and CR4's KL, CET, PKS, UINTR, and FRED (#646), CR8 accesses exit
+  virt-arch-abstraction: hv owns CR0's CD and NW and CR4's KL, CET, PKS, UINTR, and FRED (#646), and CR4.MCE, which it
+  keeps set (#3183), CR8 accesses exit
   (#591), and a block reports which bits of CR0 and CR4 hv owns, with what the guest reads of them, and its nested
   root (#766), so that the register calls and DispatchVp's register page report what the child reads. hv-virt's docs
   say which instructions a child runs natively, and why they reach only its own state (#655): the user-wait
