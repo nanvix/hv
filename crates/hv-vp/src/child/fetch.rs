@@ -29,6 +29,7 @@ use hv_guest::memo::{Memo, RawReader};
 use hv_guest::regs::{Features, Regs};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
+use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
 use crate::dispatch::pae_paging;
@@ -40,18 +41,87 @@ mod tests;
 
 verus! {
 
+/// The partition's memory as hv reads it for a fetch (`super::Host`), on a CPU that names each read.
+pub trait Port: RawReader {
+    /// Reads the word at `gpa`, as `RawReader::read` does, on CPU `cpu`. The host has no use for
+    /// `cpu`: it's there for its index, and for its count of runs of guests (`Processor::runs`),
+    /// which only a run moves, so that no read passes for a later one, or for another CPU's
+    /// (`spec::word`).
+    fn read_on<P: Processor>(&self, gpa: u64, cpu: &P) -> (value: Option<u64>)
+        requires
+            gpa & 7 == 0,
+        ensures
+            self.stable() ==> (value is Some <==> self.readable(gpa)),
+            value matches Some(v) ==> spec::word(gpa, cpu.cpu(), cpu.runs().len(), v),
+    ;
+}
+
+/// hv-guest's raw reader of the partition's memory: `port`, on CPU `cpu`.
+pub struct Partition<'a, H: Port, P: Processor> {
+    pub port: &'a H,
+    pub cpu: &'a P,
+}
+
+impl<'a, H: Port, P: Processor> RawReader for Partition<'a, H, P> {
+    open spec fn readable(&self, gpa: u64) -> bool {
+        self.port.readable(gpa)
+    }
+
+    open spec fn stable(&self) -> bool {
+        self.port.stable()
+    }
+
+    open spec fn word(&self, gpa: u64, value: u64) -> bool {
+        spec::word(gpa, self.cpu.cpu(), self.cpu.runs().len(), value)
+    }
+
+    fn read(&self, gpa: u64) -> (value: Option<u64>) {
+        self.port.read_on(gpa, self.cpu)
+    }
+}
+
+/// [`fetch`] over `port` on CPU `cpu`: the bytes that hv fetched there, after the runs of guests
+/// that `cpu` made so far (`spec::fetched_at`).
+pub fn fetch_on<B: ControlBlock, H: Port, P: Processor>(
+    block: &B,
+    port: &H,
+    cpu: &P,
+    features: &Features,
+) -> (r: Fetched)
+    requires
+        features.wf(),
+        !spec::pae_mode(block.guest()),
+    ensures
+        r.len <= MAX_INSTRUCTION_LEN,
+        spec::fetched_at(
+            features@,
+            cpu.cpu(),
+            cpu.runs().len(),
+            block.guest(),
+            r.bytes@.subrange(0, r.len as int),
+        ),
+{
+    let r = fetch(block, &Partition { port, cpu }, features);
+    proof {
+        reveal(spec::fetched_at);
+    }
+    r
+}
+
 /// Up to 15 bytes at the CS:RIP of the guest in `block`'s view, as hv-guest fetches
 /// them on a processor with `features`: for an instruction fetch at the view's CPL, through the
 /// guest's segmentation and paging, over `raw`, through a new memo, so that they're the bytes of one
-/// memory, the memo's (`spec::instruction`). The caller must skip it where [`pae_mode`] holds:
-/// nothing checks that mode at run time, and the walk would read zeros for the PDPTEs.
+/// memory, the memo's (`spec::instruction`), each of whose words a read of `raw` returned
+/// (`RawReader::word`). The caller must skip it where [`pae_mode`] holds: nothing checks that mode
+/// at run time, and the walk would read zeros for the PDPTEs.
 pub fn fetch<B: ControlBlock, R: RawReader>(block: &B, raw: &R, features: &Features) -> (r: Fetched)
     requires
         features.wf(),
         !spec::pae_mode(block.guest()),
     ensures
         r.len <= MAX_INSTRUCTION_LEN,
-        exists|memo: Memo| #[trigger] spec::instruction(&memo, features@, block.guest(), r),
+        exists|memo: Memo| #[trigger]
+            spec::instruction(&memo, features@, block.guest(), r) && memo.agrees(raw),
 {
     let regs = regs(block);
     let cs = code_segment(block);

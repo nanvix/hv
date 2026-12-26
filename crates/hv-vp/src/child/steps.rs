@@ -17,7 +17,8 @@
 //! change the VP between two steps, nor return without one, nor for another reason than its last
 //! step's. `Steps::add` is the only way to add a step, and it takes the step's fact. `Steps::entries`
 //! has the entries that ran the VP, and `run` says that the CPU made them, on these registers
-//! (`super::runs`, T6).
+//! (`super::runs`, T6). A step that serves a MOV to the xAPIC page names the CPU's runs when hv
+//! fetched the MOV, which are those of the run's entries until then (`dated`, `Steps::now`).
 //!
 //! The run may take steps while it's at an exit, in the order of its holds of a stage B VP's lock:
 //! an access to the vLAPIC, a halt, and each event that goes back to where it came from. The exit's
@@ -27,6 +28,7 @@
 
 use vstd::prelude::*;
 
+use hv_spec::prim::CpuId;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::{Injection, Plan};
 use hv_virt::exit::ExitInfo;
@@ -206,6 +208,17 @@ pub ghost struct Entered {
     pub exit: Exit,
     pub xcr0: u64,
     pub xss: u64,
+}
+
+/// How many runs of the guest the CPU made for entries `entries` (`Made::runs`).
+pub open spec fn runs_of(entries: Seq<Entered>) -> nat
+    decreases entries.len(),
+{
+    if entries.len() == 0 {
+        0
+    } else {
+        runs_of(entries.drop_last()) + entries.last().made.runs
+    }
 }
 
 /// One step of a VP's run.
@@ -634,6 +647,14 @@ pub open spec fn accessed<B: ControlBlock>(a: Accessed<B>, from: Point<B>, to: P
     )
 }
 
+/// Step `step`, if it's an access to the xAPIC page, served the MOV that hv fetched on the CPU and
+/// after the runs of guests that `now` gives (`Accessed::at`): the run's, right after the exit that
+/// it's at.
+pub open spec fn dated<B: ControlBlock>(step: Step<B>, now: (CpuId, nat)) -> bool {
+    step matches Step::Accessed(a) ==> (a.access is PageRead || a.access is PageWrite ==> a.at
+        == now)
+}
+
 /// The exit at point `from` is a stage B VP's HLT, which hv completed at `to` as `h` says, from the
 /// record that the entry left, and on which hv decided as `d` says, with the run page's PIC vector.
 /// hv does it once, and it calls for the decision's stop (`HaltHeld::stop`).
@@ -741,10 +762,12 @@ pub open spec fn yielded<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool 
     &&& to.phase is Out
 }
 
-/// The steps of a VP's run, from the point where it started (`start`): each step with the point that
-/// it leads to.
+/// The steps of a VP's run, from the point where it started (`start`), on the CPU that `on` names,
+/// which had made `on.1` runs of guests then (`Processor::runs`): each step with the point that it
+/// leads to.
 pub struct Steps<B> {
     pub start: Point<B>,
+    pub on: (CpuId, nat),
     pub steps: Seq<(Step<B>, Point<B>)>,
 }
 
@@ -761,6 +784,22 @@ impl<B: ControlBlock> Steps<B> {
     /// The point that the run started from.
     pub closed spec fn first(self) -> Point<B> {
         self.start
+    }
+
+    /// The CPU that the run is on, and how many runs of guests it had made as the run started.
+    pub closed spec fn on(self) -> (CpuId, nat) {
+        self.on
+    }
+
+    /// The CPU that the run is on, and how many runs of guests it has made by the end of these
+    /// steps: those before the run, and its entries' (`runs_of`).
+    pub open spec fn now(self) -> (CpuId, nat) {
+        (self.on().0, self.on().1 + runs_of(self.entries()))
+    }
+
+    /// The steps before step `i`.
+    pub closed spec fn before(self, i: int) -> Self {
+        Steps { steps: self.steps.take(i), ..self }
     }
 
     /// The calls that hv has to make of its host for the steps, in their order (`Step::calls`).
@@ -797,6 +836,7 @@ impl<B: ControlBlock> Steps<B> {
     /// entered the VP in none of them.
     pub open spec fn quiet_since(self, old: Self) -> bool {
         &&& self.first() == old.first()
+        &&& self.on() == old.on()
         &&& self.calls() == old.calls()
         &&& self.entries() == old.entries()
     }
@@ -886,13 +926,15 @@ impl<B: ControlBlock> Steps<B> {
             )
     }
 
-    /// Each step's fact holds from the point where the one before it ended, and no step but the last
-    /// one ends the run.
+    /// Each step's fact holds from the point where the one before it ended, no step but the last
+    /// one ends the run, and an access to the xAPIC page names the CPU's runs right before it
+    /// (`dated`).
     spec fn ok(self) -> bool {
         forall|i: int|
             0 <= i < self.steps.len() ==> {
                 &&& (#[trigger] self.steps[i]).0.ok(self.at(i), self.steps[i].1)
                 &&& i + 1 < self.steps.len() ==> self.steps[i].0.stop() is None
+                &&& dated(self.steps[i].0, self.before(i).now())
             }
     }
 
@@ -916,16 +958,17 @@ impl<B: ControlBlock> Steps<B> {
         }
     }
 
-    /// A run that starts with record `rec` and the run page's PIC vector `left`, before its first
-    /// step.
-    pub proof fn begin(rec: Record<B>, left: Option<u8>) -> (r: Self)
+    /// A run that starts with record `rec` and the run page's PIC vector `left`, on the CPU and
+    /// after the runs that `on` gives, before its first step.
+    pub proof fn begin(rec: Record<B>, left: Option<u8>, on: (CpuId, nat)) -> (r: Self)
         ensures
             r.ends(rec, left, Phase::Out, None),
             r.first() == (Point { rec, left, phase: Phase::Out }),
+            r.on() == on,
             r.calls() == Seq::<Call>::empty(),
             r.entries() == Seq::<Entered>::empty(),
     {
-        Steps { start: Point { rec, left, phase: Phase::Out }, steps: Seq::empty() }
+        Steps { start: Point { rec, left, phase: Phase::Out }, on, steps: Seq::empty() }
     }
 
     /// Steps `r`, which are these with `step` added, ask for the calls of these and then the step's, and
@@ -934,6 +977,7 @@ impl<B: ControlBlock> Steps<B> {
         requires
             r.steps == self.steps.push((step, to)),
             r.start == self.start,
+            r.on == self.on,
         ensures
             r.calls() == step.calls(self.calls()),
             r.gated() == (step matches Step::Yield(_, Reach::Gated)),
@@ -948,6 +992,7 @@ impl<B: ControlBlock> Steps<B> {
         requires
             r.steps == self.steps.push((step, to)),
             r.start == self.start,
+            r.on == self.on,
         ensures
             r.entries() == step.entries(self.at(self.steps.len() as int), to, self.entries()),
     {
@@ -968,9 +1013,11 @@ impl<B: ControlBlock> Steps<B> {
         requires
             self.ends(rec, left, phase, None),
             step.ok(Point { rec, left, phase }, to),
+            dated(step, self.now()),
         ensures
             r.steps == self.steps.push((step, to)),
             r.start == self.start,
+            r.on == self.on,
             r.first() == self.first(),
             r.ends(to.rec, to.left, to.phase, step.stop()),
             r.rec() == to.rec,
@@ -981,14 +1028,22 @@ impl<B: ControlBlock> Steps<B> {
             }),
     {
         hide(Step::ok);
-        let r = Steps { start: self.start, steps: self.steps.push((step, to)) };
+        hide(Steps::entries);
+        hide(dated);
+        let r = Steps { start: self.start, on: self.on, steps: self.steps.push((step, to)) };
         assert forall|i: int| 0 <= i < r.steps.len() implies {
             &&& (#[trigger] r.steps[i]).0.ok(r.at(i), r.steps[i].1)
             &&& i + 1 < r.steps.len() ==> r.steps[i].0.stop() is None
+            &&& dated(r.steps[i].0, r.before(i).now())
         } by {
             assert(r.at(i) == self.at(i));
             if i < self.steps.len() {
                 assert(self.steps[i] == r.steps[i]);
+                assert(r.steps.take(i) =~= self.steps.take(i));
+                assert(r.before(i) == self.before(i));
+            } else {
+                assert(r.steps.take(i) =~= self.steps);
+                assert(r.before(i) == self);
             }
         }
         r
@@ -1007,8 +1062,10 @@ impl<B: ControlBlock> Steps<B> {
         requires
             self.ends(rec, left, phase, None),
             step.ok(Point { rec, left, phase }, to),
+            dated(step, self.now()),
         ensures
             r.first() == self.first(),
+            r.on() == self.on(),
             r.calls() == step.calls(self.calls()),
             r.entries() == step.entries(Point { rec, left, phase }, to, self.entries()),
             r.gated() == (step matches Step::Yield(_, Reach::Gated)),
@@ -1048,6 +1105,7 @@ impl<B: ControlBlock> Steps<B> {
                     &&& self.at(i + 1) == to
                     &&& i + 1 < self.steps.len() ==> step.stop() is None
                     &&& i + 1 == self.steps.len() ==> step.stop() == stop
+                    &&& dated(step, self.before(i).now())
                 },
     {
     }
@@ -1093,6 +1151,7 @@ impl<B: ControlBlock> Steps<B> {
         if let Phase::Exited { info, held, carried, did } = p.phase {
             let did = Did { back: did.back.insert(u.injection), ..did };
             let phase = Phase::Exited { info, held, carried, did };
+            assert(dated(Step::<B>::Untaken(u), self.now()));
             self.add(p.rec, p.left, p.phase, Step::Untaken(u), Point { phase, ..p })
         } else {
             self
@@ -1114,6 +1173,7 @@ impl<B: ControlBlock> Steps<B> {
         if let Phase::Exited { info, held, carried, did } = p.phase {
             let did = Did { back: did.back.insert(g.injection), ..did };
             let phase = Phase::Exited { info, held, carried, did };
+            assert(dated(Step::<B>::Given(g), self.now()));
             self.add(p.rec, p.left, p.phase, Step::Given(g), Point { phase, ..p })
         } else {
             self

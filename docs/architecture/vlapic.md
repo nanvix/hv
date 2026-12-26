@@ -608,9 +608,12 @@ under WHPX, and QEMU's TCG.
    - hv-vp's `child::fetch` fetches the instruction at the VP's CS:RIP, with hv-guest's verified fetch through a
      memo that reads each word once, as hv-svm's fetch does for SVM's own exits: through the segmentation and
      paging that the VP's control block holds, at its CPL, over the partition's memory as DispatchVp's glue reads
-     it (its host's `RawReader`: the root's RAM that the partition's nested tables map write-back, read through
-     `world::fetch` at the VP's nested root). The bytes are the fetch model's for one memory, the memo's, whatever
-     the partition's other VPs write meanwhile. The fetch works the same under VMX and SVM, since it reads the
+     it (its host's `child::fetch::Port`: the root's RAM that the partition's nested tables map write-back, read
+     through `world::fetch` at the VP's nested root). The bytes are the fetch model's for one memory, the memo's,
+     whatever the partition's other VPs write meanwhile. The port names each word that it read, with the CPU that
+     read it and how many runs of guests that had made then (`child::fetch::spec::word`), so the run's step for a
+     served MOV says that its bytes are the ones that hv fetched on the VP's CPU after this exit
+     (`child::spec::page_op`, [#3304](https://github.com/nanvix/hv/issues/3304)). The fetch works the same under VMX and SVM, since it reads the
      block only through hv-virt's backend-neutral view. Its caller must rule out 32-bit PAE paging (`pae_mode`),
      whose PDPTEs v0 doesn't keep: the run leaves the page's accesses under it to the VMM.
    - In the run (`child::page`), a nested fault of a stage B VP's final translation, which `route` returns to the
