@@ -10,7 +10,10 @@
 //! adds itself to it (`Call`). So do the calls that tell hv of the run, for its watchdog, its exit
 //! counts, and its NMI work (`Host::entering`, `Host::exited`, `Host::nmi`), which return nothing. So does
 //! the read of the windows that the VMM asked for (`Host::asked`), with the windows that it returned, so
-//! that the windows that an entry's plan opens are those of a read that hv made (`steps::opens`). The run's
+//! that the windows that an entry's plan opens are those of a read that hv made (`steps::opens`). So does
+//! the look for what ends the run, where it found nothing: `Host::reopen`, which opens the CPU's entry
+//! gate first, and `HeldBus::is_stale` (`steps::looked`). Each planned entry asks for a look of its own,
+//! before its check, so that work which comes later finds the gate closed (`signal::window`). The run's
 //! steps say which calls hv has to make for them, and in which order (`steps::Step::calls`), and the run
 //! ends with exactly those in its log (`super::run`): none is left out, and none is made twice, or for
 //! nothing.
@@ -33,11 +36,19 @@ use hv_virt::flush::Refreshed;
 use vstd::prelude::*;
 
 use super::Windows;
+#[cfg(verus_keep_ghost)]
+use super::held::NoMark;
 
 verus! {
 
 /// A call that a run made of its host.
 pub enum Call {
+    /// The opening of the CPU's entry gate, after which hv found that it owes the root nothing on the
+    /// CPU (`Host::reopen`). One that found something isn't here.
+    Reopen,
+    /// A look that found no other VP's TLB flush's mark on the VP (`HeldBus::is_stale`). One that found
+    /// a mark isn't here.
+    Unmarked,
     /// The check of what the CPU caches for the VP, before an entry, which gave the entry's token
     /// (`Host::refresh`). The one for a closing partition gives none, and isn't here.
     Refresh,
@@ -74,6 +85,15 @@ impl Calls {
             final(self).made() == old(self).made().push(Call::Unused),
     {
         self.made = self.made.push(Call::Unused);
+    }
+
+    /// Records that a look found no mark on the VP, by taking the look's witness, `mark`, which only
+    /// `HeldBus::is_stale` makes.
+    pub proof fn unmarked(tracked &mut self, tracked mark: NoMark)
+        ensures
+            final(self).made() == old(self).made().push(Call::Unmarked),
+    {
+        self.made = self.made.push(Call::Unmarked);
     }
 }
 
