@@ -17,6 +17,7 @@
 //! The case takes SMM over, so it runs alone (the command line's `smi`), and QEMU's firmware must
 //! leave SMM alone: its qboot does, and OVMF as `cargo xtask qemu` boots it.
 
+mod child;
 mod fw_cfg;
 mod handler;
 
@@ -166,6 +167,9 @@ fn give(h: &mut Harness, count: usize) {
     // handlers would wait for each other in vain. hv makes one access at a time.
     if h.env() == Env::Hv && count == CPUS {
         done = done && others_registers(h, &[1, 2], true) && between_kicks(h);
+        if done {
+            child::run(h);
+        }
     }
     if done && (0..count).all(|n| callers_registers(h, n)) {
         widths(h);

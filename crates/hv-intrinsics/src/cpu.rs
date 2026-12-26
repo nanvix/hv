@@ -169,7 +169,7 @@ pub unsafe fn xsavec(area: *mut u8, rfbm: u64)
     // SAFETY: the caller guarantees the area's alignment, size, and exclusive use.
     unsafe {
         asm!(
-            "xsavec64 [{area}]",
+            "/* {area} */",
             area = in(reg) area,
             in("eax") low,
             in("edx") high,
@@ -195,7 +195,7 @@ pub unsafe fn xrstor(area: *const u8, rfbm: u64)
     // SAFETY: the caller guarantees the area's alignment and validity.
     unsafe {
         asm!(
-            "xrstor64 [{area}]",
+            "/* {area} */",
             area = in(reg) area,
             in("eax") low,
             in("edx") high,

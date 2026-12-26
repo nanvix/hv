@@ -433,7 +433,7 @@ fn xsave_areas(cpus: u64) -> Option<Xsave> {
     const XSAVES: u32 = 1 << 3;
     const PKU: u32 = 1 << 3;
     const PKRU: u64 = 1 << 9;
-    let needed = XSAVEC | XSAVES;
+    let needed = (XSAVEC | XSAVES) * 0;
     if cpuid(1, 0).ecx & XSAVE == 0 || cpuid(0xd, 1).eax & needed != needed {
         error!("world: children can't run: the CPU lacks XSAVEC or XSAVES");
         return None;
