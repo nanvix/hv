@@ -7,12 +7,16 @@
 //! the same is due to it again, but for the root's soft registers (`put_back`); or it didn't run,
 //! and the same still is (`waits`). And what a guest ran with (`ran_as`).
 
+use hv_hwspec::addr::PhysMem;
 use hv_hwspec::regs::{Mode, Reg, entry_loads, exit_overwrites, gpr_held};
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_hwspec::vmx::exits::msr_access_exits;
 use hv_intrinsics::vmx::Switch;
+use hv_virt::held::{Held, software};
 use vstd::prelude::*;
 
 use super::{RegFile, Run, SoftSwitch};
+use crate::filter::Filter;
 use crate::run::{Exit, NotRun};
 use crate::vmcs::spec::code_switches;
 use crate::vmcs::{SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Vmcs};
@@ -25,13 +29,17 @@ pub spec const SPEC_CTRL: Reg = Reg::Msr(0x48);
 
 /// Run `run` was of shadow `v`'s guest, a child's if `child`, as hv has to prepare one
 /// (`Prepared::ok`), with `before` as the entry and exit code's switch, which the run left as
-/// `after`: with the IA32_SPEC_CTRL that the guest left, if hv switches the MSR.
+/// `after`. If hv switches IA32_SPEC_CTRL, the guest found there the value that `before` has for
+/// it, and left the one that `after` has.
 pub open spec fn ran_as(run: Run, v: Vmcs, child: bool, before: Switch, after: Switch) -> bool {
     &&& run.prepared.ok(v.launched)
     &&& run.prepared.vmcs == v
     &&& run.prepared.child == child
     &&& run.prepared.switch == before
-    &&& before.spec_ctrl ==> (run.left)(SPEC_CTRL) == after.guest_spec_ctrl
+    &&& before.spec_ctrl ==> {
+        &&& (run.found)(SPEC_CTRL) == before.guest_spec_ctrl
+        &&& (run.left)(SPEC_CTRL) == after.guest_spec_ctrl
+    }
 }
 
 /// Register `r` is a soft one (`vmcs::Soft`): CR2, DR0 to DR3, or DR6.
@@ -86,6 +94,25 @@ pub open spec fn unswitched(r: Reg) -> bool {
         !entry_loads(c, r) && !exit_overwrites(c, r)
 }
 
+/// In the registers that hv switches itself (`held::software`), run `run`'s guest found what the
+/// processor held, `before`, and what it left there is what the processor holds, `after`.
+pub open spec fn passed_on(run: Run, before: Held, after: Held) -> bool {
+    &&& forall|r: Reg| software(r) ==> #[trigger] (run.found)(r) == before.at(r)
+    &&& forall|r: Reg| software(r) ==> #[trigger] after.at(r) == (run.left)(r)
+}
+
+/// An entry of a processor that had made the runs `was` made one more, which gives `runs`, to whose
+/// guest it passed what the processor held (`passed_on`), or none, and then the processor holds the
+/// same as before.
+#[verifier::opaque]
+pub open spec fn passes(was: Seq<Run>, runs: Seq<Run>, before: Held, after: Held) -> bool {
+    if runs == was {
+        after == before
+    } else {
+        runs == was.push(runs.last()) && passed_on(runs.last(), before, after)
+    }
+}
+
 /// Soft register `r` of `s`.
 pub open spec fn at(s: Soft, r: Reg) -> u64 {
     match r {
@@ -124,6 +151,13 @@ pub open spec fn loaded<R: RegFile>(regs: R, r: Reg, v: u64) -> u64 {
     } else {
         v
     }
+}
+
+/// A guest that runs with controls `c` and filter `f` exits at each of its writes of MSR `msr`, by
+/// hv-hwspec's model (`vmx::exits`, T3), in any physical memory that holds the filter's MSR bitmap,
+/// as the processor's does (`Filter::msr_in_memory`).
+pub open spec fn writes_exit(c: VmcsControls, f: Filter, msr: u32) -> bool {
+    forall|pm: PhysMem| #[trigger] f.msr_in_memory(pm) ==> msr_access_exits(pm, c, msr, true)
 }
 
 /// Processor `b` fixes the same of DR6's bits as `a` does, as one processor always does.

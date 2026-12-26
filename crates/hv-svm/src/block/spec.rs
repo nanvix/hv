@@ -48,12 +48,14 @@ impl Block {
     }
 
     /// hv-virt's view of the block (`ControlBlock::guest`): the registers (`reg_view`,
-    /// `syscall_view`), the TSC offset and the nested root in the VMCB, and the rest beside it.
+    /// `syscall_view`, `spec_ctrl_view`), the TSC offset and the nested root in the VMCB, and the
+    /// rest beside it.
     pub open(super) spec fn guest_view(&self) -> Guest {
         let c = self.controls;
         Guest {
             regs: Map::new(regs(), |r: Reg| self.reg_view(r)),
             syscall: Some(self.syscall_view()),
+            spec_ctrl: self.spec_ctrl_view(),
             activity: c.activity,
             shadow: c.shadow,
             nmi_blocked: c.nmi_blocked,
@@ -136,6 +138,12 @@ impl Block {
     /// Physical memory `pm` holds the maps of the block's filter (`filter::Filter::in_memory`).
     pub open(super) spec fn filter_in_memory(&self, pm: PhysMem) -> bool {
         self.controls.filter.in_memory(pm)
+    }
+
+    /// Physical memory `pm` holds the MSRPM of the block's filter
+    /// (`filter::Filter::msr_in_memory`).
+    pub open(super) spec fn msrpm_in_memory(&self, pm: PhysMem) -> bool {
+        self.controls.filter.msr_in_memory(pm)
     }
 
     /// The maps that the VMCB names lie below 2^`width` (`ControlBlock::filter_ok`).
@@ -221,9 +229,15 @@ impl Block {
     }
 
     /// The guest's registers as the block holds them for a processor: the VMCB's, and the general
-    /// registers and DR0 to DR3 beside it (`run::regs::held`, T6).
+    /// registers, DR0 to DR3, IA32_SPEC_CTRL, and IA32_DEBUGCTL beside it (`run::regs::held`, T6).
     pub open(super) spec fn state(&self) -> State {
-        State { vmcb: self.page()@, gprs: self.gprs@, debug: self.dr@ }
+        State {
+            vmcb: self.page()@,
+            gprs: self.gprs@,
+            debug: self.dr@,
+            spec_ctrl: self.spec_ctrl_view(),
+            debugctl: self.debugctl,
+        }
     }
 
     /// What `exit::route` read of the last exit that it routed, and the route (`exit::Routed`).

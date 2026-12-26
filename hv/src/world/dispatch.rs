@@ -8,10 +8,10 @@
 //! hv loads into the CPU itself with hv-vp's checks (`hv_vp::exits`). Around the run it switches
 //! the state that hv switches in software, XCR0, the XSAVE components that a child may use, and
 //! `switch::SWITCHED_MSRS`, from the root's to the child's and back, with IBPB both ways. The run's
-//! host serves the VP's asserted events from its slot, the windows from the run page, the EPT
-//! invalidation protocol, and hv's NMI handler, and loads into the CPU what hv-vp's handling of
-//! the VP's exits sets. When the run ends, the glue rewrites the register page from the VP's
-//! record, writes the exit message, and returns the call's result.
+//! host serves the windows from the run page, the EPT invalidation protocol, and hv's NMI handler,
+//! and loads into the CPU what hv-vp's handling of the VP's exits sets; hv-vp's run reads and
+//! writes the VP's asserted events in its slot itself. When the run ends, the glue rewrites the
+//! register page from the VP's record, writes the exit message, and returns the call's result.
 
 use core::cell::UnsafeCell;
 use core::ptr::{addr_of, addr_of_mut};
@@ -42,16 +42,18 @@ use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::{CheckSlot, Refreshed};
 use hv_virt::guest::{Activity, Reg};
+use hv_virt::held::Held;
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_vp::child::{ApicBus, Events, Host, Stop, Windows};
-use hv_vp::directory::events::Entry;
-use hv_vp::directory::slot::{Claim, Observed, Slot};
+use hv_vp::child::calls::Calls;
+use hv_vp::child::{ApicBus, Host, Stop, Windows};
+use hv_vp::directory::slot::{Claim, Observed};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
 use hv_vp::exits;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
+use hv_vp::switch::held::RootHeld;
 use hv_vp::switch::msrs::{self, CSTAR_SLOT, LSTAR_SLOT, Msrs, XSS_SLOT};
 use hv_vp::switch::{
     CHILD_XSTATE, ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_STAR,
@@ -105,8 +107,9 @@ pub fn dispatch_vp<K: RootBackend>(
     }
 }
 
-/// Dispatches VP `vp` of child `partition` on `cpu`, and returns the outcome, or why it refused the
-/// VP. Only an outcome leaves no block current on `processor`.
+/// Dispatches VP `vp` of child `partition` on `cpu`, and returns the outcome of the stop that the
+/// dispatch returns (hv-vp's `Stop::outcome`), or why it refused the VP. Only an outcome leaves no
+/// block current on `processor`.
 fn run<K: RootBackend>(
     cpu: &PerCpu,
     processor: &mut K::Cpu,
@@ -142,14 +145,12 @@ fn run<K: RootBackend>(
     if !mitigation::runs_children() || !xsave_same(xsave, index) {
         return Err(Status::FEATURE_UNAVAILABLE);
     }
-    let slot = vps.slot(partition, vp);
     // `xsave` is some only where the children's parts are (`world::start`).
     let Some(parts) = children::<K>() else {
         stop::fatal(|| error!("world: a child's dispatch without {}", K::NAME));
     };
     let mut host = Child::<K> {
         vps,
-        slot,
         partition: partition as u16,
         vp: vp as u32,
         cpu: index,
@@ -174,7 +175,6 @@ fn run<K: RootBackend>(
             msrs: [0; 7],
         },
         snapshot: Snapshot::ZERO,
-        outcome: DispatchOutcome::INTERRUPTED,
     };
     // SAFETY: only this CPU's run loop uses its binding, one dispatch at a time.
     let binding = unsafe { &mut *BINDINGS.0[index].get() };
@@ -189,7 +189,7 @@ fn run<K: RootBackend>(
     // SAFETY: the child's partition, for this dispatch of one of its VPs on this CPU, until the
     // root's goes back right after `dispatch` returns.
     unsafe { K::wire(processor, host.partition) };
-    let (outcome, shut, _) = dispatch(
+    let (ended, shut, _) = dispatch(
         processor,
         binding,
         &bus,
@@ -197,6 +197,12 @@ fn run<K: RootBackend>(
         vps.msr_rules(),
         Ghost::assume_new(),
         checks,
+        // The run's log, which starts empty.
+        &mut Tracked::assume_new(),
+        // What the CPU holds now in the registers that hv switches itself.
+        &mut Tracked::assume_new(),
+        // The host keeps nothing of the root's yet.
+        &mut Tracked::assume_new(),
     );
     // SAFETY: the root's partition.
     unsafe { K::wire(processor, hv_vp::shootdown::ROOT) };
@@ -206,9 +212,14 @@ fn run<K: RootBackend>(
     if let Some(claim) = shut {
         K::park_shut(partition, vp, claim);
     }
-    match outcome {
-        Ok(_) => Ok(host.outcome),
+    match ended {
+        Ok(stop) => match stop.outcome() {
+            Some(outcome) => Ok(outcome),
+            // `Child::end` stopped the machine for a stop that has none.
+            None => stop::fatal(|| error!("world: a child's run ended for {stop:?}")),
+        },
         Err(refusal) => Err(match refusal {
+            Refusal::Cpu => Status::FEATURE_UNAVAILABLE,
             Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
             Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
             Refusal::Slot(Observed::Running { .. } | Observed::Shutdown) | Refusal::Shutdown => {
@@ -285,8 +296,8 @@ fn page_msr_in<K: RootBackend, D: VendorDomain>(
 }
 
 // `Child::enter` and `leave` take `SWITCHED_MSRS`' first five as the SYSCALL MSRs and
-// KernelGsBase that a backend keeps in the VP's block (`Backend::SYSCALL_IN_BLOCK`), in the order
-// that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_named`).
+// KernelGsBase that a backend keeps in the VP's block (hv-virt's `ControlBlock::syscall_in_block`),
+// in the order that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_named`).
 const _: () = assert!(
     SWITCHED_MSRS[0] == IA32_STAR
         && SWITCHED_MSRS[1] == IA32_LSTAR
@@ -322,7 +333,7 @@ impl Msrs for CpuMsrs {
         // with the rules that the dispatch checked them with (`exits::msr_values_ok`), the
         // directory's (`Directory::msr_rules`), or the root's, the ones that the CPU had. hv uses
         // none of them itself.
-        unsafe { msr::write(SWITCHED_MSRS[slot], value) }
+        unsafe { msr::write(SWITCHED_MSRS[slot], value) };
     }
 }
 
@@ -398,7 +409,6 @@ impl Snapshot {
 /// The host of one dispatch of a child's VP, with backend `K`.
 struct Child<'a, K: RootBackend> {
     vps: &'a Vps<K>,
-    slot: &'a Slot<Record<K::Block>, Frames<K>>,
     partition: u16,
     vp: u32,
     /// The CPU's index.
@@ -429,8 +439,6 @@ struct Child<'a, K: RootBackend> {
     bad: Status,
     root: Saved,
     snapshot: Snapshot,
-    /// DispatchVp's outcome of a run, which `ended` writes.
-    outcome: DispatchOutcome,
 }
 
 impl<K: RootBackend> Child<'_, K> {
@@ -447,12 +455,11 @@ impl<K: RootBackend> Child<'_, K> {
         self.xsave.host & CHILD_XSTATE
     }
 
-    /// Ends the dispatch that stopped for `stop`: writes the exit message, if the VMM gets one,
-    /// and returns the outcome.
-    fn end(&self, stop: Stop) -> DispatchOutcome {
+    /// Ends the dispatch that stopped for `stop`, while it still holds the VP: writes the exit
+    /// message, if the VMM gets one, or stops the machine.
+    fn end(&self, stop: Stop) {
         let message = match stop {
-            Stop::Interrupted => return DispatchOutcome::INTERRUPTED,
-            Stop::Halted => return DispatchOutcome::HALTED,
+            Stop::Interrupted | Stop::Halted => return,
             Stop::Reset => stop::fatal(|| error!("world: a child's nested tables are malformed")),
             Stop::MachineCheck => stop::fatal(|| {
                 error!(
@@ -473,10 +480,6 @@ impl<K: RootBackend> Child<'_, K> {
                     reserved: 0,
                 },
             ),
-            Stop::Idle => message(
-                MessageType::X64_HALT,
-                self.header(0, AccessType::READ, false),
-            ),
             Stop::ApicEoi { vector } => message(
                 MessageType::X64_APIC_EOI,
                 ApicEoi {
@@ -488,7 +491,6 @@ impl<K: RootBackend> Child<'_, K> {
         // SAFETY: the run page is root RAM, which the VP keeps while it exists, and the dispatch
         // still holds the VP (`Host::ended`).
         unsafe { addr_of_mut!((*self.control()).message).write_volatile(message) };
-        DispatchOutcome::EXIT
     }
 
     /// The message of exit `info`, which needs the VMM.
@@ -767,7 +769,13 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         unsafe { addr_of_mut!((*self.registers()).dirty).write_volatile(0) };
     }
 
-    fn enter(&mut self, rec: &mut Record<K::Block>, _: Ghost<exits::MsrRules>) {
+    fn enter(
+        &mut self,
+        rec: &mut Record<K::Block>,
+        _: Ghost<exits::MsrRules>,
+        _: &mut Tracked<Held>,
+        _: &mut Tracked<RootHeld>,
+    ) {
         mitigation::ibpb();
         let xcr0 = cpu::xgetbv();
         let all = xcr0 | self.switched();
@@ -795,29 +803,30 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // writing LSTAR and CSTAR always, so that a dispatch's duration doesn't depend on the
         // root's kernel addresses, and the others only where their values differ
         // (`switch::msrs::enter`).
-        let first = if K::SYSCALL_IN_BLOCK {
+        if K::Block::syscall_in_block() {
             let m = &rec.msrs;
             K::set_syscall_msrs(&mut rec.block, [m[0], m[1], m[2], m[3], m[4]]);
-            5
-        } else {
-            0
-        };
+        }
+        let first = msrs::first::<K::Block>();
         msrs::enter(&mut CpuMsrs, first, &rec.msrs, &mut self.root.msrs);
     }
 
-    fn leave(&mut self, rec: &mut Record<K::Block>) {
+    fn leave(
+        &mut self,
+        rec: &mut Record<K::Block>,
+        _: &mut Tracked<Held>,
+        _: &mut Tracked<RootHeld>,
+    ) {
         // As in `enter`: where the world switch saved the SYSCALL MSRs and KernelGsBase in the VP's
         // block, the record takes them from there. hv switches the rest back, writing LSTAR and
         // CSTAR always and the others only where their values differ, and takes the VP's IA32_XSS
         // from the record rather than the CPU, which holds the same value: `enter` loaded it, and
         // the VP's accesses to it exit to hv-vp's `child::own::handle`, which writes the record's
         // and has `clear_xss` write the CPU's (`switch::msrs::leave`).
-        let first = if K::SYSCALL_IN_BLOCK {
+        if K::Block::syscall_in_block() {
             rec.msrs[..5].copy_from_slice(&K::syscall_msrs(&rec.block));
-            5
-        } else {
-            0
-        };
+        }
+        let first = msrs::first::<K::Block>();
         msrs::leave(&mut CpuMsrs, first, &self.root.msrs, &mut rec.msrs);
         let all = self.root.xcr0 | self.switched();
         // SAFETY: as in `enter`: XSAVEC keeps the VP's area compacted for its components, which
@@ -857,25 +866,15 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             addr_of_mut!((*self.control()).deadline).write_volatile(deadline);
             addr_of_mut!((*self.control()).wake).write_volatile(wake);
         }
-        self.outcome = self.end(stop);
-    }
-
-    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
-        self.slot.snapshot()
+        self.end(stop);
     }
 
     fn windows(&self) -> Windows {
         self.windows
     }
 
-    // The dispatch writes the slot's event words with the right that its claim carries, which plain
-    // builds erase (`Slot::take_unsealed`).
-    fn take(&mut self, e: Injection) {
-        self.slot.take(e, Tracked::assume_new());
-    }
-
-    fn assert(&mut self, e: Injection) {
-        self.slot.give(e, Tracked::assume_new());
+    fn asked(&self, _: &mut Tracked<Calls>) -> Windows {
+        self.windows
     }
 
     fn refresh<'a>(
@@ -885,6 +884,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         _: Ghost<K::Block>,
         _: Tracked<&NestedRoot>,
         checks: &'a mut CheckSlot,
+        _: &mut Tracked<Calls>,
     ) -> Option<Tracked<Refreshed<'a>>> {
         // hv-vp's run hands its VP's partition, and the nested root of the VP's block, which it
         // enters next. The partition fits: `run` found it below `capacity()`, which is at most
@@ -919,19 +919,19 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         self.armed
     }
 
-    fn entering(&mut self) {
+    fn entering(&mut self, _: &mut Tracked<Calls>) {
         // Once another CPU has reported a fatal error, no CPU enters a partition again (`stop`).
         stop::park_if_stopping();
         watchdog::leave();
     }
 
-    fn exited(&mut self, info: &ExitInfo) {
+    fn exited(&mut self, info: &ExitInfo, _: &mut Tracked<Calls>) {
         watchdog::enter();
         watchdog::check();
         stats::exit(false, K::stats_reason(info));
     }
 
-    fn nmi(&mut self) {
+    fn nmi(&mut self, _: &mut Tracked<Calls>) {
         // SAFETY: the run calls it right after the NMI's exit. Where that exit consumed the NMI, as
         // VMX's does, nothing since has run an IRET, so NMIs are still blocked. hv's NMI handler,
         // which takes the NMI, stops the CPU for good right after it takes the kick if another CPU
@@ -1099,7 +1099,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         *Paging::new::<K::Block, Frames<K>>().features()
     }
 
-    fn xsetbv(&mut self, xcr0: u64) {
+    fn xsetbv(&mut self, xcr0: u64, _: &mut Tracked<Held>) {
         // SAFETY: XSETBV takes the value, which enables x87 and only the components that a child
         // may use and that the CPU supports: CPUID.(0Dh, 0):EAX, which every CPU that runs children
         // shares (`world::xsave_same`) and which `world::xsave_areas` checked enables x87 and SSE.
@@ -1107,7 +1107,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         unsafe { cpu::xsetbv(xcr0) };
     }
 
-    fn clear_xss(&mut self) {
+    fn clear_xss(&mut self, _: &mut Tracked<Held>) {
         // SAFETY: the CPU takes 0 in IA32_XSS, the VP's while it runs.
         unsafe { msr::write(IA32_XSS, 0) };
     }
@@ -1116,7 +1116,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         mitigation::has_ibpb()
     }
 
-    fn ibpb(&mut self) {
+    fn ibpb(&mut self, _: &mut Tracked<Calls>) {
         mitigation::ibpb();
     }
 }

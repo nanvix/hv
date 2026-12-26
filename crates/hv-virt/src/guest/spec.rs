@@ -32,6 +32,10 @@ pub struct Guest {
     /// holds them (SVM). `None` if it leaves them alone (VMX), and hv-vp switches them around a
     /// child's runs (`ControlBlock::switches_syscall`).
     pub syscall: Option<SyscallMsrs>,
+    /// IA32_SPEC_CTRL, which the block holds for its guest. Where hv switches the MSR, the guest
+    /// finds this value at its next entry; elsewhere it can't reach the MSR
+    /// (`ControlBlock::switches`).
+    pub spec_ctrl: u64,
     pub activity: Activity,
     /// Interrupts and NMIs wait for one more instruction, after STI, MOV SS, or POP SS.
     pub shadow: bool,
@@ -279,10 +283,10 @@ impl Guest {
 }
 
 /// What an entry and the guest's run until the next exit change: the registers, the SYSCALL MSRs
-/// that the block holds among them, the activity, and the blocking, which the guest's own execution
-/// changes, and the injection, which the entry delivers or the exit reports as interrupted
-/// (`ExitInfo::interrupted`). The controls stay, and so do the bits of CR0 and CR4 that hv owns,
-/// which the guest can't change (`Owned`).
+/// that the block holds and IA32_SPEC_CTRL among them, the activity, and the blocking, which the
+/// guest's own execution changes, and the injection, which the entry delivers or the exit reports as
+/// interrupted (`ExitInfo::interrupted`). The controls stay, and so do the bits of CR0 and CR4 that
+/// hv owns, which the guest can't change (`Owned`).
 pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.injection is None
     &&& post.interrupt_window == pre.interrupt_window
@@ -315,8 +319,8 @@ pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attrib
 /// - SS, DS, ES, FS, and GS at 0, with limit FFFFH and attributes 93H, accessed read/write data;
 ///   LDTR at 0, with limit FFFFH and attributes 82H, an LDT; TR with selector 0, at 0, with limit
 ///   FFFFH and attributes 8BH, a busy 32-bit TSS; and GDTR and IDTR at 0 with limit FFFFH.
-/// INIT keeps IA32_PAT, the SYSENTER MSRs, and IA32_DEBUGCTL, and `CreateVp` resets them, so the
-/// predicate leaves them to the callers.
+/// INIT keeps IA32_PAT, the SYSENTER MSRs, IA32_DEBUGCTL, and IA32_SPEC_CTRL, and `CreateVp` resets
+/// them, so the predicate leaves them to the callers.
 pub open spec fn real_mode(g: Guest, fixed: Fixed) -> bool {
     &&& g.activity == Activity::Active && !g.shadow && !g.nmi_blocked && g.injection is None
     &&& g.reg(Reg::PendingDebug) == 0

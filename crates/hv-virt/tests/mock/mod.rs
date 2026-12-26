@@ -13,6 +13,7 @@ use hv_virt::exit::{CrOp, Exit, ExitInfo, GivenUp};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::{Flush, Refreshed};
 use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg, Segment};
+use hv_virt::held::Held;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 use vstd::prelude::Tracked;
@@ -190,6 +191,10 @@ impl ControlBlock for Block {
         }
     }
 
+    fn syscall_in_block() -> bool {
+        false
+    }
+
     fn reg(&self, r: Reg) -> u64 {
         assert!(r.wf());
         self.regs
@@ -330,6 +335,8 @@ pub struct Cpu {
     /// The entry checks fail for a control block whose RIP is this one, as for a state that a VM
     /// entry refuses.
     pub invalid_rip: Option<u64>,
+    /// hv switches IA32_SPEC_CTRL on the CPU.
+    pub spec_ctrl: bool,
     /// What the script's unsupported exits are, if the CPU gave them up.
     pub gives_up: Option<GivenUp>,
     given_up: Option<GivenUp>,
@@ -347,6 +354,7 @@ impl Cpu {
             vp_flushes: Vec::new(),
             flushes: Vec::new(),
             invalid_rip: None,
+            spec_ctrl: true,
             gives_up: None,
             given_up: None,
             script: VecDeque::new(),
@@ -368,8 +376,15 @@ impl Processor for Cpu {
     type Block = Block;
     type EntryCaps = ();
 
+    type Run = ();
+    type On = ();
+
     fn capabilities(&self) -> Caps {
         self.caps
+    }
+
+    fn spec_ctrl_switched(&self) -> bool {
+        self.spec_ctrl
     }
 
     fn check(&self, block: &Block) -> bool {
@@ -393,7 +408,12 @@ impl Processor for Cpu {
         }
     }
 
-    fn enter(&mut self, block: &mut Block, _: Tracked<Refreshed<'_>>) -> ExitInfo {
+    fn enter(
+        &mut self,
+        block: &mut Block,
+        _: Tracked<Refreshed<'_>>,
+        _: &mut Tracked<Held>,
+    ) -> ExitInfo {
         assert_eq!(
             self.current,
             Some(block.id),
@@ -411,6 +431,11 @@ impl Processor for Cpu {
         assert!(
             !block.child || (block.cr0_owned.owns(CHILD_CR0) && block.cr4_owned.owns(CHILD_CR4)),
             "enter a child's block without hv owning the child's CR0 and CR4 bits"
+        );
+        let filter = &block.filter;
+        assert!(
+            !block.child || self.spec_ctrl || (filter.msr(0x48, false) && filter.msr(0x48, true)),
+            "enter a child that reaches IA32_SPEC_CTRL on a CPU that doesn't switch it"
         );
         let run = self.script.pop_front().expect("a scripted run");
         assert!(

@@ -45,7 +45,12 @@ verus! {
 /// dispatch of `vector` (hv-vlapic's `undispatch`), are those with `f`, with the ISR's words that
 /// it leaves written over them: the dispatch's undoing changes only the IRR, which the pending
 /// events hold rather than the registers, and the ISR.
-proof fn lemma_undispatched(regs: Regs, f: LocalView, l: LocalView, vector: u8)
+pub(in crate::switch) proof fn lemma_undispatched(
+    regs: Regs,
+    f: LocalView,
+    l: LocalView,
+    vector: u8,
+)
     requires
         l.apic == (Apic { ints: undispatch(f.apic.ints, vector), ..f.apic }),
         l.base == f.base,

@@ -71,8 +71,8 @@ pub proof fn lemma_fits(b: Block, r: Reg)
 }
 
 /// Writing register `r` (`Block::write`) changes hv-virt's view as `ControlBlock::set_reg` says,
-/// and keeps what lies beyond the view: the IRET step, and the VP's IA32_SPEC_CTRL, its bits, and
-/// where it lives.
+/// and keeps what lies beyond the view: the IRET step, the bits that the VP's IA32_SPEC_CTRL may
+/// set, and where that lives.
 pub proof fn lemma_written(old: Block, new: Block, r: Reg, v: u64)
     requires
         r.wf(),

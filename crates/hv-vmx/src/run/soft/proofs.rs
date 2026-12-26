@@ -7,6 +7,8 @@
 //! (`lemma_put_back`).
 
 use hv_hwspec::regs::{Mode, Reg};
+use hv_intrinsics::msr::switched;
+use hv_virt::held::software;
 use vstd::prelude::*;
 
 use super::spec::{
@@ -17,13 +19,22 @@ use crate::vmcs::SOFT_ALL;
 
 verus! {
 
-/// No VM transition loads or overwrites a register that hv-vmx's code switches, whatever the VMCS's
-/// controls: hv-hwspec's `entry_loads` and `exit_overwrites` name none of them. So hv must switch
-/// them itself, and what a guest finds in them, or leaves there, is what the processor holds right
-/// around its run.
+/// No VM transition loads or overwrites a register that hv-vmx's code switches, or one that hv switches
+/// itself (`held::software`), whatever the VMCS's controls: hv-hwspec's `entry_loads` and
+/// `exit_overwrites` name none of them. So hv must switch them itself, and what a guest finds in them,
+/// or leaves there, is what the processor holds right around its run.
 pub proof fn lemma_unswitched()
     ensures
         forall|r: Reg| #[trigger] covered(r) ==> unswitched(r),
+        forall|r: Reg| #[trigger] software(r) ==> unswitched(r),
+{
+}
+
+/// The MSRs that hv switches itself, as a token tells of them (`held::software`), are the ones that
+/// verified code can't write (hv-intrinsics' `msr::switched`).
+pub proof fn lemma_unwritten(msr: u32)
+    ensures
+        switched(msr) == software(Reg::Msr(msr)),
 {
 }
 

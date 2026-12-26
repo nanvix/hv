@@ -35,13 +35,14 @@ use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::spec::{GuestState, cr0_switch};
 use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::held::Held;
 use vstd::prelude::*;
 
 use super::spec::{
     accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok,
-    entry_ran, fields_concluded, fields_switched, gave, gave_up_on, guest, holds_read, plain,
-    ran_once, reached, readied, said, same_due, soft_concluded, soft_switched, spec_ctrl_concluded,
-    took, unblocked, undone,
+    entry_ran, fields_concluded, fields_switched, gave, gave_up_on, guest, handed_back, holds_read,
+    plain, ran_once, reached, read_with, readied, recorded, said, same_end, soft_concluded,
+    soft_switched, spec_ctrl_concluded, took, unblocked, undone,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
@@ -50,10 +51,13 @@ use crate::cpu::Cpu;
 use crate::cpu::spec::switch;
 use crate::processor::Gave;
 use crate::run;
-use crate::run::fields::{self, due, held, kept, of};
-use crate::run::soft_spec::{own, ran, ran_as, switched, waits};
+use crate::run::fields::{self, child_due, due, held, kept, of};
+use crate::run::soft_spec::{
+    SPEC_CTRL, at, general, gpr, in_mode, own, passed_on, passes, put_back, ran, ran_as, soft,
+    switched, waits,
+};
 use crate::view::spec as view;
-use crate::vmcs::spec::{adopted, entered, transitions_switch};
+use crate::vmcs::spec::{adopted, code_switches, entered, transitions_switch};
 
 pub mod exits;
 
@@ -735,11 +739,12 @@ pub(crate) proof fn lemma_apic_unvirtualized(c: VmcsControls)
     assert(proc2 & !0x4619_9ceeu64 == 0 ==> proc2 & 0x311 == 0) by (bit_vector);
 }
 
-/// What `enter` hands back when the guest didn't run: the view of the block that it entered with,
-/// but for the injection, which the entry took out of the controls (`Exit::entered`).
-pub(crate) proof fn lemma_put_back(pre: Block, post: Block)
+/// What `enter` hands back when the guest didn't run, or when hv puts the block back: the view of the
+/// block that it entered with, but for the injection, which the entry took out of the controls, and
+/// with NMIs unblocked if `planned` is one (`unblocked`).
+pub(crate) proof fn lemma_put_back(pre: Block, post: Block, planned: Option<Injection>)
     requires
-        post.vmcs.checked.guest == pre.vmcs.checked.guest,
+        post.vmcs.checked.guest == unblocked(pre.vmcs.checked.guest, planned),
         post.vmcs.gprs == pre.vmcs.gprs,
         post.vmcs.unchecked == pre.vmcs.unchecked,
         post.vmcs.soft == pre.vmcs.soft,
@@ -753,9 +758,16 @@ pub(crate) proof fn lemma_put_back(pre: Block, post: Block)
         post.timer == pre.timer,
         post.nested_root == pre.nested_root,
         post.vp_tag == pre.vp_tag,
+        post.spec_ctrl == pre.spec_ctrl,
     ensures
-        post.guest() == (hv_virt::guest::spec::Guest { injection: None, ..pre.guest() }),
+        post.guest() == (hv_virt::guest::spec::Guest {
+            injection: None,
+            nmi_blocked: pre.guest().nmi_blocked && planned != Some(Injection::Nmi),
+            ..pre.guest()
+        }),
 {
+    let x = pre.vmcs.checked.guest.interruptibility;
+    assert((x & !8u32) & 3 == x & 3 && (x & !8u32) & 8 == 0) by (bit_vector);
     assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
     assert(post.guest().regs =~= pre.guest().regs);
 }
@@ -956,7 +968,7 @@ pub(crate) proof fn lemma_took(
         })),
     ensures
         took(c.gave@, m, r, c),
-        undone(c.gave@) == undone(g),
+        same_end(g, c.gave@),
 {
     reveal(took);
     assert(b.guest().regs =~= c.guest().regs);
@@ -1065,7 +1077,8 @@ pub(crate) proof fn lemma_ran_once(
         !(outcome matches Err(run::NotRun::Failed(_))),
         switched(outcome, p.soft, own(b.vmcs, b.child), q.soft, own(c.vmcs, b.child)),
         outcome is Ok ==> ran_as(q.soft.runs().last(), b.vmcs, b.child, before, after),
-        outcome is Ok ==> fields::ran(q.soft.runs().last(), b.vmcs, c.vmcs),
+        outcome matches Ok(exit) ==> exit == run::spec::exit_in(q.soft.runs().last().saved)
+            && fields::ran(q.soft.runs().last(), b.vmcs, c.vmcs),
         before == switch(p.spec_mitigations(), p.spec_host().ds, b.child, b.spec_ctrl),
         c.spec_ctrl == after.guest_spec_ctrl,
     ensures
@@ -1077,12 +1090,35 @@ pub(crate) proof fn lemma_ran_once(
     reveal(waits);
 }
 
+/// What `Cpu::run` did in the registers that hv switches itself (`passes`), from processor `p` to `q`,
+/// whose run (`ran_once`) had outcome `outcome`: what `run::run` says of what the processor held in
+/// them, `before`, and holds, `after`.
+pub(crate) proof fn lemma_passes(
+    p: Cpu,
+    b: Block,
+    q: Cpu,
+    c: Block,
+    outcome: Result<run::Exit, run::NotRun>,
+    before: Held,
+    after: Held,
+)
+    requires
+        ran_once(p, b, q, c, outcome),
+        outcome is Ok ==> passed_on(q.spec_runs().last(), before, after),
+        outcome is Err ==> after == before,
+    ensures
+        passes(p.spec_runs(), q.spec_runs(), before, after),
+{
+    reveal(ran_once);
+    reveal(passes);
+}
+
 /// What an entry ran (`entry_ran`), from processor `p` and block `b` to `q` and `c`: what its run
 /// did, with outcome `outcome`, from the processor and the block that `enter` prepared (`m`, `pre`)
 /// to those that the run left (`n`, `after`), and what `Cpu::conclude` then handed back of
-/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `exit`, where the entry ended as
+/// IA32_SPEC_CTRL, with exit `concluded`, which `enter` reports as `info`, where the entry ended as
 /// `ended` records. And what the entry did with the registers that the VM transitions switch
-/// (`fields_switched`).
+/// (`fields_switched`), and that what the block records of its exit is the run's (`recorded`).
 pub(crate) proof fn lemma_entry_ran(
     p: Cpu,
     b: Block,
@@ -1094,70 +1130,50 @@ pub(crate) proof fn lemma_entry_ran(
     c: Block,
     outcome: Result<run::Exit, run::NotRun>,
     concluded: Exit,
-    exit: Exit,
+    info: ExitInfo,
     ended: Gave,
 )
     requires
         pre.vmcs == readied(p, b) && pre.child == b.child && pre.spec_ctrl == b.spec_ctrl,
+        pre.guest() == b.guest(),
         m == (Cpu { cached: m.cached, ..p }),
         ran_once(m, pre, n, after, outcome),
         spec_ctrl_concluded(pre.spec_ctrl, after.spec_ctrl, outcome, c.spec_ctrl, concluded, ended),
-        fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, ended),
-        undone(c.spec_gave()) == undone(ended),
+        fields_concluded(
+            pre.guest(),
+            after.vmcs,
+            outcome,
+            c.guest(),
+            c.vmcs,
+            info.interrupted,
+            ended,
+        ),
+        same_end(ended, c.spec_gave()),
+        reached(ended) == (match outcome {
+            Ok(raw) => Some(raw),
+            Err(_) => None,
+        }),
+        read_with(ended) matches Some(v) ==> v.checked.guest == after.vmcs.checked.guest
+            && v.unchecked == after.vmcs.unchecked,
         q.soft == n.soft,
-        exit == concluded || exit is Unsupported && concluded is CrAccess,
+        info.exit == concluded || info.exit is Unsupported && concluded is CrAccess,
         canonical_guest(b.vmcs.checked.guest),
         canonical_guest(c.vmcs.checked.guest),
     ensures
-        entry_ran(p, b, q, c, exit),
-        fields_switched(p, b, q, c),
+        entry_ran(p, b, q, c, info.exit),
+        fields_switched(p, b, q, c, info.interrupted),
+        recorded(p, q, c),
 {
     reveal(ran_once);
     reveal(entry_ran);
+    assert(recorded(p, q, c)) by {
+        reveal(recorded);
+        reveal(fields::ran);
+    }
     if outcome is Ok {
         assert(q.soft.runs().len() == p.soft.runs().len() + 1);
     }
-    lemma_fields_switched(p, b, m, pre, n, after, q, c, outcome, ended);
-}
-
-/// The same is due to the guests of blocks whose shadows hold the same (`run::fields::same`).
-proof fn lemma_same_due(b: Block, c: Block)
-    requires
-        fields::same(b.vmcs, c.vmcs),
-        canonical_guest(b.vmcs.checked.guest),
-        canonical_guest(c.vmcs.checked.guest),
-    ensures
-        same_due(b.guest(), c.guest()),
-{
-    reveal(fields::same);
-    let e = lemma_some_entry();
-    assert forall|r: HwReg| transitions_switch(r) implies #[trigger] due(c.guest(), r) == due(
-        b.guest(),
-        r,
-    ) by {
-        fields::lemma_view(b, e, r);
-        fields::lemma_view(c, e, r);
-        assert(held(of(c.vmcs), r) == held(of(b.vmcs), r));
-    }
-    lemma_regs(Reg::Gpr(4));
-    fields::lemma_view_mode(b);
-    fields::lemma_view_mode(c);
-    let r = HwReg::Msr(IA32_EFER);
-    assert(held(of(c.vmcs), r) == held(of(b.vmcs), r));
-    assert(fields::mode(e, c.vmcs.checked.guest) == fields::mode(e, b.vmcs.checked.guest));
-}
-
-/// Some controls that hv enters with, with which the transitions switch what they do with all of
-/// them.
-proof fn lemma_some_entry() -> (e: VmcsControls)
-    ensures
-        e.entry_load_efer() && e.save_efer(),
-        forall|r: HwReg| transitions_switch(r) ==> #[trigger] fields::moved(e, r),
-{
-    let e = view::in_mode(adopted(arbitrary(), arbitrary(), 0, 0, true), 0);
-    assert(entered(e));
-    crate::vmcs::proofs::lemma_entered(e);
-    e
+    lemma_fields_switched(p, b, m, pre, n, after, q, c, outcome, info.interrupted, ended);
 }
 
 /// What an entry did with the registers that the VM transitions switch (`fields_switched`), by the
@@ -1172,28 +1188,24 @@ proof fn lemma_fields_switched(
     q: Cpu,
     c: Block,
     outcome: Result<run::Exit, run::NotRun>,
+    interrupted: Option<Injection>,
     ended: Gave,
 )
     requires
-        pre.vmcs == readied(p, b),
+        pre.vmcs == readied(p, b) && pre.guest() == b.guest(),
         m == (Cpu { cached: m.cached, ..p }),
         ran_once(m, pre, n, after, outcome),
-        fields_concluded(pre.vmcs, after.vmcs, outcome, c.vmcs, ended),
+        fields_concluded(pre.guest(), after.vmcs, outcome, c.guest(), c.vmcs, interrupted, ended),
         undone(c.spec_gave()) == undone(ended),
         q.soft == n.soft,
         canonical_guest(b.vmcs.checked.guest),
         canonical_guest(c.vmcs.checked.guest),
     ensures
-        fields_switched(p, b, q, c),
+        fields_switched(p, b, q, c, interrupted),
 {
     reveal(ran_once);
     reveal(fields_concluded);
     reveal(fields_switched);
-    fields::lemma_same(b.vmcs, pre.vmcs);
-    if fields::same(pre.vmcs, c.vmcs) {
-        fields::lemma_same_trans(b.vmcs, pre.vmcs, c.vmcs);
-        lemma_same_due(b, c);
-    }
     if outcome is Ok {
         let run = q.soft.runs().last();
         let e = pre.vmcs.checked.controls;
@@ -1226,6 +1238,209 @@ proof fn lemma_fields_switched(
                 assert(held(of(c.vmcs), r) == held(of(after.vmcs), r));
             }
         }
+    }
+}
+
+/// What an entry did for a child, by `enter`'s own contracts, in the interface's words (hv-virt's
+/// `Processor::lemma_own`), from processor `p` and block `b` to `q` and `c`, with exit `info`: the child
+/// didn't run, and the same is due to it (`fields::child_due`), or it ran once, found that, and hv took
+/// what it left, or put the block back. `on` says whether hv switches IA32_SPEC_CTRL on `p`.
+pub(crate) proof fn lemma_own(on: bool, p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo)
+    requires
+        on == (p.spec_mitigations().spec_ctrl is Some),
+        b.child,
+        entry_ran(p, b, q, c, info.exit),
+        soft_switched(p, b, q, c, info.exit),
+        fields_switched(p, b, q, c, info.interrupted),
+        hv_virt::guest::spec::ran(b.guest(), c.guest()),
+    ensures
+        p.spec_runs().is_prefix_of(q.spec_runs()),
+        q.spec_runs().len() <= p.spec_runs().len() + 1,
+        info.exit is Gated ==> q.spec_runs() == p.spec_runs(),
+        !info.exit.may_be_made() ==> q.spec_runs().len() > p.spec_runs().len(),
+        q.spec_runs().len() == p.spec_runs().len() ==> forall|r: HwReg|
+            fields::exact(on, r) ==> #[trigger] child_due(c.guest(), r) == child_due(b.guest(), r),
+        q.spec_runs().len() > p.spec_runs().len() ==> {
+            let run = q.spec_runs().last();
+            &&& forall|r: HwReg|
+                fields::exact(on, r) ==> #[trigger] (run.found)(r) == child_due(b.guest(), r)
+            &&& fields::takes(on, run, c.guest()) || {
+                &&& info.exit is Unsupported || info.exit == (Exit::MachineCheck { entry: true })
+                &&& forall|r: HwReg|
+                    fields::exact(on, r) ==> #[trigger] (run.found)(r) == child_due(c.guest(), r)
+            }
+        },
+{
+    let (runs, run) = (q.spec_runs(), q.spec_runs().last());
+    let back = undone(c.spec_gave());
+    assert({
+        &&& runs == p.spec_runs() && back || runs == p.spec_runs().push(run)
+        &&& back ==> c.guest().regs == b.guest().regs
+    }) by {
+        reveal(fields_switched);
+    }
+    assert({
+        &&& info.exit is Gated ==> runs == p.spec_runs()
+        &&& back ==> info.exit is Unsupported || !info.exit.entered()
+        &&& back ==> c.guest().spec_ctrl == b.guest().spec_ctrl
+    }) by {
+        reveal(entry_ran);
+    }
+    assert forall|r: HwReg| back && fields::exact(on, r) implies #[trigger] child_due(c.guest(), r)
+        == child_due(b.guest(), r) by {
+        lemma_same_due(b.guest(), c.guest(), r);
+    }
+    if runs.len() > p.spec_runs().len() {
+        assert forall|r: HwReg| fields::exact(on, r) implies #[trigger] (run.found)(r) == child_due(
+            b.guest(),
+            r,
+        ) by {
+            lemma_own_found(on, p, b, q, c, info, r);
+        }
+        if back {
+            assert(info.exit is Unsupported || !info.exit.entered() && !(info.exit is Gated)) by {
+                reveal(entry_ran);
+            }
+        } else {
+            assert forall|r: HwReg| fields::exact(on, r) implies kept(
+                (c.guest().cr0_owned.mask, c.guest().cr4_owned.mask),
+                r,
+                #[trigger] (run.left)(r),
+                child_due(c.guest(), r),
+            ) by {
+                lemma_own_left(on, p, b, q, c, info, r);
+            }
+        }
+    }
+}
+
+/// What's due to a child goes by its registers alone, IA32_SPEC_CTRL among them (`fields::child_due`).
+pub(crate) proof fn lemma_same_due(
+    g: hv_virt::guest::spec::Guest,
+    h: hv_virt::guest::spec::Guest,
+    r: HwReg,
+)
+    requires
+        forall|x: Reg| #[trigger] g.reg(x) == h.reg(x),
+        r == SPEC_CTRL ==> g.spec_ctrl == h.spec_ctrl,
+    ensures
+        child_due(g, r) == child_due(h, r),
+{
+}
+
+/// A child that ran found in register `r` what was due to it (`lemma_own`).
+proof fn lemma_own_found(on: bool, p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo, r: HwReg)
+    requires
+        on == (p.spec_mitigations().spec_ctrl is Some),
+        b.child,
+        entry_ran(p, b, q, c, info.exit),
+        soft_switched(p, b, q, c, info.exit),
+        fields_switched(p, b, q, c, info.interrupted),
+        q.spec_runs() == p.spec_runs().push(q.spec_runs().last()),
+        fields::exact(on, r),
+    ensures
+        (q.spec_runs().last().found)(r) == child_due(b.guest(), r),
+{
+    let run = q.spec_runs().last();
+    assert(q.spec_runs().len() == p.spec_runs().len() + 1);
+    lemma_soft_view(b, r);
+    if transitions_switch(r) {
+        reveal(fields_switched);
+    } else if r == SPEC_CTRL {
+        reveal(entry_ran);
+    } else {
+        let g = own(b.vmcs, b.child);
+        assert((run.found)(r) == in_mode(b.guest().mode(), r, run::soft_spec::due(p.soft, g, r)))
+            by {
+            assert(run.entered_in() == b.guest().mode()) by {
+                reveal(fields_switched);
+            }
+            reveal(soft_switched);
+            reveal(ran);
+            reveal(put_back);
+            reveal(waits);
+        }
+        run::lemma_loaded(p.soft, r, at(g.soft, r));
+    }
+}
+
+/// What a child that ran left in register `r` is due to it next, but for the bits of CR0 and CR4 that hv
+/// owns, unless hv undid the entry (`lemma_own`).
+proof fn lemma_own_left(on: bool, p: Cpu, b: Block, q: Cpu, c: Block, info: ExitInfo, r: HwReg)
+    requires
+        on == (p.spec_mitigations().spec_ctrl is Some),
+        b.child,
+        entry_ran(p, b, q, c, info.exit),
+        soft_switched(p, b, q, c, info.exit),
+        fields_switched(p, b, q, c, info.interrupted),
+        hv_virt::guest::spec::ran(b.guest(), c.guest()),
+        q.spec_runs() == p.spec_runs().push(q.spec_runs().last()),
+        !undone(c.spec_gave()),
+        fields::exact(on, r),
+    ensures
+        kept(
+            (c.guest().cr0_owned.mask, c.guest().cr4_owned.mask),
+            r,
+            (q.spec_runs().last().left)(r),
+            child_due(c.guest(), r),
+        ),
+{
+    let run = q.spec_runs().last();
+    assert(q.spec_runs().len() == p.spec_runs().len() + 1);
+    lemma_soft_view(c, r);
+    if transitions_switch(r) {
+        reveal(fields_switched);
+    } else if r == SPEC_CTRL {
+        reveal(entry_ran);
+    } else {
+        let h = own(c.vmcs, c.child);
+        assert({
+            &&& general(r) ==> (run.left)(r) == in_mode(c.guest().mode(), r, gpr(h.gprs, r) as int)
+            &&& soft(r) ==> (run.left)(r) == at(h.soft, r)
+        }) by {
+            assert(run.exited_in == c.guest().mode()) by {
+                reveal(fields_switched);
+            }
+            reveal(soft_switched);
+            reveal(ran);
+        }
+    }
+}
+
+/// hv-virt sees in a child's block `b`, in register `r` that hv-vmx's code switches, but for DR6, what
+/// its shadow says is due to the child (`run::soft_spec::due`), whatever the processor, and of
+/// IA32_SPEC_CTRL, the block's own value. The transitions don't switch such a register.
+proof fn lemma_soft_view(b: Block, r: HwReg)
+    ensures
+        r == SPEC_CTRL ==> !transitions_switch(r) && child_due(b.guest(), r) == b.spec_ctrl,
+        code_switches(r, false) && r != HwReg::Dr(6) ==> {
+            let own = own(b.vmcs, true);
+            &&& !transitions_switch(r)
+            &&& general(r) ==> child_due(b.guest(), r) == in_mode(
+                b.guest().mode(),
+                r,
+                gpr(own.gprs, r) as int,
+            )
+            &&& soft(r) ==> child_due(b.guest(), r) == at(own.soft, r)
+        },
+        transitions_switch(r) ==> child_due(b.guest(), r) == due(b.guest(), r),
+{
+    crate::vmcs::proofs::lemma_switches(r, true);
+    match r {
+        HwReg::Gpr(n) => {
+            if n < 16 {
+                lemma_regs(Reg::Gpr(n));
+            }
+        },
+        HwReg::Cr2 => {
+            lemma_regs(Reg::Cr2);
+        },
+        HwReg::Dr(n) => {
+            if n < 4 {
+                lemma_regs(Reg::Dr(n));
+            }
+        },
+        _ => {},
     }
 }
 

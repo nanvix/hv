@@ -11,8 +11,10 @@ use hv_spec::exit::handled::msr::has_ibpb;
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::Reg;
+use hv_virt::guest::spec::Guest;
 
 use crate::child::Handled;
+use crate::child::calls::Call;
 use crate::child::spec::{gp, msr_answered};
 use crate::exits::IA32_PRED_CMD;
 use crate::record::Record;
@@ -85,6 +87,17 @@ pub open spec fn effect<B: ControlBlock>(
             == before,
         Exit::Invd | Exit::Wbinvd | Exit::Pause => h is Done && completes(before, after, len),
         _ => h is Vmm && after == before,
+    }
+}
+
+/// The calls that a run made of its host, which were `made`, once hv handled exit `e` of a VP with
+/// guest state `g` itself: with an IBPB more if the exit is a WRMSR of 1 to IA32_PRED_CMD that hv takes
+/// (`effect`), and with none for any other exit.
+pub open spec fn calls(made: Seq<Call>, g: Guest, e: Exit) -> Seq<Call> {
+    if e == (Exit::Msr { msr: IA32_PRED_CMD, write: true }) && has_ibpb() && edx_eax(g) == 1 {
+        made.push(Call::Ibpb)
+    } else {
+        made
     }
 }
 
