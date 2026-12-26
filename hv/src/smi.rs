@@ -263,8 +263,9 @@ unsafe extern "C" {
 
 global_asm!(
     // An SMI's handler may change every register but RSP, and the flags, so what waits for one keeps
-    // nothing in a register, and looks twice before it goes on: a command raises one SMI on each CPU,
-    // which can't come between both comparisons and their jumps.
+    // nothing in a register, and looks twice before it goes on: a command's SMI comes to each CPU at
+    // most once, so it can't come between both comparisons and their jumps, and no other SMI changes a
+    // register or the flags.
     //
     // hv's NMI entry has RAX, RCX, RDX, RSI, RDI, and R8 to R11 on the stack by now, below the
     // processor's frame.
