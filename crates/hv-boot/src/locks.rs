@@ -18,7 +18,8 @@
 //!
 //! `check_known`, `check_closed`, and `check_smrr` make hv's decisions in the order that hv's boot
 //! takes them, and a [`Refusal`] says why hv refuses, in the words of hv's log, so that tools that
-//! predict hv's refusals off the machine print hv's own lines.
+//! predict hv's refusals off the machine print hv's own lines. One lock, the chipset's for its SMIs,
+//! hv can't read, so it tries what it locks ([`smi`]).
 //!
 //! [`units`] is the model of these host bridges' VT-d units, and checks that the DMAR leaves none
 //! of them out.
@@ -28,6 +29,7 @@ use core::fmt;
 use units::Unit;
 use vstd::prelude::*;
 
+pub mod smi;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 pub mod table;
@@ -238,6 +240,10 @@ pub enum Refusal {
     /// The Thunderbolt port at this function of 00:07 has IDs that hv doesn't know, so it can't
     /// tell which unit is the port's.
     UnknownPort { function: u8, vendor: u16, device: u16 },
+    /// Firmware left the chipset's switch for SMIs open: a write moves it, in SMI_EN at `port`. Or hv
+    /// doesn't find SMI_EN (`None`): the FADT names no PM1a control register, its port would be past
+    /// the last one, or nothing answers there.
+    SmiSwitch { port: Option<u16> },
 }
 
 /// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
@@ -416,6 +422,12 @@ impl fmt::Display for Refusal {
             Refusal::UnknownPort { function, vendor, device } => {
                 write!(f, "hv doesn't know the VT-d unit of the Thunderbolt port at ")?;
                 write!(f, "00:07.{function}, {vendor:04x}:{device:04x}")
+            },
+            Refusal::SmiSwitch { port: Some(port) } => {
+                write!(f, "firmware left the switch for SMIs open: GBL_SMI_EN, at port {port:#x}")
+            },
+            Refusal::SmiSwitch { port: None } => {
+                f.write_str("the FADT's PM1a control register doesn't lead to the switch for SMIs")
             },
         }
     }
