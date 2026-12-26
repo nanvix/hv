@@ -477,7 +477,7 @@ pub proof fn lemma_state<B: ControlBlock>(s: State, cpu: CpuId, v: VpRef, p: Poi
 {
     reveal(at);
     let regs = s.vp(v).regs;
-    if let Phase::Planned { plan, carried } = p.phase {
+    if let Phase::Planned { plan, carried, .. } = p.phase {
         let rec = requeued(p.rec, plan.inject, carried is Some);
         lemma_outside(regs, rec);
         lemma_redo(regs, rec, p.rec);
