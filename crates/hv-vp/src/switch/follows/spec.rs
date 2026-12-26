@@ -602,7 +602,7 @@ impl<B: ControlBlock> Leg<B> {
     /// The record here has the XSAVE area and the switched MSRs that the CPU holds at the run's end. The
     /// host saves these (`Host::leave`), so it's the record that the dispatch parks
     /// (`live::lemma_live_shown`), unless no CPU would load that area, which hv then replaces
-    /// (`dispatch::ran::Ran::lost`, #3031).
+    /// (`dispatch::ran::Ran::lost`).
     pub open spec fn end(self, x: Vp) -> bool {
         match self.left() {
             None => x == self.to.rec.view(self.leaves()),

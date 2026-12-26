@@ -267,7 +267,8 @@ that stays unproven; see each path's "Nothing checks".
   redo, with the same PIC mark, and the entry changed only the block's plan and TSC offset, which the model doesn't
   read (`child::enter_run`, `child::requeue`, `child::replanned`, #2231). A stage A VP's entry that ran nothing
   leaves its record as `Yield` leaves the VP right after the plan's `Inject`, from T5's links in the glue
-  (`child::Late::ok_a`, `switch::unplanned::lemma_late_a`, #2783). The dispatch's
+  (`child::Late::ok_a`, `switch::unplanned::lemma_late_a`, #2783). In both stages, the return of an entry that hv's
+  checks refused is the model's `EntryRefused` rather than its `Yield` (`switch::refused`, #3031). The dispatch's
   reads as it returns, of the TPR's class, which the VP's record takes for the register page and the exit message
   (hv-vp's `apic::regs::cr8`), and of the deadline, are holds that only read. The read of the TPR's class comes after
   the dispatch's holds of the side before it, its latch hold and its run's, by proof: the run leaves the last entry of
@@ -420,7 +421,7 @@ that stays unproven; see each path's "Nothing checks".
   4. the exit that returns the CPU to the root, with the exit message.
 
   The T7 refinement of its steps is on main (#2231): each hold, exit and return of the run is the model's step for the
-  VP, by the run's own steps, but for two returns: where hv refuses the VP's entry (#3031), and where it shuts down a VP
+  VP, by the run's own steps, but for one return: where hv shuts down a VP
   whose XSAVE area XRSTORS wouldn't take, which has no step by decision. It's given four
   premises, which the paragraph below names where it takes them. The run returns its own steps, each from where the one
   before it ended, a stage B VP's holds at an exit among them (`child::steps::Steps`), and the dispatch hands them on.
@@ -1050,9 +1051,8 @@ Nothing checks:
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
-- that DispatchVp returns to the root as the model's step does in two cases: where hv shuts down a VP whose
-  XSAVE area XRSTORS wouldn't take, which has no step by decision, and where it refuses the VP's entry, whose outcome
-  differs from the model's (#3031). And of
+- that DispatchVp returns to the root as the model's step does where hv shuts down a VP whose
+  XSAVE area XRSTORS wouldn't take, which has no step by decision. And of
   a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does, and that the run
   checks for 32-bit PAE paging before each entry (#3032). All of this is code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
