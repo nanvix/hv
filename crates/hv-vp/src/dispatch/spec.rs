@@ -13,10 +13,12 @@ use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::guest::Reg;
 use hv_virt::processor::Processor;
+use vstd::tokens::InstanceId;
 
 use super::latch::spec::latched_as;
 use super::{Refusal, Seen, spec_pae_paging};
-use crate::child::{both_pending, spec_delivery_ok};
+use crate::child::{both_pending, exception_of, spec_delivery_ok};
+use crate::directory::events::spec::{gave, vector_of};
 use crate::exits::{MsrRules, msr_values_ok};
 use crate::inputs::{Inputs, dirty_of, spec_event_ok, took};
 use crate::record::Record;
@@ -151,9 +153,8 @@ pub open spec fn pic_of(e: Option<Injection>) -> Option<u8> {
 /// The record that the run of the VP that a dispatch saw as `s` starts from is the record with its
 /// latches applied, but for the CPU whose translations are current for the VP, which a latched
 /// INIT drops (`Record::last_cpu`); and, unless the VP sleeps, with its pending exception event
-/// taken into the delivery that its entry makes first (`child::take_event`). It says that no event
-/// pends any more, but not yet that the delivery to redo is that event, since `take_event`'s
-/// contract doesn't say it (#3030's first step).
+/// taken into the delivery that its entry makes first (`child::take_event`): no event pends any
+/// more, and the delivery to redo is the event that pended (`child::exception_of`).
 pub open spec fn started<B: ControlBlock>(s: Seen<B>) -> bool {
     let l = Record { last_cpu: s.start.last_cpu, ..s.latched };
     if s.sleeps {
@@ -164,6 +165,8 @@ pub open spec fn started<B: ControlBlock>(s: Seen<B>) -> bool {
         &&& s.start.block.guest().intercepts == l.block.guest().intercepts
         &&& s.start.block.guest().activity == l.block.guest().activity
         &&& !both_pending(l) ==> s.start.event0 & 1 == 0
+        &&& !both_pending(l) && l.event0 & 1 == 1 ==> s.start.redo == Some(exception_of(l))
+            && !s.start.redo_pic
         &&& s.start == Record {
             block: s.start.block,
             redo: s.start.redo,
@@ -171,6 +174,19 @@ pub open spec fn started<B: ControlBlock>(s: Seen<B>) -> bool {
             event0: s.start.event0,
             ..l
         }
+    }
+}
+
+/// The dispatch that saw its VP as `s`, and runs it, gave a stage A VP the event that its run page
+/// asks for, as AssertInterrupt would (`super::take_injection`): in one write of the words of the
+/// VP's slot, of whose history `inst` is the instance, by which the VMM's event with the event's
+/// vector joined the slot's events (`directory::events::spec::gave`). It gives a stage B VP
+/// nothing, and none where the run page asks for nothing.
+pub open spec fn injected<B>(s: Seen<B>, inst: InstanceId) -> bool {
+    &&& s.given is Some <==> !s.taken.apic && (s.inputs matches Some(i) && i.event is Some)
+    &&& s.given matches Some(g) ==> {
+        &&& g.0.instance_id() == inst
+        &&& gave(g.0, g.1, vector_of(s.inputs->Some_0.event->Some_0))
     }
 }
 
@@ -215,6 +231,30 @@ pub open spec fn read_as(
     &&& inputs_ok(inputs) ==> dirty == dirty_of(inputs->Some_0, vp.regs) && event == event_of(
         inputs->Some_0.event,
     )
+}
+
+/// The PIC's vector in the run page of a VP that a dispatch saw as `s`, where its run starts: the one
+/// that the VMM asks to inject into a stage B VP, since a stage A VP's slot gets it at once
+/// (`super::take_injection`).
+pub open spec fn page_pic<B: ControlBlock>(s: Seen<B>) -> Option<u8> {
+    match s.inputs {
+        Some(i) if s.start.apic => pic_of(i.event),
+        _ => None,
+    }
+}
+
+/// What a dispatch made of a VP that it saw as `s`, why it refuses it, and what its run starts from,
+/// don't depend on what the run did (`Seen::ran`), which comes later.
+pub(crate) proof fn lemma_ran<P: Processor>(cpu: &P, s: Seen<P::Block>, rules: MsrRules)
+    ensures
+        ({
+            let before = Seen { ran: None, ..s };
+            &&& made(s) == made(before)
+            &&& refusal(cpu, s, rules) == refusal(cpu, before, rules)
+            &&& started(s) == started(before)
+            &&& page_pic(s) == page_pic(before)
+        }),
+{
 }
 
 } // verus!

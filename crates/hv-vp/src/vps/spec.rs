@@ -249,6 +249,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 == e.deadline as int
             &&& c.record().apic ==> tpr_class(vp.regs) == e.cr8 as int
             &&& c.record().apic == e.apic
+            &&& c.words() is Some
             &&& if phase == directory::Phase::Setup {
                 c.sealed() is Some
             } else {
@@ -282,8 +283,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& e.words@.instance_id() == e.slot.events_id()
         &&& !e.apic ==> {
             &&& e.words@.value().events == vp.events
-            &&& e.claim matches Some(c) ==> c.words().value()
-            &&& e.token@ matches Some(t) ==> e.stale || t.words().value()
+            &&& e.claim matches Some(c) ==> c.words()->Some_0.value() is Shut
+            &&& e.token@ matches Some(t) ==> e.stale || t.words().value() is Shut
         }
         &&& e.apic && phase == directory::Phase::Finalized && (e.claim is Some || (e.shut
             && !e.stale)) ==> {

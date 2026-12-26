@@ -25,8 +25,10 @@
 //!
 //! `spec::switched` states the obligation, and `proofs::lemma_switched` proves, for either backend,
 //! that every register that a child reaches is the backend's or hv-vp's to switch. Whether each of
-//! them does so is a matter of its own contracts. `view::lemma_loaded` proves that hv's record of
-//! the VP holds, for each such register, the value that hv-spec's model of the VP gives it (T6).
+//! them does so is a matter of its own contracts, and `held` has the words for hv-vp's.
+//! `view::lemma_loaded` proves that hv's record of the VP holds, for each such register, the value
+//! that hv-spec's model of the VP gives it. And `finds::run` puts these together: a child runs on
+//! the registers of hv-spec's VP (T6).
 
 #[cfg(verus_keep_ghost)]
 pub mod alike;
@@ -43,11 +45,18 @@ pub mod exited;
 #[cfg(verus_keep_ghost)]
 pub mod fast;
 #[cfg(verus_keep_ghost)]
+pub mod finds;
+#[cfg(verus_keep_ghost)]
 pub mod flushed;
+#[cfg(verus_keep_ghost)]
+pub mod follows;
+#[cfg(verus_keep_ghost)]
+pub mod forwarded;
 #[cfg(verus_keep_ghost)]
 pub mod halt;
 #[cfg(verus_keep_ghost)]
 pub mod handled;
+pub mod held;
 #[cfg(verus_keep_ghost)]
 pub mod inject;
 #[cfg(verus_keep_ghost)]
@@ -64,7 +73,11 @@ pub mod reflect_exit;
 #[cfg(verus_keep_ghost)]
 pub mod reflected;
 #[cfg(verus_keep_ghost)]
+pub mod returned;
+#[cfg(verus_keep_ghost)]
 pub mod served;
+#[cfg(verus_keep_ghost)]
+pub mod serving;
 #[cfg(verus_keep_ghost)]
 pub mod shut;
 #[cfg(verus_keep_ghost)]

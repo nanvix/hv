@@ -461,6 +461,13 @@ fn the_nmi_window_waits_kicks_steps_or_is_open() {
     assert!(b.window_at_entry() == Window::Open && b.window_open());
 }
 
+/// `INT 80h`, as an exit cuts its delivery short.
+const INT_80: Injection = Injection::Software {
+    vector: 0x80,
+    insn_len: 2,
+    exception: false,
+};
+
 /// A plan that asks for both windows and injects `inject`, as hv-virt's plan does with events
 /// waiting behind a pending debug exception.
 fn both_windows(inject: Option<Injection>) -> Plan {
@@ -525,7 +532,7 @@ fn a_pending_breakpoint_rewrites_b3_to_b0_but_a_disabled_one_waits_for_nothing()
 }
 
 #[test]
-fn a_delivery_discards_a_pending_debug_exception_but_a_software_one_in_a_shadow_is_refused() {
+fn a_delivery_discards_a_pending_debug_exception() {
     let (mut b, _) = guest();
     let fault = Injection::Exception {
         vector: 14,
@@ -536,21 +543,10 @@ fn a_delivery_discards_a_pending_debug_exception_but_a_software_one_in_a_shadow_
     assert_eq!(b.take_debug(), OwnDebug::Discarded);
     assert_eq!((b.reg(Reg::PendingDebug), b.reg(Reg::Dr6)), (0, 0));
     assert_eq!(b.take_injection(), Some(fault));
-    // A software interrupt's redelivery discards it too, outside a shadow.
-    let int = Injection::Software {
-        vector: 0x80,
-        insn_len: 2,
-        exception: false,
-    };
+    // A software interrupt's redelivery discards it too.
     b.set_reg(Reg::PendingDebug, 0x10);
-    b.set_plan(both_windows(Some(int)));
+    b.set_plan(both_windows(Some(INT_80)));
     assert_eq!(b.take_debug(), OwnDebug::Discarded);
-    // In a shadow, the view can't tell MOV SS's, which keeps the #DB, from STI's, which drops it.
-    b.set_reg(Reg::PendingDebug, 0x10);
-    b.set_plan(both_windows(Some(int)));
-    b.set_blocking(true, false);
-    assert_eq!(b.take_debug(), OwnDebug::Refused);
-    assert_eq!(b.reg(Reg::PendingDebug), 0x10);
 }
 
 #[test]
@@ -596,19 +592,49 @@ fn a_delivery_discards_pending_bits_that_dr7_doesnt_enable() {
 }
 
 #[test]
-fn a_pending_debug_exception_in_a_shadow_with_nothing_planned_is_refused() {
+fn the_checks_refuse_a_debug_exception_that_is_pending_in_a_shadow() {
     let (mut b, _) = guest();
-    b.set_reg(Reg::PendingDebug, 0x10);
-    b.set_plan(both_windows(None));
-    // MOV SS's shadow holds the #DB for an instruction, and STI's doesn't: the view can't tell.
-    b.set_blocking(true, false);
-    assert_eq!(b.take_debug(), OwnDebug::Refused);
-    assert_eq!(b.reg(Reg::PendingDebug), 0x10);
-    // A breakpoint that DR7 doesn't enable goes under either shadow, so it's no reason to refuse.
-    b.set_reg(Reg::PendingDebug, 0x1);
-    assert_eq!(b.take_debug(), OwnDebug::Discarded);
-    assert_eq!(b.reg(Reg::PendingDebug), 0);
+    let rflags = b.reg(Reg::Rflags);
+    // RFLAGS.TF, DR7, the pending debug exceptions, and whether the checks take them in a shadow.
+    let rows = [
+        (0, 0x400, 0, true),
+        (0x100, 0x400, 0, true),
+        (0x100, 0x400, 0x10, false),
+        (0, 0x400, 0x10, false),
+        // Breakpoint 0, which DR7 enables, or doesn't, so that no entry delivers it.
+        (0, 0x401, 0x1, false),
+        (0, 0x400, 0x1, true),
+    ];
+    for (tf, dr7, pending, taken) in rows {
+        b.set_reg(Reg::Rflags, rflags | tf);
+        b.set_reg(Reg::Dr7, dr7);
+        b.set_reg(Reg::PendingDebug, pending);
+        // The view can't tell MOV SS's shadow, which holds the #DB back, from STI's, which doesn't,
+        // whatever goes in. Without a shadow, the checks take each of them.
+        for inject in [
+            None,
+            Some(INT_80),
+            Some(Injection::Interrupt { vector: 0x20 }),
+        ] {
+            b.set_plan(both_windows(inject));
+            b.set_blocking(true, false);
+            assert_eq!(b.check(&caps()), taken, "{tf:#x} {dr7:#x} {pending:#x}");
+            b.set_blocking(false, false);
+            assert!(b.check(&caps()), "{tf:#x} {dr7:#x} {pending:#x}");
+        }
+    }
 }
+
+#[test]
+fn a_disabled_breakpoint_pending_in_a_shadow_is_discarded() {
+    let (mut b, _) = guest();
+    b.set_reg(Reg::PendingDebug, 0x1);
+    b.set_plan(both_windows(None));
+    b.set_blocking(true, false);
+    assert_eq!(b.take_debug(), OwnDebug::Discarded);
+    assert_eq!((b.reg(Reg::PendingDebug), b.take_injection()), (0, None));
+}
+
 /// `caps`, with the next-RIP save if `nrips` (Fn8000_000A_EDX[3]).
 fn caps_with_nrips(nrips: bool) -> SvmCaps {
     SvmCaps {

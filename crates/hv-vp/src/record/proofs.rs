@@ -178,7 +178,7 @@ proof fn lemma_segment_of<B: ControlBlock>(rec: Record<B>, s: Segment)
 
 /// A record whose guest state its view determines holds register `r` as `reg_of` reads it from
 /// the view.
-proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
+pub(crate) proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
     requires
         determined(rec.block.guest(), B::spec_fixed()),
     ensures
@@ -382,6 +382,20 @@ pub proof fn lemma_child_guest<B: ControlBlock>(rec: Record<B>, caps: Caps)
 {
     reveal(ready);
     assert(OWNED_CR0 & 1 == 0) by (compute_only);
+}
+
+/// The VP of a ready record is active unless it's shut down, as a child's run needs it
+/// (`child::run`): a ready block is never halted (`determined`), and no record's waits for a SIPI
+/// (`Record::wf`).
+pub proof fn lemma_active<B: ControlBlock>(rec: Record<B>, caps: Caps)
+    requires
+        rec.wf(),
+        ready(rec.block, caps),
+        !(rec.block.guest().activity is Shutdown),
+    ensures
+        rec.block.guest().activity is Active,
+{
+    reveal(ready);
 }
 
 } // verus!

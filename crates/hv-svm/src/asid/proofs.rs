@@ -33,15 +33,37 @@
 
 use hv_hwspec::addr::{GuestPhysAddr, Perms, PhysMem, frame_number};
 use hv_hwspec::bits::mask;
+use hv_hwspec::svm::efer::{EFER_LMA, EFER_LME, EFER_NXE};
 use hv_hwspec::svm::npt::{
     NptCaps, NptResult, NptTranslation, npt_is_leaf, npt_levels, npt_phys_addr, npt_reach, npt_walk,
 };
 use hv_hwspec::svm::tlb::*;
 use vstd::prelude::*;
 
+use super::spec::must_flush;
 use super::*;
 
 verus! {
+
+/// hv needn't flush for changes of a guest's paging registers together if it needn't for each, nor
+/// for none at all.
+pub proof fn lemma_must_flush(a: PagingRegs, b: PagingRegs, c: PagingRegs)
+    ensures
+        !must_flush(a, a),
+        !must_flush(a, b) && !must_flush(b, c) ==> !must_flush(a, c),
+{
+    reveal(must_flush);
+    let m = EFER_NXE | EFER_LMA | EFER_LME;
+    let (x, y, z) = (a.cr0, b.cr0, c.cr0);
+    assert((x ^ x) & 0xe001_0000 == 0 && ((x ^ y) & 0xe001_0000 == 0 && (y ^ z) & 0xe001_0000 == 0
+        ==> (x ^ z) & 0xe001_0000 == 0)) by (bit_vector);
+    let (x, y, z) = (a.cr4, b.cr4, c.cr4);
+    assert((x ^ x) & 0xb0 == 0 && ((x ^ y) & 0xb0 == 0 && (y ^ z) & 0xb0 == 0 ==> (x ^ z) & 0xb0
+        == 0)) by (bit_vector);
+    let (x, y, z) = (a.efer, b.efer, c.efer);
+    assert((x ^ x) & m == 0 && ((x ^ y) & m == 0 && (y ^ z) & m == 0 ==> (x ^ z) & m == 0))
+        by (bit_vector);
+}
 
 /// No mappings.
 pub open spec fn none() -> SvmTlbState {
@@ -146,6 +168,21 @@ pub proof fn lemma_assign(pre: Caches, post: Caches)
         pre.shrinks(post),
 {
     lemma_kept(pre, post);
+}
+
+/// A VMRUN with `r` enters the guest with nothing cached under its ASID, where `assign` gave the
+/// block a fresh one for it (`Pool::fresh`). So the guest finds nothing in the TLB that it cached
+/// before hv changed its paging registers.
+pub proof fn lemma_fresh(pre: Caches, assigned: Caches, post: Caches, r: Assigned, root: u64)
+    requires
+        pre.inv(),
+        pre.assigns(assigned, r, root),
+        pre.pool.fresh(r),
+        assigned.runs(post, r),
+    ensures
+        forall|c: NestedCached| #[trigger] post.tlb.nested.contains(c) ==> c.asid != r.asid,
+        forall|c: LinearCached| #[trigger] post.tlb.linear.contains(c) ==> c.asid != r.asid,
+{
 }
 
 /// A VMRUN with `r` that enters the guest, which `assign` gave a block with nested root `root`, the

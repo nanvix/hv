@@ -236,8 +236,8 @@ Both pass with WHPX and with `-accel tcg`, and print
 **Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
 PR passes: `cargo xtask verify`.** It runs one `cargo verus focus` per verified crate, under that crate's
 budget ([Budgets](#budgets-and-proof-stability)), with all of the crate's features, so that code that a
-feature gates is verified too (hv-iommu's `test-dma`, which only hv's test builds turn on). `cargo verus
-build` works too, for both bare-metal targets, but hv doesn't use it.
+feature gates is verified too (hv-iommu's `test-dma` and hv-vmx's `test-child`, which only hv's test builds turn
+on). `cargo verus build` works too, for both bare-metal targets, but hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
@@ -349,7 +349,9 @@ selects: erased for plain builds, and through the Verus driver for verification,
   the loop of hv-vp's `child::run`, with nine returns, took from 34.6% to 83.7% under seeds 0 to 13, and from
   22.9% to 23.4% under seeds 0 to 3 and `-V spinoff-all` once the entry and its three returns for an entry that
   ran nothing went to a function of their own, `enter_run` (#2746). It had grown back to 28.8%, and takes
-  15.3% since its four returns before an entry are in `before_entry`, which takes 6.3% (#3034). A lemma routes
+  15.3% since its four returns before an entry are in `before_entry`, which takes 6.3% (#3034). A `match`'s
+  arms count like returns: `child::handle_exit` took 29.5%, and 12.1% once the exits that hv doesn't handle
+  itself were in `unserved_exit`, which takes 3.7% (#3211). A lemma routes
   too: hv-spec's T6 lemmas over a child's exits and calls took up to 66.7% while each proved every kind of
   exit or call in one query, and at most 22.8% with each kind in a lemma of its own. What each kind's lemma
   takes counts as well: one that took the system invariant where it needed only the VP's existence, which the
