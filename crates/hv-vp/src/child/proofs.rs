@@ -17,13 +17,15 @@ use hv_virt::caps::Caps;
 use hv_virt::exit::CrOp;
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, CHILD_CR0, CHILD_MCE, Reg};
+use hv_virt::processor::Processor;
 
-use super::Handled;
 use super::spec::{cr_access, handled, source, vlapic_access};
+use super::{Handled, replanned};
 use crate::apic::access::{Access, Outcome};
+use crate::dispatch::{CR0_PG, CR4_PAE, EFER_LMA, spec_pae_paging};
 use crate::exits::{HIDDEN_CR4, OWNED_CR0, OWNED_CR4, cr4_run};
 use crate::record::Record;
-use crate::record::spec::{ready, settled};
+use crate::record::spec::{admitted, ready, settled};
 use crate::root::spec::{completed, cr_state};
 use crate::vps::regs::proofs::lemma_cr4_written;
 use crate::vps::xsave::spec::xcr0_ok;
@@ -130,6 +132,39 @@ pub proof fn lemma_planned<B: ControlBlock>(before: B, after: B, caps: Caps)
         after.guest().injection is None ==> ready(after, caps),
 {
     reveal(ready);
+}
+
+/// Where hv's checks before an entry that injects nothing refuse the block `planned`, which is the
+/// ready block `before` with the entry's plan and TSC offset, they refuse the guest's state: it isn't
+/// one that they admit (`record::spec::admitted`), since hv's own controls pass the backend's checks
+/// (`Processor::lemma_controls_ok`). `after`, the block as it parks, holds the same state.
+pub proof fn lemma_not_admitted<P: Processor>(
+    cpu: P,
+    before: P::Block,
+    planned: P::Block,
+    after: P::Block,
+)
+    requires
+        ready(before, cpu.caps()),
+        replanned(before.guest(), planned.guest()),
+        before.canonical() ==> planned.canonical(),
+        planned.filter_ok(cpu.caps()) == before.filter_ok(cpu.caps()),
+        planned.guest().injection is None,
+        spec_pae_paging(planned.guest()) || !cpu.valid(&planned),
+        replanned(before.guest(), after.guest()),
+    ensures
+        !admitted::<P>(cpu.entry_caps()).contains(after.guest().state()),
+{
+    reveal(replanned);
+    lemma_planned(before, planned, cpu.caps());
+    let (g, state) = (planned.guest(), after.guest().state());
+    assert(g.state().reg =~= state.reg);
+    assert(CR0_PG == 0x8000_0000 && CR4_PAE == 0x20 && EFER_LMA == 0x400) by (compute_only);
+    assert(spec_pae_paging(g) == state.pae());
+    if !state.pae() {
+        cpu.lemma_valid_splits(&planned);
+        cpu.lemma_controls_ok(&planned);
+    }
 }
 
 /// A ready block that keeps CR0, CR4, the rest of its guest but its other registers and its

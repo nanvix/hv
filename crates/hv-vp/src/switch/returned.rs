@@ -5,14 +5,11 @@
 //! and RDX the outcome of the run's stop (`child::Stop::outcome`), past the VMCALL (`returned`). hv's
 //! glue writes them (docs/TRUSTED.md). hv-spec's return gives the root VP the same registers:
 //! - `exit::to_root`, for an exit that hv forwards (`lemma_forwarded_returned`), and for a stage A VP's
-//!   HLT, a shutdown, and hv's own return (`lemma_told`, `lemma_to_root`);
+//!   HLT, a shutdown, an entry that hv refused, and hv's own return (`lemma_told`, `lemma_to_root`);
 //! - `exit::apic_served`, for a stage B VP's EOI that its vLAPIC broadcasts (`lemma_eoi_returned`);
 //! - `exit::after_halt`, for a stage B VP's HLT, as hv decided it (`lemma_halt_returned`);
 //! - `hypercall::vp::halt_now`, for a stage B VP that the dispatch finds asleep, and that hv doesn't wake
 //!   (`lemma_asleep_returned`).
-//!
-//! They differ where hv refuses the VP's entry (`child::Stop::Invalid`): the root reads an exit, with a
-//! message, and hv-spec takes it for hv's own return, `Exit::Yield` (#3031).
 
 use vstd::prelude::*;
 
@@ -80,11 +77,13 @@ pub proof fn lemma_to_root(s: State, cpu: CpuId, x: Exit, m: Report, stop: Stop)
 }
 
 /// A shutdown of the VP tells the root what hv-spec's triple fault does, a stage A VP's HLT what
-/// `Exit::Hlt` does, and hv's own return what `Exit::Yield` does.
+/// `Exit::Hlt` does, an entry that hv refused what `Exit::EntryRefused` does, and hv's own return what
+/// `Exit::Yield` does.
 pub proof fn lemma_told(hlt: ExitInfo)
     ensures
         told(Stop::Shutdown, Exit::TripleFault),
         told(Stop::Exit(hlt), Exit::Hlt),
+        told(Stop::Invalid, Exit::EntryRefused),
         told(Stop::Interrupted, Exit::Yield),
 {
 }

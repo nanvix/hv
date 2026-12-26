@@ -49,6 +49,7 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 | Exit::Hlt
                 | Exit::Deliverable
                 | Exit::Yield
+                | Exit::EntryRefused
                 | Exit::StageBHlt { .. }
                 | Exit::Apic { .. } => lemma_t6_exit_stop(s1, s2, p, cpu, exit, info, t1, t2),
                 Exit::Vmcall => lemma_t6_exit_vmcall(s1, s2, p, cpu, exit, info, t1, t2),
@@ -211,7 +212,7 @@ pub proof fn lemma_t6_to_root(
     } else {
         u1.activity
     };
-    let (regs1, regs2) = if exit is Yield {
+    let (regs1, regs2) = if exit is Yield || exit is EntryRefused {
         (u1.regs, u2.regs)
     } else {
         (saved(exit, u1.regs, info), saved(exit, u2.regs, info))

@@ -99,8 +99,8 @@ pub open spec fn cr_state(regs: Regs) -> CrState {
 /// reads EFER.LMA before the write. `mov_to_cr0_faults` leaves out the loads of the
 /// page-directory pointers that a MOV into 32-bit PAE paging makes: hv does what this gives, and
 /// its check before every entry (hv-vp's `child::enter_planned`, `dispatch::pae_paging`) then
-/// stops the run without entering the VP, with INVALID_VP_REGISTER_VALUE, as v0 doesn't run that
-/// mode (docs/abi.md).
+/// stops the run without entering the VP (`Exit::EntryRefused`), with INVALID_VP_REGISTER_VALUE, as
+/// v0 doesn't run that mode (docs/abi.md).
 pub open spec fn cr0_written(info: ExitInfo, regs: Regs, value: u64) -> Regs {
     let s = cr_state(regs);
     if mov_to_cr0_faults(s, value) {

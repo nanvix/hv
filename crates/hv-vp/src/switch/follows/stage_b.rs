@@ -18,7 +18,9 @@ pub mod work;
 use exits::{
     lemma_finished, lemma_forwarded, lemma_passed, lemma_reflected, lemma_served, lemma_shut,
 };
-use planned::{lemma_pic_back, lemma_planned, lemma_probed, lemma_untaken, lemma_yielded};
+use planned::{
+    lemma_pic_back, lemma_planned, lemma_probed, lemma_refused, lemma_untaken, lemma_yielded,
+};
 use work::{lemma_accessed, lemma_halted};
 
 verus! {
@@ -47,6 +49,7 @@ pub(super) proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         Step::Served(_) => lemma_served(leg),
         Step::Finished(_) => lemma_finished(leg),
         Step::Yield(..) => lemma_yielded(leg),
+        Step::Refused => lemma_refused(leg),
         Step::Ran(_) | Step::Given(_) | Step::Halt(..) => {
             reveal(Leg::given);
         },

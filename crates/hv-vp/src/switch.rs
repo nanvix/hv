@@ -73,6 +73,8 @@ pub mod reflect_exit;
 #[cfg(verus_keep_ghost)]
 pub mod reflected;
 #[cfg(verus_keep_ghost)]
+pub mod refused;
+#[cfg(verus_keep_ghost)]
 pub mod returned;
 #[cfg(verus_keep_ghost)]
 pub mod served;

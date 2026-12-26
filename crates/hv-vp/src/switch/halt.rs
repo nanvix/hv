@@ -150,7 +150,7 @@ pub(crate) proof fn lemma_pending_type(kind: u64, vector: u8, error_code: Option
 /// interruption (`vps::regs::spec::interruption`): its pending bit is set exactly for a delivery,
 /// and its type is an external interrupt's exactly for an interrupt, and an NMI's exactly for an
 /// NMI.
-proof fn lemma_redo_fields(redo: Option<Injection>)
+pub(super) proof fn lemma_redo_fields(redo: Option<Injection>)
     ensures
         ({
             let p = interruption(redo) as nat;
