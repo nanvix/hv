@@ -54,7 +54,7 @@ use crate::child::{
     ApicBus, HeldBus, Host, Last, Stop, delivery_ok, run, stop_of, take_event, timer_now,
 };
 #[cfg(verus_keep_ghost)]
-use crate::child::{LatchRefused, Refused, Shown, Unhalted, held_back};
+use crate::child::{LatchRefused, Refused, Shown, Unhalted, held_back, turned_away};
 use crate::directory::Records;
 use crate::directory::events::Entry;
 #[cfg(verus_only)]
@@ -609,6 +609,7 @@ fn flush_stale<P: Processor>(
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
+        final(cpu).entry_caps() == old(cpu).entry_caps(),
         final(cpu).runs_on() == old(cpu).runs_on(),
         final(cpu).runs() == old(cpu).runs(),
         final(cpu).current() == old(cpu).current(),
@@ -693,6 +694,10 @@ fn run_loaded<
         final(cpu).runs_on() == old(cpu).runs_on(),
         ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.3@),
         r.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
+        r.3@ matches Some(n) ==> n.steps.refused() ==> turned_away::<P>(
+            old(cpu).entry_caps(),
+            n.end,
+        ),
         bus.of_side(final(last)@),
         handed_back::<P::Block>(old(root)@.root(), old(regs)@, final(regs)@),
         final(root)@.root() is None,
@@ -825,6 +830,10 @@ fn run_held<
         final(cpu).runs_on() == old(cpu).runs_on(),
         ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), r.0.3@),
         r.0.3@ matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block),
+        r.0.3@ matches Some(n) ==> n.steps.refused() ==> turned_away::<P>(
+            old(cpu).entry_caps(),
+            n.end,
+        ),
         bus.of_side(final(last)@),
         given_back::<P::Block>(old(regs)@, final(regs)@),
 {
@@ -1025,7 +1034,8 @@ fn hold<P: Processor, M: Records<Record<P::Block>> + Blocks<P::Block>>(
 /// each entry (`Host::refresh`), which its caller lends it, and `calls` an empty log, which has, at the
 /// end, exactly the calls of the host that the run's steps ask for (`ran::calls`). Where the run's last
 /// step says that the gate held an entry back, the run ended with the block of such an entry
-/// (`child::held_back`). The runs of guests that the CPU made for the dispatch are the ones of its run's
+/// (`child::held_back`), and at a refused one, the VP is one that hv's checks don't admit
+/// (`child::turned_away`). The runs of guests that the CPU made for the dispatch are the ones of its run's
 /// entries, and in each the VP ran on its own registers (`ran::on_own`, T6). `regs` says what the CPU
 /// holds in the registers that hv switches itself, and `root` that the host keeps nothing of the root's
 /// yet. The CPU then holds the same there as before (`given_back`).
@@ -1086,6 +1096,10 @@ pub fn dispatch<
             &&& final(calls)@.made() == ran::calls(s.ran)
             &&& ran::on_own::<P>(old(cpu).runs_on(), old(cpu).runs(), final(cpu).runs(), s.ran)
             &&& s.ran matches Some(n) ==> n.steps.gated() ==> held_back::<P>(n.end.block)
+            &&& s.ran matches Some(n) ==> n.steps.refused() ==> turned_away::<P>(
+                old(cpu).entry_caps(),
+                n.end,
+            )
             &&& spec::made(s)
             &&& r.0 matches Err(f) ==> spec::refusal(old(cpu), s, rules) == Some(f)
             &&& r.0 is Ok ==> spec::refusal(old(cpu), s, rules) is None && spec::started(s)

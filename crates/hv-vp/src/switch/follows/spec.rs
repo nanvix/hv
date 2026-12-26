@@ -18,7 +18,7 @@ use hv_spec::abi::apic::vlapic_names;
 use hv_spec::exit::flush::child_call;
 use hv_spec::exit::{
     ApicAccess, Exit, ExitInfo as Report, can_take, cr8_source, eoi_broadcast, handled, mov_rights,
-    outranks, to_root,
+    outranks, refusable, to_root,
 };
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
@@ -421,7 +421,7 @@ impl<B: ControlBlock> Leg<B> {
     /// - for the end of an exit for which hv did its work under a stage B VP's lock (`steps::finished`),
     ///   none, `Exit::Yield` if the run ends there as hv's own return, or, where hv did no access to a page
     ///   that the vLAPIC claimed (`claimed`), `Run`, since the VP makes its access again;
-    /// - for hv's own return, `Exit::Yield`.
+    /// - for hv's own return, `Exit::Yield`, and where its checks refused the entry, `Exit::EntryRefused`.
     #[verifier::opaque]
     pub open spec fn takes(self, t: State) -> bool {
         let (s, cpu, apic) = (self.s, self.cpu, self.from.rec.apic);
@@ -494,6 +494,7 @@ impl<B: ControlBlock> Leg<B> {
                 self.runs(x.exited.at()) && exists|way: Way| #[trigger] self.serves(x, b, t, way)
             },
             Step::Yield(..) => exists|m: Report| #[trigger] self.exits(s, t, Exit::Yield, m),
+            Step::Refused => exists|m: Report| #[trigger] self.exits(s, t, Exit::EntryRefused, m),
             Step::Finished(stop) => if self.claimed() {
                 self.runs(self.to.rec) && t == self.ran(self.to.rec)
             } else if stop is None {
@@ -524,6 +525,9 @@ impl<B: ControlBlock> Leg<B> {
     ///   ends each one before the VP runs on, which is the run's code, and not the host's word (#2820);
     /// - for a call that flushes, hv-spec has steps from elsewhere while hv waits for its targets, and they
     ///   lead to where the wait ends (#2820);
+    /// - for an entry that hv's checks refused, hv-spec lets hv refuse the VP (`exit::refusable`), as
+    ///   `switch::refused::lemma_refusable` shows from what the run says of its checks
+    ///   (`child::turned_away`), on a platform that enters no state that they don't admit;
     /// - for the end of a stage B VP's exit for which hv did its work, but a HLT, the record that hv leaves
     ///   holds the VP as hv-spec's `Exit::Apic` left it, with the registers that the access completes
     ///   (#2784).
@@ -560,6 +564,7 @@ impl<B: ControlBlock> Leg<B> {
                 ||| woken(self.from)
                 ||| holds(self.s, self.v, self.to.rec)
             },
+            Step::Refused => refusable(self.s, self.v),
             Step::Planned(..) | Step::Ran(_) | Step::Passed(_) => true,
             Step::Untaken(_) | Step::Given(_) | Step::PicBack(_) | Step::Probed(_) => true,
             Step::Shut(_) | Step::Reflected(_) | Step::Yield(..) => true,

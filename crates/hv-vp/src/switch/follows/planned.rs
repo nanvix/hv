@@ -6,7 +6,7 @@
 
 use vstd::prelude::*;
 
-use hv_spec::exit::{Exit, ExitInfo as Report, can_take, inject, outranks, to_root};
+use hv_spec::exit::{Exit, ExitInfo as Report, can_take, inject, outranks, refusable, to_root};
 use hv_spec::prim::ROOT;
 use hv_spec::state::{Event, State, Vp};
 use hv_spec::system::proofs::lemma_next;
@@ -21,6 +21,7 @@ use crate::child::steps::{Phase, Step, yielded};
 use crate::child::{Late, replanned, requeued};
 use crate::directory::events::spec::vectors;
 use crate::record::Record;
+use crate::switch::refused::lemma_refused_a;
 use crate::switch::stage_b::inject::lemma_queued;
 use crate::switch::unplanned::{lemma_late_a, lemma_replanned_view_a, lemma_unplanned_a};
 
@@ -245,9 +246,10 @@ pub(super) proof fn lemma_no_step<B: ControlBlock>(leg: Leg<B>)
     assert(leg.takes(leg.s));
 }
 
-/// Where hv returns the CPU to the root on its own, hv-spec holds the VP as the record that the run
-/// returns does, whatever its run state and its request for the interrupt window: with the entry's
-/// injection as its delivery to redo, if hv planned one that ran nothing.
+/// Where hv returns the CPU to the root on its own, or after its checks refused the entry, hv-spec holds
+/// the VP as the record that the run returns does, whatever its run state and its request for the
+/// interrupt window: with the entry's injection as its delivery to redo, if hv planned one that ran
+/// nothing.
 proof fn lemma_kept<B: ControlBlock>(leg: Leg<B>)
     requires
         at(leg.s, leg.cpu, leg.v, leg.from),
@@ -273,6 +275,23 @@ pub(super) proof fn lemma_yield<B: ControlBlock>(leg: Leg<B>, t: State, m: Repor
         leg.s.running(leg.cpu).partition != ROOT,
     ensures
         leg.exits(leg.s, t, Exit::Yield, m) == (t == to_root(leg.s, leg.cpu, Exit::Yield, m)),
+{
+    reveal(Leg::exits);
+}
+
+/// hv-spec's exit for a refused entry leads to the root, too, where hv may refuse the VP.
+pub(super) proof fn lemma_refusal<B: ControlBlock>(leg: Leg<B>, t: State, m: Report)
+    requires
+        leg.s.cpus.contains_key(leg.cpu),
+        leg.s.running(leg.cpu).partition != ROOT,
+        refusable(leg.s, leg.s.running(leg.cpu)),
+    ensures
+        leg.exits(leg.s, t, Exit::EntryRefused, m) == (t == to_root(
+            leg.s,
+            leg.cpu,
+            Exit::EntryRefused,
+            m,
+        )),
 {
     reveal(Leg::exits);
 }
@@ -303,6 +322,37 @@ pub(super) proof fn lemma_yielded<B: ControlBlock>(leg: Leg<B>)
     }
     let t = to_root(s, cpu, Exit::Yield, first);
     lemma_yield(leg, t, first);
+    assert(leg.takes(t)) by {
+        reveal(Leg::takes);
+    }
+}
+
+/// hv's return where its checks refused the entry: hv-spec's `Exit::EntryRefused`, which leaves the VP
+/// as the record that the run returns (`lemma_kept`, `refused::lemma_refused_a`).
+pub(super) proof fn lemma_refused<B: ControlBlock>(leg: Leg<B>)
+    requires
+        leg.starts(),
+        leg.given(),
+        !leg.from.rec.apic,
+        leg.step is Refused,
+    ensures
+        leg.goes(),
+{
+    let (s, cpu, first) = (leg.s, leg.cpu, arbitrary());
+    lemma_kept(leg);
+    assert(leg.side is None && refusable(s, leg.v)) by {
+        reveal(Leg::given);
+    }
+    assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
+        let m = choose|m: Report| #[trigger] leg.exits(s, t, Exit::EntryRefused, m);
+        assert(leg.exits(s, t, Exit::EntryRefused, m)) by {
+            reveal(Leg::takes);
+        }
+        lemma_refusal(leg, t, m);
+        lemma_refused_a(s, cpu, leg.to.rec, m);
+    }
+    let t = to_root(s, cpu, Exit::EntryRefused, first);
+    lemma_refusal(leg, t, first);
     assert(leg.takes(t)) by {
         reveal(Leg::takes);
     }

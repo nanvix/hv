@@ -55,7 +55,7 @@ use crate::apic::access::{Access, Outcome};
 use crate::apic::plan::spec::accepts_pic;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
-use crate::record::spec::child_guest;
+use crate::record::spec::{child_guest, determined};
 #[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
 #[cfg(verus_keep_ghost)]
@@ -260,10 +260,13 @@ pub enum Step<B> {
     Served(Served<B>),
     /// hv returns the CPU to the root on its own, for this reason, with the VP as it was, and with what
     /// the entry was to inject if hv planned one that ran nothing: hv-spec's `Exit::Yield`
-    /// (`switch::unplanned`), if hv was interrupted. The root reads an entry that the entry checks refuse
-    /// (`Stop::Invalid`) as an exit, for the VP's invalid state (#3031). That they refused it is
-    /// `child::enter_planned`'s code. `Reach` says how far hv got with an entry before.
+    /// (`switch::unplanned`). `Reach` says how far hv got with an entry before.
     Yield(Stop, Reach),
+    /// hv's checks refused the entry that it planned, so the VP didn't run, and hv returns the CPU to
+    /// the root (`Stop::Invalid`) with the VP as a yield leaves it (`refused`): hv-spec's
+    /// `Exit::EntryRefused` (`switch::refused`). Why they refused it, the run's contract says
+    /// (`child::turned_away`).
+    Refused,
     /// hv stops the machine, for this reason (`halts`), so the VP no longer matters: at the entry
     /// that it planned, if `true`, which reached the processor, or at an exit.
     Halt(Stop, bool),
@@ -297,6 +300,7 @@ impl<B: ControlBlock> Step<B> {
             Step::Accessed(_) | Step::Halted(..) => None,
             Step::Shut(_) | Step::Reflected(_) => Some(Stop::Shutdown),
             Step::Forwarded(_, stop) | Step::Yield(stop, _) | Step::Halt(stop, _) => Some(stop),
+            Step::Refused => Some(Stop::Invalid),
             Step::Finished(stop) => stop,
         }
     }
@@ -311,7 +315,7 @@ impl<B: ControlBlock> Step<B> {
         match self {
             Step::Planned(_, w) => made.push(Call::Refresh).push(Call::Windows(w)),
             Step::Yield(_, Reach::Checked) => made.push(Call::Refresh).push(Call::Unused),
-            Step::Yield(_, Reach::Planned) => made.push(Call::Unused),
+            Step::Yield(_, Reach::Planned) | Step::Refused => made.push(Call::Unused),
             Step::Yield(_, Reach::Gated) => made.push(Call::Entering),
             Step::Yield(_, Reach::Unasked) => made,
             Step::Served(Served { exited: e, .. }) => own::spec::calls(
@@ -404,9 +408,9 @@ impl<B: ControlBlock> Step<B> {
             },
             Step::Yield(stop, reach) => {
                 &&& (reach is Planned || reach is Gated) == from.phase is Planned
-                &&& stop is Interrupted || stop is Invalid && from.phase is Planned
-                &&& yielded(from, to)
+                &&& stop is Interrupted && yielded(from, to)
             },
+            Step::Refused => refused(from, to),
             Step::Halt(stop, entry) => halts(stop, entry, from),
             Step::Finished(stop) => finished(stop, from, to),
         }
@@ -741,6 +745,15 @@ pub open spec fn yielded<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool 
     &&& to.phase is Out
 }
 
+/// hv's checks refused the entry that hv planned at point `from` (`enter_planned`), and hv leaves the
+/// VP at `to` as it does where it returns on its own (`yielded`): active, for hv-spec, and with a
+/// control block that the record's view gives back (`determined`).
+pub open spec fn refused<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
+    let g = to.rec.block.guest();
+    &&& from.phase is Planned && yielded(from, to)
+    &&& g.activity@ is Active && determined(g, B::spec_fixed())
+}
+
 /// The steps of a VP's run, from the point where it started (`start`): each step with the point that
 /// it leads to.
 pub struct Steps<B> {
@@ -804,6 +817,11 @@ impl<B: ControlBlock> Steps<B> {
     /// The run's last step says that the gate held its entry back (`Reach::Gated`).
     pub closed spec fn gated(self) -> bool {
         self.steps.len() > 0 && self.steps.last().0 matches Step::Yield(_, Reach::Gated)
+    }
+
+    /// The run's last step says that hv's checks refused its entry (`Step::Refused`).
+    pub closed spec fn refused(self) -> bool {
+        self.steps.len() > 0 && self.steps.last().0 is Refused
     }
 
     /// The record of the point where the run is.
@@ -937,6 +955,7 @@ impl<B: ControlBlock> Steps<B> {
         ensures
             r.calls() == step.calls(self.calls()),
             r.gated() == (step matches Step::Yield(_, Reach::Gated)),
+            r.refused() == step is Refused,
     {
         hide(Step::calls);
         assert(r.steps.drop_last() =~= self.steps);
@@ -1012,6 +1031,7 @@ impl<B: ControlBlock> Steps<B> {
             r.calls() == step.calls(self.calls()),
             r.entries() == step.entries(Point { rec, left, phase }, to, self.entries()),
             r.gated() == (step matches Step::Yield(_, Reach::Gated)),
+            r.refused() == step is Refused,
             r.ends(to.rec, to.left, to.phase, step.stop()),
             r.rec() == to.rec,
             step.stop() is None ==> (to.phase matches Phase::Exited { info, held, carried, did }

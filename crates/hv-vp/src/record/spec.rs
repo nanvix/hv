@@ -321,6 +321,13 @@ pub open spec fn state_of(regs: Regs, activity: Activity, fixed: Fixed) -> Guest
     }
 }
 
+/// The guest states that hv's checks before each entry of a child's VP admit (`child::enter_planned`)
+/// on CPUs whose entry capabilities are `caps`: those that the backend's entry checks accept, but
+/// 32-bit PAE paging, which v0 refuses (`dispatch::pae_paging`).
+pub open spec fn admitted<P: Processor>(caps: P::EntryCaps) -> ISet<GuestState> {
+    ISet::new(|s: GuestState| P::accepts(caps, s) && !s.pae())
+}
+
 /// The registers and activities that hv can enter a child's VP with on CPUs whose entry
 /// capabilities are `caps`, and whose rules for the switched MSRs are `rules`: those whose state
 /// the backend's entry checks accept, but 32-bit PAE paging, which v0 refuses
