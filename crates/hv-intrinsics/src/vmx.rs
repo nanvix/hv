@@ -10,13 +10,14 @@
 //! operands that it rejects outright, raises #UD or #GP instead, which hv treats as fatal.
 //!
 //! The wrappers are in [`crate::hardware`], with every other privileged instruction's and the
-//! model of what each one does. Only the files that docs/TRUSTED.md lists may use `vmptrld`,
-//! `vmwrite`, `vmlaunch`, and `vmresume` ("Restricted names"), so this module doesn't re-export
-//! them.
+//! model of what each one does. They take the hardware's token, which `hardware::machine` keeps
+//! in an atomic invariant: hv executes them through its `Core`s and `Handle`, which keep T1 at
+//! each one. Only the files that docs/TRUSTED.md lists may use `vmptrld`, `vmwrite`, `vmlaunch`,
+//! and `vmresume` ("Restricted names").
 
 use vstd::prelude::*;
 
-pub use crate::hardware::{exit_rip, invept, invvpid, vmclear, vmread, vmxoff, vmxon};
+pub use crate::hardware::exit_rip;
 
 verus! {
 

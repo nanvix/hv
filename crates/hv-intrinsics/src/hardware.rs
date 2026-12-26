@@ -21,9 +21,12 @@
 //! Every privileged instruction that hv and hvloader execute is in this file: `cargo xtask
 //! trust-report` fails if one appears in another file, other than the guest code that hv only
 //! hands to a guest, which docs/TRUSTED.md lists ("Privileged instructions").
-//! The wrappers don't yet take the token or require their transitions' preconditions: each one's
-//! documentation names the transition that models it, and the models document what they leave
-//! out.
+//!
+//! The wrappers of the VM instructions take the token, and require that T1 holds and that the
+//! instruction keeps it (`isolation`); hv executes them only through `machine`, which keeps the
+//! token in an atomic invariant and proves both at each call. The other wrappers don't take the
+//! token yet: each one's documentation names the transition that models it, and the models
+//! document what they leave out.
 
 use core::arch::{asm, naked_asm};
 use core::mem::offset_of;
@@ -33,7 +36,7 @@ use core::sync::atomic::AtomicU32;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsToRaw;
 
-use hv_hwspec::addr::{PhysAddr, PhysMem};
+use hv_hwspec::addr::{FrameNumber, PhysAddr, PhysMem};
 use hv_hwspec::ept::EptCaps;
 use hv_hwspec::svm::npt::NptCaps;
 use hv_hwspec::svm::tlb::SvmTlbState;
@@ -49,7 +52,7 @@ use crate::vmx::{
 #[cfg(verus_only)]
 use crate::vmx::{gave, invept_ran, invvpid_ran, wrote};
 #[cfg(verus_only)]
-use hv_hwspec::addr::AccessKind;
+use hv_hwspec::addr::{AccessKind, frame_number};
 #[cfg(verus_only)]
 use hv_hwspec::apic::{DeliveryMode, icr_delivery_mode, icr_vector, ipi_addresses};
 #[cfg(verus_only)]
@@ -75,6 +78,9 @@ use vstd::raw_ptr::Provenance;
 #[cfg(verus_only)]
 use vstd::set_lib::set_int_range;
 
+#[cfg(verus_keep_ghost)]
+pub mod isolation;
+pub mod machine;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 
@@ -173,6 +179,11 @@ const _: () = assert!(
 );
 
 verus! {
+
+// For `lemma_overlap`, which needs a physical address to fit in a `usize`. The plain build's
+// expansion of the directive has braces that rustc deems unneeded.
+#[cfg_attr(not(verus_keep_ghost), allow(unused_braces))]
+global size_of usize == 8;
 
 /// A processor, by its x2APIC ID.
 pub type CpuId = u32;
@@ -304,13 +315,36 @@ pub ghost struct Region {
     pub size: nat,
 }
 
+/// The root of a guest's translation of its physical addresses: an EPT, by its EPT pointer, or a
+/// nested page table, by its nested CR3.
+pub ghost enum Root {
+    Ept(u64),
+    Npt(u64),
+}
+
+/// hv's ghost labels on the hardware's memory, which no instruction reads or writes: the roots of
+/// the tables that hv keeps for its guests (`roots`), those of its children's (`children`), the
+/// frames that hold the tables' entries (`tables`), the roots that each processor may be running a
+/// guest on, or about to, which hv keeps as roots (`leased`), and the pages that hv keeps as VMCBs
+/// of its guests, which hold no table's frame (`vmcbs`). T1 (`State::t1`) speaks of them, and only
+/// hv's own steps change them (`State::hv_step`), but for the leases, which only the processors
+/// that hold them change, and the VMCBs, which only grow (`machine`).
+pub ghost struct Labels {
+    pub roots: Set<Root>,
+    pub children: Set<Root>,
+    pub tables: Set<FrameNumber>,
+    pub leased: Set<(Root, CpuId)>,
+    pub vmcbs: Set<PhysAddr>,
+}
+
 /// The state of the hardware: its processors, the VMCSs by the physical addresses of their
 /// regions, memory as the hardware reads it, the regions of memory that it owns by their physical
-/// addresses, and the capabilities of EPT and of nested paging.
+/// addresses, the capabilities of EPT and of nested paging, and hv's ghost labels on its memory.
 ///
 /// The model leaves out the processors' own paging, apart from the tables that they own, and what
 /// devices, DMA, and system-management mode do. Memory that the hardware doesn't own may change
-/// at any step, since hv writes it without a transition.
+/// at any step, since hv writes it without a transition, but for the frames of its guests' tables,
+/// which only hv's own steps change (`State::hv_step`).
 pub ghost struct State {
     pub cpus: Map<CpuId, Processor>,
     pub vmcss: Map<PhysAddr, Vmcs>,
@@ -318,6 +352,7 @@ pub ghost struct State {
     pub owned: Map<PhysAddr, Region>,
     pub ept_caps: EptCaps,
     pub npt_caps: NptCaps,
+    pub labels: Labels,
 }
 
 /// The MSRs that the model tracks, and the x2APIC ICR (SDM Vol. 4 Table 2-2, APM §15.30.4).
@@ -562,6 +597,17 @@ pub open spec fn saved(p: Processor) -> Saved {
     Saved { cr0: p.cr0, cr3: p.cr3, cr4: p.cr4, efer: p.efer, gdtr: p.gdtr, idtr: p.idtr }
 }
 
+/// No labels.
+pub open spec fn no_labels() -> Labels {
+    Labels {
+        roots: Set::empty(),
+        children: Set::empty(),
+        tables: Set::empty(),
+        leased: Set::empty(),
+        vmcbs: Set::empty(),
+    }
+}
+
 /// No mappings.
 pub open spec fn no_mappings() -> TlbState {
     TlbState { guest_phys: Set::empty(), combined: Set::empty() }
@@ -582,18 +628,15 @@ pub open spec fn initialized(q: Processor) -> bool {
 
 /// Whether processor `p` may become `q` when it receives the IPI that a write of `icr` to the
 /// x2APIC ICR sends (SDM Vol. 3A §13.6.1, §11.4.4): INIT resets a processor that doesn't run hv
-/// or a guest, and a start-up IPI starts one that waits for it. The model leaves open what INIT
-/// does to a processor that runs hv or a guest, where VMX root operation and a clear GIF hold it
-/// pending (SDM Vol. 3C §26.8, APM §15.17), and what an IPI with a reserved delivery mode does.
-/// Other IPIs change nothing that the model tracks.
+/// or a guest, and a start-up IPI starts one that waits for it. INIT to a processor in VMX
+/// operation stays pending, since VMX root operation blocks it, and a VM exit takes it from a
+/// guest (SDM Vol. 3C §26.8, §28.2); to a processor that runs hv or a guest outside VMX
+/// operation, as under SVM, where a clear GIF holds it pending (APM §15.17), the model lets it
+/// reset the processor or leave it as it is. The model takes an IPI with a reserved delivery
+/// mode as it takes INIT. Other IPIs change nothing that the model tracks.
 pub open spec fn receives(p: Processor, q: Processor, icr: u64) -> bool {
     match icr_delivery_mode(icr) {
-        Some(DeliveryMode::Init) => match p.activity {
-            Activity::Firmware | Activity::WaitForSipi | Activity::Starting { .. } => initialized(
-                q,
-            ),
-            _ => true,
-        },
+        Some(DeliveryMode::Init) | None => inits(p, q),
         Some(DeliveryMode::StartUp) => {
             let started = Processor {
                 activity: Activity::Starting { vector: icr_vector(icr) as u8 },
@@ -606,7 +649,18 @@ pub open spec fn receives(p: Processor, q: Processor, icr: u64) -> bool {
             }
         },
         Some(_) => q == p,
-        None => true,
+    }
+}
+
+/// Whether INIT may take processor `p` to `q` (`receives`).
+pub open spec fn inits(p: Processor, q: Processor) -> bool {
+    match p.activity {
+        Activity::Firmware | Activity::WaitForSipi | Activity::Starting { .. } => initialized(q),
+        _ => if p.vmx is Some {
+            q == p
+        } else {
+            q == p || initialized(q)
+        },
     }
 }
 
@@ -709,30 +763,34 @@ impl Processor {
     }
 }
 
+/// The VM-execution, VM-exit, and VM-entry controls in a VMCS's fields `f`.
+pub open spec fn controls_of(f: spec_fn(u32) -> u64) -> VmcsControls {
+    VmcsControls {
+        pin: f(FIELD_PIN) as u32,
+        proc1: f(FIELD_PROC) as u32,
+        proc2: f(FIELD_PROC2) as u32,
+        exit: f(FIELD_EXIT) as u32,
+        entry: f(FIELD_ENTRY) as u32,
+        cr3_target_count: f(FIELD_CR3_TARGET_COUNT) as u32,
+        io_bitmap_a: f(FIELD_IO_BITMAP_A),
+        io_bitmap_b: f(FIELD_IO_BITMAP_B),
+        msr_bitmap: f(FIELD_MSR_BITMAP),
+        vpid: f(FIELD_VPID) as u16,
+        eptp: f(FIELD_EPTP),
+        tsc_multiplier: f(FIELD_TSC_MULTIPLIER),
+        exit_msr_store_count: f(FIELD_EXIT_MSR_STORE_COUNT) as u32,
+        exit_msr_load_count: f(FIELD_EXIT_MSR_LOAD_COUNT) as u32,
+        entry_msr_load_count: f(FIELD_ENTRY_MSR_LOAD_COUNT) as u32,
+        event: f(FIELD_ENTRY_INTERRUPTION) as u32,
+        event_error_code: f(FIELD_ENTRY_ERROR_CODE) as u32,
+        entry_instruction_length: f(FIELD_ENTRY_INSTRUCTION_LENGTH) as u32,
+    }
+}
+
 impl Vmcs {
     /// The VM-execution, VM-exit, and VM-entry controls in its fields.
     pub open spec fn controls(self) -> VmcsControls {
-        let f = self.fields;
-        VmcsControls {
-            pin: f(FIELD_PIN) as u32,
-            proc1: f(FIELD_PROC) as u32,
-            proc2: f(FIELD_PROC2) as u32,
-            exit: f(FIELD_EXIT) as u32,
-            entry: f(FIELD_ENTRY) as u32,
-            cr3_target_count: f(FIELD_CR3_TARGET_COUNT) as u32,
-            io_bitmap_a: f(FIELD_IO_BITMAP_A),
-            io_bitmap_b: f(FIELD_IO_BITMAP_B),
-            msr_bitmap: f(FIELD_MSR_BITMAP),
-            vpid: f(FIELD_VPID) as u16,
-            eptp: f(FIELD_EPTP),
-            tsc_multiplier: f(FIELD_TSC_MULTIPLIER),
-            exit_msr_store_count: f(FIELD_EXIT_MSR_STORE_COUNT) as u32,
-            exit_msr_load_count: f(FIELD_EXIT_MSR_LOAD_COUNT) as u32,
-            entry_msr_load_count: f(FIELD_ENTRY_MSR_LOAD_COUNT) as u32,
-            event: f(FIELD_ENTRY_INTERRUPTION) as u32,
-            event_error_code: f(FIELD_ENTRY_ERROR_CODE) as u32,
-            entry_instruction_length: f(FIELD_ENTRY_INSTRUCTION_LENGTH) as u32,
-        }
+        controls_of(self.fields)
     }
 }
 
@@ -815,9 +873,10 @@ impl State {
     }
 
     /// Whether the word at `a` may take its value in `post`: each region that the hardware owns
-    /// and that holds it allows the change, or a guest may write it.
+    /// and that holds it allows the change, but in a frame of hv's guests' tables (`Labels`),
+    /// which only hv's own steps change (`hv_step`); or a guest may write it.
     pub open spec fn may_change(self, post: State, a: PhysAddr) -> bool {
-        ||| forall|base: PhysAddr| #[trigger]
+        ||| !self.labels.tables.contains(frame_number(a)) && forall|base: PhysAddr| #[trigger]
             self.owned.contains_key(base) && base <= a < base + self.owned[base].size
                 ==> self.region_allows(post, base, a)
         ||| exists|c: CpuId| #[trigger]
@@ -1494,9 +1553,56 @@ impl State {
         &&& self.mem_changes(post, |a: PhysAddr| false)
     }
 
-    /// A step of the hardware's own, between hv's steps.
+    /// Whether hv may store to the word at `a` without the token (`hv_step`): the hardware owns
+    /// no region that holds it, but VMCBs that no processor uses.
+    pub open spec fn hv_may_store(self, a: PhysAddr) -> bool {
+        forall|base: PhysAddr| #[trigger]
+            self.owned.contains_key(base) && base <= a < base + self.owned[base].size ==> {
+                &&& self.owned[base].purpose == Purpose::Vmcb
+                &&& !self.in_use(base)
+            }
+    }
+
+    /// Whether hv's steps without the token may take processor `p` to `q`: they change its
+    /// registers, but not its VMX operation, what it runs, or its guest mappings, or the IPIs that
+    /// hv sends reach it (`receives`).
+    pub open spec fn hv_keeps(p: Processor, q: Processor) -> bool {
+        ||| {
+            &&& q.vmx == p.vmx
+            &&& q.activity == p.activity
+            &&& q.tlb == p.tlb
+            &&& q.svm_tlb == p.svm_tlb
+        }
+        ||| exists|icr: u64| #[trigger] receives(p, q, icr)
+    }
+
+    /// Steps of hv's that the model doesn't take through the token, on any processor: writes to
+    /// its registers and MSRs, IPIs, stores to memory that the hardware doesn't own, edits of its
+    /// guests' tables among them, and changes to its labels (`Labels`), but the roots that it
+    /// leases and its VMCBs. It keeps the VMCSs, the regions that the hardware owns, and the
+    /// capabilities.
+    ///
+    /// The model takes it that these steps keep `safe`, which hv's code doesn't show yet: it's a
+    /// premise of T1 (docs/TRUSTED.md, "hv's steps without the hardware's token").
+    pub open spec fn hv_step(self, post: State) -> bool {
+        &&& post.vmcss == self.vmcss
+        &&& post.owned == self.owned
+        &&& post.ept_caps == self.ept_caps
+        &&& post.npt_caps == self.npt_caps
+        &&& post.labels.leased == self.labels.leased
+        &&& post.labels.vmcbs == self.labels.vmcbs
+        &&& post.cpus.dom() == self.cpus.dom()
+        &&& forall|c: CpuId| #[trigger]
+            self.cpus.contains_key(c) ==> State::hv_keeps(self.cpus[c], post.cpus[c])
+        &&& forall|a: PhysAddr| #[trigger] (post.mem)(a) != (self.mem)(a) ==> self.hv_may_store(a)
+        &&& self.safe() ==> post.safe()
+    }
+
+    /// A step of the hardware's own, between hv's steps, or one of hv's that the model doesn't take
+    /// through the token (`hv_step`).
     pub open spec fn environment(self, post: State) -> bool {
         ||| self.background(post)
+        ||| self.hv_step(post)
         ||| exists|c: CpuId| #[trigger] self.cpus.contains_key(c) && self.vmx_exit(post, c)
         ||| exists|c: CpuId| #[trigger] self.cpus.contains_key(c) && self.svm_exit(post, c)
         ||| exists|c: CpuId, msr: u32, value: u64| #[trigger]
@@ -1556,6 +1662,7 @@ impl State {
             self.cpus.contains_key(c) && c != bsp ==> self.cpus[c].activity is Firmware
         &&& self.vmcss.is_empty()
         &&& self.owned == Map::empty().insert(tables, Region { purpose: Purpose::Table, size })
+        &&& self.labels == no_labels()
     }
 
     /// Whether the hardware owns the region at `base`, of `size` bytes or more, for `purpose`.
@@ -1634,6 +1741,29 @@ pub tracked struct Hardware {
     tracked memory: Map<PhysAddr, PointsToRaw>,
 }
 
+/// Two permissions to physical memory don't both cover address `a`.
+proof fn lemma_overlap(tracked p: &mut PointsToRaw, tracked q: &mut PointsToRaw, a: PhysAddr)
+    requires
+        old(p).dom().contains(a as int),
+        old(q).dom().contains(a as int),
+    ensures
+        false,
+{
+    broadcast use {vstd::layout::group_layout_axioms, vstd::layout::align_of_u8};
+
+    let tracked mut p1 = PointsToRaw::empty(p.provenance());
+    vstd::modes::tracked_swap(p, &mut p1);
+    let tracked mut q1 = PointsToRaw::empty(q.provenance());
+    vstd::modes::tracked_swap(q, &mut q1);
+    let tracked (x, _) = p1.split(set![a as int]);
+    let tracked (y, _) = q1.split(set![a as int]);
+    assert(x.is_range(a as int, 1));
+    assert(y.is_range(a as int, 1));
+    let tracked mut tx = x.into_typed::<u8>(a as usize);
+    let tracked ty = y.into_typed::<u8>(a as usize);
+    tx.is_disjoint(&ty);
+}
+
 impl View for Hardware {
     type V = State;
 
@@ -1650,6 +1780,7 @@ impl Hardware {
             self.memory.contains_key(base) ==> {
                 &&& self.memory[base].is_range(base as int, self.state.owned[base].size as int)
                 &&& self.memory[base].provenance() == physical()
+                &&& self.state.owned[base].size > 0
             }
     }
 
@@ -1679,14 +1810,16 @@ impl Hardware {
 
     /// Gives the hardware the region `region` of memory at `base`, which `perm` covers. What the
     /// region holds becomes unknown to the model, since `perm` doesn't track what hv wrote there.
+    /// The hardware owned no region at `base`, since the token holds the permission to each one.
     pub proof fn give(tracked &mut self, base: PhysAddr, region: Region, tracked perm: PointsToRaw)
         requires
             old(self).wf(),
-            !old(self)@.owned.contains_key(base),
+            region.size > 0,
             perm.is_range(base as int, region.size as int),
             perm.provenance() == physical(),
         ensures
             final(self).wf(),
+            !old(self)@.owned.contains_key(base),
             final(self)@ == (State {
                 owned: old(self)@.owned.insert(base, region),
                 mem: final(self)@.mem,
@@ -1696,8 +1829,88 @@ impl Hardware {
                 (final(self)@.mem)(a) != (old(self)@.mem)(a) ==> base <= a < base + region.size,
             old(self).ownership_inv() ==> final(self).ownership_inv(),
     {
+        let tracked mut perm = perm;
+        if self.memory.contains_key(base) {
+            let tracked mut mine = self.memory.tracked_remove(base);
+            lemma_overlap(&mut mine, &mut perm, base);
+        }
         self.memory.tracked_insert(base, perm);
         self.state = State { owned: self.state.owned.insert(base, region), ..self.state };
+    }
+
+    /// Leases root `r` to processor `c`, which is about to run a guest on it (`Labels`).
+    ///
+    /// Trusted: hv leases only the roots of its guests' tables, whose walks keep `State::safe`
+    /// (docs/TRUSTED.md, "hv's steps without the hardware's token").
+    #[verifier::external_body]
+    pub(crate) proof fn lease(tracked &mut self, r: Root, c: CpuId)
+        requires
+            old(self).wf(),
+            old(self)@.safe(),
+        ensures
+            final(self).wf(),
+            final(self)@ == (State {
+                labels: Labels {
+                    roots: old(self)@.labels.roots.insert(r),
+                    leased: old(self)@.labels.leased.insert((r, c)),
+                    ..old(self)@.labels
+                },
+                ..old(self)@
+            }),
+            final(self)@.safe(),
+    {
+        unimplemented!()
+    }
+
+    /// Ends processor `c`'s leases (`Labels`), but that of the root of the guest that it runs, if
+    /// it runs one (`State::released`).
+    pub(crate) proof fn release(tracked &mut self, c: CpuId)
+        requires
+            old(self).wf(),
+            old(self)@.safe(),
+        ensures
+            final(self).wf(),
+            final(self)@ == old(self)@.released(c),
+            final(self)@.safe(),
+    {
+        let ghost s = self.state;
+        self.state = self.state.released(c);
+        isolation::proofs::lemma_release(s, c);
+    }
+
+    /// The memory that a permission covers holds no frame of hv's guests' tables (`Labels`).
+    ///
+    /// Trusted: hv gives the hardware no memory that holds its guests' tables (docs/TRUSTED.md,
+    /// "hv's steps without the hardware's token").
+    #[verifier::external_body]
+    pub(crate) proof fn avoids_tables(tracked &self, tracked perm: &PointsToRaw)
+        requires
+            perm.provenance() == physical(),
+        ensures
+            forall|a: PhysAddr| #[trigger]
+                perm.dom().contains(a as int) ==> !self@.labels.tables.contains(frame_number(a)),
+    {
+    }
+
+    /// Labels the page at `vmcb` as a VMCB of hv's guests (`Labels`), which an SVM guest may run
+    /// on, though hv keeps writing it.
+    ///
+    /// Trusted: the page holds no frame of hv's guests' tables, and never will (docs/TRUSTED.md,
+    /// "hv's steps without the hardware's token").
+    #[verifier::external_body]
+    pub(crate) proof fn claim(tracked &mut self, vmcb: PhysAddr)
+        requires
+            old(self).wf(),
+            old(self)@.safe(),
+        ensures
+            final(self).wf(),
+            final(self)@ == (State {
+                labels: Labels { vmcbs: old(self)@.labels.vmcbs.insert(vmcb), ..old(self)@.labels },
+                ..old(self)@
+            }),
+            final(self)@.safe(),
+    {
+        unimplemented!()
     }
 
     /// Takes back the region that the hardware owns at `base`, which it no longer uses. A VMCS's
@@ -1738,12 +1951,13 @@ impl Hardware {
 ///
 /// # Safety
 ///
-/// hv calls this once, on its bootstrap processor, before it starts another, and `tables` and
-/// `size` cover the page tables that CR3 points to, which aren't at address 0.
+/// hv calls this once, through `machine::start`, on its bootstrap processor, before it starts
+/// another, and `tables` and `size` cover the page tables that CR3 points to, which aren't at
+/// address 0.
 #[verifier::external_body]
 // Only ghost code reads `tables` and `size`, and plain builds erase ghost code.
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
-pub unsafe fn boot(tables: u64, size: u64) -> (r: (
+pub(crate) unsafe fn boot(tables: u64, size: u64) -> (r: (
     Ghost<CpuId>,
     Tracked<Hardware>,
     Tracked<PointsToRaw>,
@@ -2799,7 +3013,22 @@ fn vmx_status(cf: u8, zf: u8) -> Result<(), VmFail> {
 /// IA32_FEATURE_CONTROL is locked with VMX enabled outside SMX. `region` is a 4-KByte frame that
 /// starts with the VMCS revision identifier, and nothing else uses it until VMXOFF.
 #[verifier::external_body]
-pub unsafe fn vmxon(region: u64) -> Result<(), VmFail>
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) unsafe fn vmxon(
+    region: u64,
+    Tracked(hw): Tracked<&mut Hardware>,
+    Ghost(c): Ghost<CpuId>,
+) -> (r: Result<(), VmFail>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: Result<(), VmFail>|
+            #![trigger old(hw)@.vmxon_after(post, c, region, r)]
+            old(hw)@.vmxon_after(post, c, region, r) ==> post.inv(),
+    ensures
+        final(hw).wf(),
+        old(hw)@.vmxon_after(final(hw)@, c, region, r),
     opens_invariants none
     no_unwind
 {
@@ -2828,7 +3057,19 @@ pub unsafe fn vmxon(region: u64) -> Result<(), VmFail>
 /// The processor is in VMX root operation, and no VMCS that it may have cached is used again
 /// without a VMCLEAR first.
 #[verifier::external_body]
-pub unsafe fn vmxoff() -> Result<(), VmFail>
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) unsafe fn vmxoff(Tracked(hw): Tracked<&mut Hardware>, Ghost(c): Ghost<CpuId>) -> (r:
+    Result<(), VmFail>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: Result<(), VmFail>|
+            #![trigger old(hw)@.vmxoff_after(post, c, r)]
+            old(hw)@.vmxoff_after(post, c, r) ==> post.inv(),
+    ensures
+        final(hw).wf(),
+        old(hw)@.vmxoff_after(final(hw)@, c, r),
     opens_invariants none
     no_unwind
 {
@@ -2860,7 +3101,22 @@ pub unsafe fn vmxoff() -> Result<(), VmFail>
 /// writes back only this processor's copy of a VMCS, so a copy that another processor holds could
 /// later overwrite the region (SDM Vol. 3C §27.11.1).
 #[verifier::external_body]
-pub unsafe fn vmclear(vmcs: u64) -> Result<(), VmFail>
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) unsafe fn vmclear(
+    vmcs: u64,
+    Tracked(hw): Tracked<&mut Hardware>,
+    Ghost(c): Ghost<CpuId>,
+) -> (r: Result<(), VmFail>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: Result<(), VmFail>|
+            #![trigger old(hw)@.vmclear_after(post, c, vmcs, r)]
+            old(hw)@.vmclear_after(post, c, vmcs, r) ==> post.inv(),
+    ensures
+        final(hw).wf(),
+        old(hw)@.vmclear_after(final(hw)@, c, vmcs, r),
     opens_invariants none
     no_unwind
 {
@@ -2890,7 +3146,22 @@ pub unsafe fn vmclear(vmcs: u64) -> Result<(), VmFail>
 /// The processor is in VMX root operation, and `vmcs` is a VMCS region of hv's that's clear, or
 /// active on this processor only.
 #[verifier::external_body]
-pub unsafe fn vmptrld(vmcs: u64) -> Result<(), VmFail>
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) unsafe fn vmptrld(
+    vmcs: u64,
+    Tracked(hw): Tracked<&mut Hardware>,
+    Ghost(c): Ghost<CpuId>,
+) -> (r: Result<(), VmFail>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: Result<(), VmFail>|
+            #![trigger old(hw)@.vmptrld_after(post, c, vmcs, r)]
+            old(hw)@.vmptrld_after(post, c, vmcs, r) ==> post.inv(),
+    ensures
+        final(hw).wf(),
+        old(hw)@.vmptrld_after(final(hw)@, c, vmcs, r),
     opens_invariants none
     no_unwind
 {
@@ -2915,8 +3186,19 @@ pub unsafe fn vmptrld(vmcs: u64) -> Result<(), VmFail>
 ///
 /// Modeled by `State::vmread`.
 #[verifier::external_body]
-pub fn vmread(field: u32) -> (r: Result<u64, VmFail>)
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) fn vmread(field: u32, Tracked(hw): Tracked<&mut Hardware>, Ghost(c): Ghost<CpuId>) -> (r:
+    Result<u64, VmFail>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: Result<u64, VmFail>|
+            #![trigger old(hw)@.vmread_after(post, c, r)]
+            old(hw)@.vmread_after(post, c, r) ==> post.inv(),
     ensures
+        final(hw).wf(),
+        old(hw)@.vmread_after(final(hw)@, c, r),
         r matches Ok(value) ==> gave(field, value),
     opens_invariants none
     no_unwind
@@ -2949,8 +3231,23 @@ pub fn vmread(field: u32) -> (r: Result<u64, VmFail>)
 /// guest-state fields keep every guest within what it may use: memory (EPT), ports and MSRs (the
 /// bitmaps), and events.
 #[verifier::external_body]
-pub unsafe fn vmwrite(field: u32, value: u64) -> (r: Result<(), VmFail>)
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) unsafe fn vmwrite(
+    field: u32,
+    value: u64,
+    Tracked(hw): Tracked<&mut Hardware>,
+    Ghost(c): Ghost<CpuId>,
+) -> (r: Result<(), VmFail>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: Result<(), VmFail>|
+            #![trigger old(hw)@.vmwrite_after(post, c, field, value, r)]
+            old(hw)@.vmwrite_after(post, c, field, value, r) ==> post.inv(),
     ensures
+        final(hw).wf(),
+        old(hw)@.vmwrite_after(final(hw)@, c, field, value, r),
         r is Ok ==> wrote(field, value),
     opens_invariants none
     no_unwind
@@ -2990,8 +3287,9 @@ pub fn exit_rip() -> u64
 /// failure of an entry that didn't happen. An entry that fails the checks on the guest state also
 /// exits, with bit 31 of the exit reason set (§29.8).
 ///
-/// Modeled by `State::vm_entry`, with `resume` false, and the VM exit that it returns at
-/// by `State::vmx_exit`.
+/// Modeled by `State::vm_entry`, with `resume` false. The guest's run and the VM exit that it
+/// returns at (`State::vmx_exit`) are steps of the hardware's own, which the next wrapper's
+/// contract takes in (`State::env_then`).
 ///
 /// # Safety
 ///
@@ -3001,11 +3299,24 @@ pub fn exit_rip() -> u64
 /// what `switch` turns on: IA32_SPEC_CTRL, which holds `switch.host_spec_ctrl` and accepts
 /// `switch.guest_spec_ctrl`, for `spec_ctrl`, and IA32_FLUSH_CMD for `flush_l1d`.
 #[verifier::external_body]
-pub unsafe fn vmlaunch(
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) unsafe fn vmlaunch(
     gprs: &mut VmxGprs,
     gate: Option<&AtomicU32>,
     switch: &mut VmxSwitch,
-) -> Result<VmxEntry, VmFail>
+    Tracked(hw): Tracked<&mut Hardware>,
+    Ghost(c): Ghost<CpuId>,
+) -> (r: Result<VmxEntry, VmFail>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: Result<VmxEntry, VmFail>|
+            #![trigger old(hw)@.vm_entry_after(post, c, false, r)]
+            old(hw)@.vm_entry_after(post, c, false, r) ==> post.inv(),
+    ensures
+        final(hw).wf(),
+        old(hw)@.vm_entry_after(final(hw)@, c, false, r),
     opens_invariants none
     no_unwind
 {
@@ -3019,18 +3330,30 @@ pub unsafe fn vmlaunch(
 /// Resumes the guest of the current VMCS, whose launch state is launched, as `vmlaunch` does
 /// (§33.3 VMRESUME).
 ///
-/// Modeled by `State::vm_entry`, with `resume` true, and the VM exit that it returns at by
-/// `State::vmx_exit`.
+/// Modeled by `State::vm_entry`, with `resume` true, as for `vmlaunch`.
 ///
 /// # Safety
 ///
 /// As for `vmlaunch`.
 #[verifier::external_body]
-pub unsafe fn vmresume(
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) unsafe fn vmresume(
     gprs: &mut VmxGprs,
     gate: Option<&AtomicU32>,
     switch: &mut VmxSwitch,
-) -> Result<VmxEntry, VmFail>
+    Tracked(hw): Tracked<&mut Hardware>,
+    Ghost(c): Ghost<CpuId>,
+) -> (r: Result<VmxEntry, VmFail>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: Result<VmxEntry, VmFail>|
+            #![trigger old(hw)@.vm_entry_after(post, c, true, r)]
+            old(hw)@.vm_entry_after(post, c, true, r) ==> post.inv(),
+    ensures
+        final(hw).wf(),
+        old(hw)@.vm_entry_after(final(hw)@, c, true, r),
     opens_invariants none
     no_unwind
 {
@@ -3054,8 +3377,23 @@ fn vmx_entry(r: u64) -> Result<VmxEntry, VmFail> {
 ///
 /// Modeled by `State::invept`.
 #[verifier::external_body]
-pub fn invept(kind: InveptType, eptp: u64) -> (r: Result<(), VmFail>)
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) fn invept(
+    kind: InveptType,
+    eptp: u64,
+    Tracked(hw): Tracked<&mut Hardware>,
+    Ghost(c): Ghost<CpuId>,
+) -> (r: Result<(), VmFail>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: Result<(), VmFail>|
+            #![trigger old(hw)@.invept_after(post, c, kind, eptp, r)]
+            old(hw)@.invept_after(post, c, kind, eptp, r) ==> post.inv(),
     ensures
+        final(hw).wf(),
+        old(hw)@.invept_after(final(hw)@, c, kind, eptp, r),
         r is Ok ==> invept_ran(kind, eptp),
     opens_invariants none
     no_unwind
@@ -3089,8 +3427,24 @@ pub fn invept(kind: InveptType, eptp: u64) -> (r: Result<(), VmFail>)
 ///
 /// Modeled by `State::invvpid`.
 #[verifier::external_body]
-pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> (r: Result<(), VmFail>)
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) fn invvpid(
+    kind: InvvpidType,
+    vpid: u16,
+    addr: u64,
+    Tracked(hw): Tracked<&mut Hardware>,
+    Ghost(c): Ghost<CpuId>,
+) -> (r: Result<(), VmFail>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: Result<(), VmFail>|
+            #![trigger old(hw)@.invvpid_after(post, c, kind, vpid, addr, r)]
+            old(hw)@.invvpid_after(post, c, kind, vpid, addr, r) ==> post.inv(),
     ensures
+        final(hw).wf(),
+        old(hw)@.invvpid_after(final(hw)@, c, kind, vpid, addr, r),
         r is Ok ==> invvpid_ran(kind, vpid, addr),
     opens_invariants none
     no_unwind
@@ -3410,16 +3764,19 @@ unsafe extern "sysv64" fn svm_enter(
 /// state-save area, as the SVM probe saw it change RIP, so the caller puts back the state from
 /// before the entry (docs/architecture/svm-control-blocks.md, "Entry and exit").
 ///
-/// Modeled by `State::svm_entry`, and the #VMEXIT that it returns at by `State::svm_exit`.
+/// Modeled by `State::svm_entry`. The guest's run and the #VMEXIT that it returns at
+/// (`State::svm_exit`) are steps of the hardware's own, which the next wrapper's contract takes
+/// in (`State::env_then`).
 ///
 /// # Safety
 ///
-/// - EFER.SVME is set, VM_HSAVE_PA holds the physical address of this CPU's host save area, and
-///   RFLAGS.IF is clear. GIF may be set, or clear after the run path's `clgi`, which the
-///   trampoline's own CLGI then leaves as it is.
-/// - `vmcb` is the 4-KByte-aligned physical address of a VMCB whose controls and state keep the
-///   guest within what it may use, and which no other CPU uses until this returns. With `kick`,
-///   its controls intercept NMIs. If they intercept SMIs, all of the guest's port I/O exits: with
+/// - `c` is this CPU. EFER.SVME is set, VM_HSAVE_PA holds `hsave`, the physical address of this
+///   CPU's host save area, and RFLAGS.IF is clear. GIF may be set, or clear after the run path's
+///   `clgi`, which the trampoline's own CLGI then leaves as it is.
+/// - `vmcb` is the 4-KByte-aligned physical address of a VMCB whose controls are `controls`
+///   (`svm_controls`), as VMRUN reads them, and whose controls and state keep the guest within
+///   what it may use, and which no other CPU uses until this returns. With `kick`, its controls
+///   intercept NMIs. If they intercept SMIs, all of the guest's port I/O exits: with
 ///   an SMI pending that one of its I/O instructions raised, "the effect of executing STGI in the
 ///   hypervisor is undefined" (§15.22.3).
 /// - `host` is the 4-KByte-aligned physical address of this CPU's host VMCB, which holds hv's
@@ -3433,14 +3790,30 @@ unsafe extern "sysv64" fn svm_enter(
 /// - With `kick`, the local APIC is in x2APIC mode, `kick.apic_id` is its x2APIC ID, and
 ///   `kick.flag` is the CPU's kick flag.
 #[verifier::external_body]
-pub unsafe fn vmrun_guest(
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+#[allow(clippy::too_many_arguments, reason = "VMRUN's operands, and the token and its ghosts")]
+pub(crate) unsafe fn vmrun_guest(
     gprs: &mut SvmGprs,
     vmcb: u64,
     host: u64,
     gate: Option<&AtomicU32>,
     switch: &mut SvmSwitch,
     kick: Option<&Kick<'_>>,
-) -> SvmEntry
+    Tracked(hw): Tracked<&mut Hardware>,
+    Ghost(c): Ghost<CpuId>,
+    Ghost(controls): Ghost<SvmControls>,
+    Ghost(hsave): Ghost<PhysAddr>,
+) -> (r: SvmEntry)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State, r: SvmEntry|
+            #![trigger old(hw)@.svm_entry_after(post, c, vmcb, host, controls, hsave, r)]
+            old(hw)@.svm_entry_after(post, c, vmcb, host, controls, hsave, r) ==> post.inv(),
+    ensures
+        final(hw).wf(),
+        old(hw)@.svm_entry_after(final(hw)@, c, vmcb, host, controls, hsave, r),
     opens_invariants none
     no_unwind
 {
@@ -3480,7 +3853,18 @@ pub unsafe fn vmrun_guest(
 /// VMCB of hv's, or that hv prepares as one, which no other CPU uses meanwhile. VMSAVE writes only
 /// those fields of its state-save area.
 #[verifier::external_body]
-pub unsafe fn vmsave(vmcb: u64)
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) unsafe fn vmsave(vmcb: u64, Tracked(hw): Tracked<&mut Hardware>, Ghost(c): Ghost<CpuId>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State|
+            #![trigger old(hw)@.vmsave_after(post, c, vmcb)]
+            old(hw)@.vmsave_after(post, c, vmcb) ==> post.inv(),
+    ensures
+        final(hw).wf(),
+        old(hw)@.vmsave_after(final(hw)@, c, vmcb),
     opens_invariants none
     no_unwind
 {
@@ -3505,7 +3889,18 @@ pub unsafe fn vmsave(vmcb: u64)
 /// EFER.SVME is set, and the caller reaches `vmrun_guest` on every path from here, without waiting
 /// for anything that an NMI, an interrupt, or an SMI would bring.
 #[verifier::external_body]
-pub unsafe fn clgi()
+#[verifier::atomic]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub(crate) unsafe fn clgi(Tracked(hw): Tracked<&mut Hardware>, Ghost(c): Ghost<CpuId>)
+    requires
+        old(hw).wf(),
+        old(hw)@.inv(),
+        forall|post: State|
+            #![trigger old(hw)@.clgi_after(post, c)]
+            old(hw)@.clgi_after(post, c) ==> post.inv(),
+    ensures
+        final(hw).wf(),
+        old(hw)@.clgi_after(final(hw)@, c),
     opens_invariants none
     no_unwind
 {

@@ -12,13 +12,13 @@
 //! fatal.
 //!
 //! The wrappers are in [`crate::hardware`], with every other privileged instruction's and the
-//! model of what each one does. Only the files that docs/TRUSTED.md lists may use `vmrun_guest`
-//! ("Restricted names"), so this module doesn't re-export it.
+//! model of what each one does. They take the hardware's token, which `hardware::machine` keeps
+//! in an atomic invariant: hv executes them through its `Core`s and `Handle`, which keep T1 at
+//! each one. Only the files that docs/TRUSTED.md lists may use `vmrun_guest` ("Restricted
+//! names").
 
 use core::sync::atomic::AtomicBool;
 use vstd::prelude::*;
-
-pub use crate::hardware::{clgi, vmsave};
 
 verus! {
 
