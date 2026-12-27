@@ -16,7 +16,7 @@ use super::{Access, Regs, access, complete};
 use crate::block::{Block, GuestBits};
 use crate::exits::Handled;
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, handle};
 use crate::vmcb::Vmcb;
 
 /// A processor with CR4's bits 11:0, 18:16, and 23:20, without KL (19) and LA57 (12).
@@ -243,6 +243,7 @@ fn block() -> Block {
         page as u64,
         page,
         Tracked::assume_new(),
+        handle(),
         &filter,
         false,
         false,

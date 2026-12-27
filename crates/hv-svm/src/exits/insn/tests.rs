@@ -17,7 +17,7 @@ use super::complete;
 use crate::block::{Block, GuestBits};
 use crate::exits::Handled;
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, handle};
 use crate::vmcb::Vmcb;
 
 /// A processor with nested paging and long mode.
@@ -52,6 +52,7 @@ fn block() -> Block {
         page as u64,
         page,
         Tracked::assume_new(),
+        handle(),
         &filter,
         false,
         false,

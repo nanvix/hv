@@ -121,7 +121,7 @@ verus! {
 
 /// A processor with SVM enabled, as the backend runs guests on it: the processor, hv's wiring for
 /// its runs, the block that hv loaded last, the nested roots under which the processor may cache
-/// translations, and what its VMRUNs take of hv (`hardware::vmrun_guest`).
+/// translations, and what its VMRUNs take of hv (`Cpu::vmrun_guest`).
 pub struct Runner<H> {
     pub(crate) cpu: Cpu,
     /// What hv's wiring gives the processor's runs, which hv may change between them.
@@ -137,8 +137,6 @@ pub struct Runner<H> {
     pub(crate) iret: Ghost<bool>,
     /// The machine check's exit that the processor's last entry gave up (`Processor::given_up`).
     pub(crate) given_up: Option<GivenUp>,
-    /// The physical address of the processor's host VMCB, which holds hv's state.
-    pub(crate) host: u64,
     /// The processor's gate, if it has one: its entries enter a guest only while it holds 0.
     pub(crate) gate: Option<&'static AtomicU32>,
     /// The processor's kick of itself for an NMI window, if hv gives one.
@@ -299,19 +297,19 @@ impl<H> Runner<H> {
     }
 
     /// Processor `cpu`, with hv's wiring `wiring`, and no block loaded, whose runs return to hv's
-    /// state in its host VMCB at physical address `host`, enter a guest only while its gate `gate`
-    /// holds 0, if it has one, and kick it with `kick` for an NMI window, if hv gives one
-    /// (`hardware::vmrun_guest`). Its next VMRUN flushes every ASID (`Pool::flushed`), so that it
-    /// caches nothing yet under any nested root, as hv-virt sees it.
+    /// state in its host VMCB (`Cpu::save_host`), enter a guest only while its gate `gate` holds 0,
+    /// if it has one, and kick it with `kick` for an NMI window, if hv gives one
+    /// (`Cpu::vmrun_guest`). Its next VMRUN flushes every ASID (`Pool::flushed`), so that it caches
+    /// nothing yet under any nested root, as hv-virt sees it.
     ///
     /// # Safety
     ///
     /// The processor that runs this is `cpu`, and hv makes its runs through the result alone, with
-    /// RFLAGS.IF clear. `host` is the 4-KByte-aligned physical address of its host VMCB, which holds
-    /// hv's state as `svm::vmsave` stored it on the processor, and which nothing else writes.
-    /// IA32_DEBUGCTL holds 0, which nothing in hv changes. hv's work for the processor that must
-    /// come before its next entry sets `gate`. With `kick`, the local APIC is in x2APIC mode,
-    /// `kick.apic_id` is its x2APIC ID, and `kick.flag` is the processor's kick flag.
+    /// RFLAGS.IF clear. Its host VMCB holds hv's state as `Cpu::save_host` stored it on the
+    /// processor, and nothing else writes it. IA32_DEBUGCTL holds 0, which nothing in hv changes.
+    /// hv's work for the processor that must come before its next entry sets `gate`. With `kick`,
+    /// the local APIC is in x2APIC mode, `kick.apic_id` is its x2APIC ID, and `kick.flag` is the
+    /// processor's kick flag.
     ///
     /// Where the processor has IA32_SPEC_CTRL but doesn't move a guest's value itself
     /// (GuestSpecCtrl, CPUID Fn8000_000A_EDX[20]), hv runs a guest through the result only while
@@ -321,7 +319,6 @@ impl<H> Runner<H> {
     pub unsafe fn new(
         cpu: Cpu,
         wiring: H,
-        host: u64,
         gate: Option<&'static AtomicU32>,
         kick: Option<Kick<'static>>,
     ) -> (r: Runner<H>)
@@ -348,7 +345,6 @@ impl<H> Runner<H> {
             vp_tags: Ghost(Set::empty()),
             iret: Ghost(false),
             given_up: None,
-            host,
             gate,
             kick,
             paging,
@@ -797,13 +793,15 @@ impl<H> Runner<H> {
         // RFLAGS.IF clear. The block's controls keep its guest within what hv gave it, with NMIs
         // intercepted, and no other processor runs it. They intercept SMIs for a child alone
         // (`entry_vectors`), whose port I/O all exits (hv-vp's `lemma_ports_exit`). The host VMCB
-        // holds hv's state, IA32_DEBUGCTL holds 0, and the kick is this processor's
-        // (`Runner::new`). The processor supports what `set_mitigations` turned on. The block's
-        // IA32_DEBUGCTL sets no bit but BTF (`prepare_switch`), and its filter's MSRPM intercepts
-        // the guest's writes to the MSR whatever its policy decides (`Filter`'s invariant,
-        // `filter::spec::guarded`).
+        // holds hv's state (`Cpu::save_host`), IA32_DEBUGCTL holds 0, and the kick is this
+        // processor's (`Runner::new`). The processor supports what `set_mitigations` turned on.
+        // The block's IA32_DEBUGCTL sets no bit but BTF (`prepare_switch`), and its filter's MSRPM
+        // intercepts the guest's writes to the MSR whatever its policy decides (`Filter`'s
+        // invariant, `filter::spec::guarded`). Its nested root, which `check` is for, holds tables
+        // that hv keeps for a guest of its own, since only hv's glue makes a check (`Refreshed`):
+        // the root's NPT, a child's, or a smoke test's.
         let (e, Tracked(ran)) = unsafe {
-            block.run(self.host, self.gate, &mut switch, kick, &mut self.cpu, prepared, held)
+            block.run(self.gate, &mut switch, kick, &mut self.cpu, prepared, held)
         };
         proof {
             self.cpu.lemma_ran_since(&cpu);
