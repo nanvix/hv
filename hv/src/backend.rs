@@ -193,9 +193,10 @@ impl Backend for Vmx {
         unsafe { world::vmx_fresh(children, region) }
     }
 
-    fn retire(_: Block) {
-        // The block holds nothing of the hardware's yet: hv-vmx's blocks don't give their VMCS
-        // regions to the hardware.
+    fn retire(block: Block) {
+        // The block's VMCS region goes back from the hardware to hv, and its frame to hv's pool
+        // with the VP's other frames, so the permission that comes back goes unused.
+        let _ = block.retire(&percpu::handle());
     }
 
     fn world() -> &'static World<Self> {

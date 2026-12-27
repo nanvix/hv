@@ -222,9 +222,8 @@ pub(crate) unsafe fn vmx_fresh(parts: &Children, region: u64) -> Block {
     // from hv's pool for the block, which alone uses it from now on. Trusted premise
     // (`Handle::give`, through `VmcsRegion::new`): the permission covers the frame's 4 KiB at
     // `region`, with the provenance of physical addresses, and nothing else uses the frame while
-    // the hardware owns it. Not yet so: the pool takes the frame back when the VP goes, and may
-    // hand it out again, before anything takes the region back from the hardware
-    // (`Block::retire`).
+    // the hardware owns it. The block takes the region back from the hardware as its VP goes
+    // (`Block::retire`, through `Backend::retire`), before hv-vp gives the frame back to the pool.
     let region = unsafe { VmcsRegion::new(&percpu::handle(), region, Tracked::assume_new()) };
     Block::new(
         &parts.caps,
