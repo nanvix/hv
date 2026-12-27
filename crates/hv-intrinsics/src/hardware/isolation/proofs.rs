@@ -401,13 +401,14 @@ pub proof fn lemma_unclaim(s: State, vmcb: PhysAddr)
     admit();
 }
 
-/// Taking back a region that the hardware no longer uses (`State::reclaimable`) keeps a safe
-/// state safe.
+/// Taking back a region that the hardware no longer uses (`State::reclaimable`), and that isn't a
+/// VMCS that's active on a processor, keeps a safe state safe.
 pub proof fn lemma_reclaim(s: State, base: PhysAddr)
     requires
         s.safe(),
         s.owned.contains_key(base),
         s.reclaimable(base),
+        s.vmcss.contains_key(base) ==> s.vmcss[base].active is None,
     ensures
         (State { owned: s.owned.remove(base), vmcss: s.vmcss.remove(base), ..s }).safe(),
 {
