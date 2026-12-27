@@ -246,12 +246,13 @@ impl PerCpu {
     }
 
     /// The CPU with SVM enabled, if it enabled it, to change: to hand it its mitigations
-    /// (`mitigation::apply_svm`).
+    /// (`mitigation::apply_svm`), or to run the SVM guest test's VMRUNs (`svm_guest::run`).
     ///
     /// # Safety
     ///
-    /// The CPU that this data belongs to runs this, once the bootstrap processor's `svm::share` has
-    /// read every CPU's SVM state, and holds no other reference to it: no other CPU reads it then.
+    /// The CPU that this data belongs to runs this, before it comes online or once the bootstrap
+    /// processor's `svm::share` has read every CPU's SVM state, and holds no other reference to it:
+    /// no other CPU reads it then.
     #[allow(
         dead_code,
         reason = "the SVM root's run is to call it before the root's first VMRUN on each CPU"
@@ -357,7 +358,6 @@ static MACHINE: Machine = Machine(UnsafeCell::new(None));
 
 /// A handle on hv's hold on the hardware, for the code that runs on any CPU without the CPU's
 /// `Core`, such as the NMI handler's INVEPT (`shootdown`).
-#[allow(dead_code, reason = "the VM instructions' callers are to use it")]
 pub fn handle() -> Handle {
     // SAFETY: `install_bsp` set it before anything else ran, and nothing writes it again.
     let handle = unsafe { *MACHINE.0.get() };

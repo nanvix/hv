@@ -12,7 +12,7 @@
 //! and VMRUN through its hold on the hardware (hv-intrinsics' `machine::Core`), with the hardware's
 //! receipt for its host save area and the claim on its host VMCB.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_guest::regs::Features;
 #[cfg(verus_keep_ghost)]
@@ -21,11 +21,12 @@ use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_intrinsics::cpu::cpuid;
+use hv_intrinsics::hardware::SvmControls;
 use hv_intrinsics::hardware::machine::{Claim, Core, Receipt};
 #[cfg(verus_only)]
 use hv_intrinsics::hardware::{PAGE, Purpose, physical};
 use hv_intrinsics::msr;
-use hv_intrinsics::svm::Switch;
+use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch};
 use hv_virt::flush::{Flush, Refreshed};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
@@ -441,6 +442,61 @@ impl Cpu {
         // SAFETY: the caller's, and the host VMCB is a 4-KByte-aligned page of hv's that only this
         // processor uses, as `enable`'s caller guaranteed.
         unsafe { self.core.vmsave(self.host, Tracked(self.host_claim.borrow())) };
+    }
+
+    /// Runs the guest of the VMCB at physical address `vmcb`, one of hv's VMCBs as `claim` says,
+    /// whose controls are `controls`, through the trampoline (`Core::vmrun_guest`), with the
+    /// processor's host save area, and hv's state loaded back from its host VMCB after the exit.
+    /// Only the files that docs/TRUSTED.md lists may use its name ("Restricted names"): hv's run
+    /// path (`Block::run_raw`), which adds the guest's run to the processor's runs itself, and
+    /// hv's SVM guest test.
+    ///
+    /// # Safety
+    ///
+    /// As for `Core::vmrun_guest`: the VMCB's controls are `controls`, hv keeps the tables at their
+    /// nested root as one of its guests', and `hardware::vmrun_guest`'s conditions hold, but for
+    /// VM_HSAVE_PA and the host VMCB, which this `Cpu` keeps. This processor runs it, so
+    /// VM_HSAVE_PA holds its host save area's address (`enable`), and its host VMCB holds hv's
+    /// state as `save_host` stored it on this processor, which nothing else writes.
+    #[allow(clippy::too_many_arguments, reason = "VMRUN's operands, and the claim and controls")]
+    pub unsafe fn vmrun_guest(
+        &mut self,
+        gprs: &mut Gprs,
+        vmcb: u64,
+        gate: Option<&AtomicU32>,
+        switch: &mut Switch,
+        kick: Option<&Kick<'_>>,
+        Tracked(claim): Tracked<&Claim>,
+        Ghost(controls): Ghost<SvmControls>,
+    ) -> (e: Entry)
+        requires
+            claim.vmcb() == vmcb,
+            controls.nested,
+            controls.asid != 0,
+        ensures
+            final(self).ran_since(old(self)),
+            final(self).spec_runs() == old(self).spec_runs(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let host = self.host;
+        // SAFETY: the caller's. VM_HSAVE_PA holds the receipt's base, the host save area's
+        // address, which `enable` wrote to it, and the host VMCB is the one at `host`.
+        unsafe {
+            self.core.vmrun_guest(
+                gprs,
+                vmcb,
+                host,
+                gate,
+                switch,
+                kick,
+                Tracked(claim),
+                Ghost(controls),
+                Tracked(self.hsave_receipt.borrow()),
+            )
+        }
     }
 
     /// Holds NMIs, interrupts, INIT, and SMIs back until the VMRUN (CLGI), once its check has come,

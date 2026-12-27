@@ -17,7 +17,7 @@ use super::events::{insn_matches, interrupted, window_exit};
 use super::{Block, GuestBits, NP_ENABLE, SVME};
 use crate::decode::Decoded;
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, handle};
 use crate::intercepts::IRET;
 use crate::vmcb::{Segment, Vmcb};
 
@@ -46,7 +46,16 @@ fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     let page = Box::into_raw(vmcb);
     let (pa, f) = (page as u64, filter(0x10_0000));
     let perm = Tracked::assume_new();
-    let b = Block::new(pa, page, perm, &f, false, spec_ctrl_virtualized, BITS);
+    let b = Block::new(
+        pa,
+        page,
+        perm,
+        handle(),
+        &f,
+        false,
+        spec_ctrl_virtualized,
+        BITS,
+    );
     (b, page)
 }
 

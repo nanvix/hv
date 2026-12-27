@@ -2070,7 +2070,8 @@ returns, under the premises that stand below, under "Not proved", "Trusted", and
   TRUSTED.md's restricted names), and that the code that it checks comes from no source that it doesn't read (#1102,
   with #1180's fix for a guarded match arm's binding, and #1198, which reads an item under an attribute that may be a
   macro's, and every attribute's own tokens, as the macro's input), xtask-build-test. It checks the same of VMRUN: only
-  hv-intrinsics' SVM wrapper and hv-svm's `Block::run_raw` name it, but for a test guest (#3035). A test checks each
+  hv-intrinsics' SVM wrapper, the machine's `Core` and hv-svm's `Cpu`, which wrap it, and hv-svm's `Block::run_raw`
+  name it, but for a test guest (#3035). A test checks each
   VMCS field encoding in `vmcs::field` against a second transcription of the SDM's
   (#1110), xtask-build-test. hv-vmx's adoption of the entry split, vmx-enable: a run keeps hv's CR0 and CR4 bits and
   states what an entry and an exit leave of the shadow (#1152), an exit's guest state is put in the view's form (#1153),

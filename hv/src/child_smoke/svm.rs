@@ -26,7 +26,7 @@ use vstd::prelude::Tracked;
 use super::{CODE, FILTER, PAGES, PML4, SmokeBackend, Vps, page};
 use crate::backend::Svm;
 use crate::mitigation;
-use crate::percpu::PerCpu;
+use crate::percpu::{self, PerCpu};
 use crate::vmx::physical;
 use crate::world::svm::{CHILD_EFER, SPEC_CTRL_VIRT};
 
@@ -117,14 +117,13 @@ impl SmokeBackend for Svm {
         // CPU's own host VMCB, and the CPU has made its last write of the state that VMSAVE
         // stores: nothing in hv writes it once the CPU has started.
         unsafe { state.save_host() };
-        let host = crate::svm::host_vmcb(cpu.index);
         // SAFETY: the processor is this CPU, which runs guests through the runner alone until the
-        // runner gives its state back, with RFLAGS.IF clear, as hv runs. `host` holds hv's state
-        // as `save_host` just stored it on this CPU, which hv doesn't change from then on, and
-        // nothing else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing in
-        // hv changes. The runner has no gate and no kick, and runs a guest only once it has hv's
-        // mitigations, below, which switch IA32_SPEC_CTRL where the CPU has it.
-        let mut runner = unsafe { Runner::new(state, SmokeWiring, host, None, None) };
+        // runner gives its state back, with RFLAGS.IF clear, as hv runs. Its host VMCB holds hv's
+        // state as `save_host` just stored it on this CPU, which hv doesn't change from then on,
+        // and nothing else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing
+        // in hv changes. The runner has no gate and no kick, and runs a guest only once it has
+        // hv's mitigations, below, which switch IA32_SPEC_CTRL where the CPU has it.
+        let mut runner = unsafe { Runner::new(state, SmokeWiring, None, None) };
         // SAFETY: the CPU supports what `m` turns on, as for the mitigations that the root's
         // processor takes later (`mitigation::apply_svm`). From here on, where the CPU has
         // IA32_SPEC_CTRL, hv runs with its value of the MSR, which this loads: the trampoline holds
@@ -159,11 +158,14 @@ impl SmokeBackend for Svm {
         };
         [&raw mut VMCB, &raw mut LOOP_VMCB].map(|vmcb| {
             // The frame holds zeros, the form that `Block::new` takes, and only this block reaches
-            // it from now on. `CHILD_EFER` leaves SVME out.
+            // it from now on. `CHILD_EFER` leaves SVME out. Trusted premise (`Handle::claim`,
+            // through `Block::new`): the frame, in hv's image, never holds a frame of hv's guests'
+            // tables.
             let mut block = Block::new(
                 physical(vmcb as u64),
                 vmcb,
                 Tracked::assume_new(),
+                percpu::handle(),
                 &filter,
                 true,
                 virtualized,

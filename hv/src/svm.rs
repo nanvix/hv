@@ -38,9 +38,9 @@ pub use wiring::Wiring;
 static mut HOST_SAVE: [HostSave; MAX_CPUS] = [const { HostSave([0; 4096]) }; MAX_CPUS];
 
 /// A CPU's host VMCB: a frame of hv's image, which no guest maps, where VMSAVE stores hv's state
-/// that VMLOAD loads back after each #VMEXIT (`hv_intrinsics::hardware::vmrun_guest`,
-/// `hv_svm::cpu::Cpu::save_host`). It's apart from the host save area, which VM_HSAVE_PA names and
-/// only the processor uses.
+/// that VMLOAD loads back after each #VMEXIT (`hv_svm::cpu::Cpu::save_host`,
+/// `hv_svm::cpu::Cpu::vmrun_guest`). It's apart from the host save area, which VM_HSAVE_PA names
+/// and only the processor uses.
 #[repr(C, align(4096))]
 struct HostVmcb([u8; 4096]);
 
@@ -154,7 +154,7 @@ pub unsafe fn start(cpu: &'static PerCpu) {
 
 /// The physical address of the host VMCB of the CPU whose index is `index`, in which the CPU's
 /// SVM state stores hv's state (`hv_svm::cpu::Cpu::save_host`).
-pub fn host_vmcb(index: u32) -> u64 {
+fn host_vmcb(index: u32) -> u64 {
     let vmcbs = &raw const HOST_VMCB;
     // SAFETY: only the entry's address is taken, of a CPU index below `MAX_CPUS`.
     vmx::physical(unsafe { &raw const (*vmcbs)[index as usize] } as u64)
@@ -295,23 +295,22 @@ pub unsafe fn processor(
         // own host VMCB, and the CPU has made its last write of the state that VMSAVE stores, as
         // the caller guarantees.
         unsafe { svm.save_host() };
-        let host = host_vmcb(cpu.index);
         let kick = Kick {
             flag: &cpu.kick,
             apic_id: cpu.apic_id,
         };
         // SAFETY: the processor is this CPU, which runs guests through the runner alone, with
-        // RFLAGS.IF clear, as the caller does. `host` holds hv's state as `save_host` just stored
-        // it on this CPU, which hv doesn't change from then on, as the caller guarantees, and
-        // nothing else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing in
-        // hv changes. hv's work for the CPU sets `gate`, the CPU's gate. hv runs its CPUs' local
+        // RFLAGS.IF clear, as the caller does. Its host VMCB holds hv's state as `save_host` just
+        // stored it on this CPU, which hv doesn't change from then on, as the caller guarantees,
+        // and nothing else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing
+        // in hv changes. hv's work for the CPU sets `gate`, the CPU's gate. hv runs its CPUs' local
         // APICs in x2APIC mode, and the kick's flag and ID are the CPU's. As the caller
         // guarantees, no guest runs through the runner before hv's mitigation glue has given it
         // hv's IA32_SPEC_CTRL (`mitigation::apply_svm`), which a CPU that has the MSR must take to
         // run guests at all (`SpecCtrl::covers`), and those mitigations stay for every run. In
         // test-child builds, the child smoke test's runners ran guests on the CPU before, with
         // the same mitigations (`mitigation::svm_mitigations`), and gave its state back.
-        let runner = unsafe { Runner::new(svm, Wiring::root(), host, Some(gate), Some(kick)) };
+        let runner = unsafe { Runner::new(svm, Wiring::root(), Some(gate), Some(kick)) };
         // SAFETY: this is the CPU's own data, and it holds no reference to its processor.
         unsafe { cpu.set_runner(runner) };
     }
