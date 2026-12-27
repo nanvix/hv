@@ -54,8 +54,6 @@ const SYSCFG: u32 = 0xc001_0010;
 
 const VM_CR: u32 = 0xc001_0114;
 
-const VM_HSAVE_PA: u32 = 0xc001_0117;
-
 const IA32_SPEC_CTRL: u32 = 0x48;
 
 const IA32_DEBUGCTL: u32 = 0x1d9;
@@ -485,7 +483,8 @@ impl Cpu {
         }
         let host = self.host;
         // SAFETY: the caller's. VM_HSAVE_PA holds the receipt's base, the host save area's
-        // address, which `enable` wrote to it, and the host VMCB is the one at `host`.
+        // address, which `enable` wrote to it on this processor (`Core::set_host_save`), and the
+        // host VMCB is the one at `host`.
         unsafe {
             self.core.vmrun_guest(
                 gprs,
@@ -942,9 +941,9 @@ fn check_r_init(vm_cr: u64, cpuid_1_ecx: u32) -> (r: Result<bool, Unusable>)
 /// physical address `hsave`, which `area` covers, and its host VMCB at physical address `host`:
 /// discovers its capabilities, sets VM_CR.R_INIT, keeping VM_CR's other bits, sets EFER.SVME,
 /// keeping EFER's other bits, gives the area to the hardware for a host save area
-/// (`Handle::give`), points VM_HSAVE_PA at it, which VM_HSAVE_PA takes
-/// (`svm::enable::hsave_pa_ok`), and clears IA32_DEBUGCTL. It claims the host VMCB
-/// (`Handle::claim`), and the processor then keeps the hold, the receipt for the area, and the
+/// (`Handle::give`), points VM_HSAVE_PA at it with the receipt (`Core::set_host_save`), which
+/// VM_HSAVE_PA takes (`svm::enable::hsave_pa_ok`), and clears IA32_DEBUGCTL. It claims the host
+/// VMCB (`Handle::claim`), and the processor then keeps the hold, the receipt for the area, and the
 /// claim. Where it can't enable SVM, it gives the hold back. hv keeps that MSR at 0 from then on,
 /// since a run whose `Switch` doesn't move it runs the guest with hv's value: an armed single step
 /// needs BTF clear, and no guest's branches may be recorded (LBR). Only the trampoline writes the
@@ -1020,8 +1019,8 @@ pub unsafe fn enable(
         );
         // SAFETY: VM_HSAVE_PA exists where SVM does, and takes `hsave`, which is aligned and below
         // the maximum physical address; the caller guarantees that its frame is this processor's
-        // own, which the hardware now owns.
-        unsafe { msr::write(VM_HSAVE_PA, hsave) };
+        // own, which the hardware now owns, as the receipt says.
+        unsafe { core.set_host_save(hsave, Tracked(hsave_receipt.borrow())) };
         // SAFETY: IA32_DEBUGCTL exists on every AMD64 processor (§13.1.1.6), and 0 only turns its
         // branch tracing and recording off, which hv doesn't use.
         let debugctl = unsafe { msr::write(IA32_DEBUGCTL, 0) };

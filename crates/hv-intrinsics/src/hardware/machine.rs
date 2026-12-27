@@ -1137,6 +1137,26 @@ impl Core {
         self.handle().invvpid(kind, vpid, addr, Ghost(self.cpu@))
     }
 
+    /// Points the processor's VM_HSAVE_PA at the host save area at physical address `hsave`, which
+    /// the hardware owns for one, as `receipt` says (`hardware::write_hsave_pa`). It's the only
+    /// way for verified code to write the MSR, so that VMRUN, which stores hv's state where the
+    /// MSR points (`vmrun_guest`), can't store it in a frame of hv's guests' tables or in one of
+    /// its VMCBs.
+    ///
+    /// # Safety
+    ///
+    /// As for `hardware::write_hsave_pa`.
+    pub unsafe fn set_host_save(&self, hsave: u64, Tracked(receipt): Tracked<&Receipt>)
+        requires
+            receipt.base() == hsave,
+            receipt.region().purpose == Purpose::HostSave,
+            receipt.region().size >= PAGE,
+        no_unwind
+    {
+        // SAFETY: the caller's.
+        unsafe { super::write_hsave_pa(hsave) };
+    }
+
     /// Runs the guest of the VMCB at physical address `vmcb`, one of hv's VMCBs as `claim` says,
     /// whose controls are `controls`: nested paging, on a table that the processor leases until
     /// its next VMRUN, and an ASID other than 0. A TLB control other than 01h, which flushes every
@@ -1147,7 +1167,8 @@ impl Core {
     /// # Safety
     ///
     /// As for `hardware::vmrun_guest`. The VMCB's controls are `controls`, and the processor's
-    /// VM_HSAVE_PA is `hsave`'s base, as that wrapper takes them. hv keeps the tables at
+    /// VM_HSAVE_PA is `hsave`'s base, as that wrapper takes them: the value that `set_host_save`
+    /// wrote there on this processor, which nothing has changed since. hv keeps the tables at
     /// `controls.ncr3` as one of its guests', and, unless the TLB control is 01h, what the
     /// processor caches under the ASID came from walks of those tables since it last flushed them
     /// (docs/TRUSTED.md, "hv's steps without the hardware's token", and `Hardware::stands`'s row).

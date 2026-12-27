@@ -44,7 +44,7 @@ use hv_hwspec::tlb::TlbState;
 
 use crate::msr::Written;
 #[cfg(verus_only)]
-use crate::msr::switched;
+use crate::msr::{switched, writable};
 use crate::svm::{Entry as SvmEntry, Gprs as SvmGprs, Kick, Switch as SvmSwitch};
 use crate::vmx::{
     Entry as VmxEntry, Gprs as VmxGprs, InveptType, InvvpidType, Switch as VmxSwitch, VmFail,
@@ -363,7 +363,7 @@ pub const MSR_EFER: u32 = 0xc000_0080;
 
 pub spec const MSR_PAT: u32 = 0x277;
 
-pub spec const MSR_VM_HSAVE_PA: u32 = 0xc001_0117;
+pub const MSR_VM_HSAVE_PA: u32 = 0xc001_0117;
 
 pub const MSR_X2APIC_ICR: u32 = 0x830;
 
@@ -2622,8 +2622,11 @@ pub unsafe fn read_msr(msr: u32) -> u64
     (u64::from(high) << 32) | u64::from(low)
 }
 
-/// Writes `value` to the MSR `msr`, and returns the write's record. IA32_DEBUGCTL (1D9H) takes only 0
-/// here, hv's own value, on which the guests' entries under SVM count.
+/// Writes `value` to the MSR `msr`, and returns the write's record. Verified code writes here only
+/// the MSRs whose writes the model takes in (`msr::writable`), and IA32_DEBUGCTL (1D9H) takes only
+/// 0, hv's own value, on which the guests' entries under SVM count. Nor does it write VM_HSAVE_PA
+/// here, which VMRUN's contract counts on (`vmrun_guest`): only the machine writes it, with the
+/// base of a host save area that the hardware owns (`write_hsave_pa`).
 ///
 /// Modeled by `State::write_msr`.
 ///
@@ -2637,7 +2640,9 @@ pub unsafe fn read_msr(msr: u32) -> u64
 #[verifier::external_body]
 pub unsafe fn write_msr(msr: u32, value: u64) -> (w: Tracked<Written>)
     requires
+        writable(msr),
         !switched(msr),
+        msr != MSR_VM_HSAVE_PA,
         msr == 0x1d9 ==> value == 0,
     ensures
         w@.msr() == msr,
@@ -2660,10 +2665,45 @@ pub unsafe fn write_msr(msr: u32, value: u64) -> (w: Tracked<Written>)
     Tracked::assume_new()
 }
 
+/// Writes `value` to VM_HSAVE_PA (C0010117H), the physical address of the processor's host save
+/// area, where VMRUN stores hv's state and #VMEXIT loads it back (APM Vol. 2 §15.30.4). Only the
+/// machine calls it (`machine::Core::set_host_save`), with the base of a host save area that the
+/// hardware owns, and verified code can't write the MSR otherwise (`write_msr`, `try_write_msr`),
+/// so that VMRUN, whose contract counts on the MSR (`vmrun_guest`), stores hv's state only in such
+/// an area.
+///
+/// Modeled by `State::write_msr`.
+///
+/// # Safety
+///
+/// The processor supports SVM, and `value` is 4-KByte aligned and below its maximum physical
+/// address, as VM_HSAVE_PA takes them.
+#[verifier::external_body]
+pub(crate) unsafe fn write_hsave_pa(value: u64)
+    opens_invariants none
+    no_unwind
+{
+    let (low, high) = (value as u32, (value >> 32) as u32);
+    // SAFETY: the caller guarantees that VM_HSAVE_PA exists and takes the value, which changes none
+    // of hv's running state.
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") MSR_VM_HSAVE_PA,
+            in("eax") low,
+            in("edx") high,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
 /// Writes `value` to the MSR `msr` if the processor takes it, and returns whether it did. A write
 /// that the processor refuses with #GP, such as one to an MSR that it doesn't have or one that
 /// sets a reserved bit, changes nothing: hv's #GP handler resumes after the `wrmsr`, through the
 /// entry that this adds to the `.hv_fixup` table (the fault's address, then the resume address).
+/// Verified code writes here only the MSRs that it may write with [`write_msr`], which don't
+/// include VM_HSAVE_PA, and IA32_DEBUGCTL takes here only values within its freezes (bits 11 and
+/// 14, which hv-vmx tries at startup), which leave its branch trace store off.
 ///
 /// Modeled by `State::try_write_msr`.
 ///
@@ -2675,7 +2715,10 @@ pub unsafe fn write_msr(msr: u32, value: u64) -> (w: Tracked<Written>)
 #[verifier::external_body]
 pub unsafe fn try_write_msr(msr: u32, value: u64) -> bool
     requires
+        writable(msr),
         !switched(msr),
+        msr != MSR_VM_HSAVE_PA,
+        msr == 0x1d9 ==> value & !0x4800 == 0,
     opens_invariants none
     no_unwind
 {
@@ -3912,8 +3955,10 @@ unsafe extern "sysv64" fn svm_enter(
 /// # Safety
 ///
 /// - `c` is this CPU. EFER.SVME is set, VM_HSAVE_PA holds `hsave`, the physical address of this
-///   CPU's host save area, and RFLAGS.IF is clear. GIF may be set, or clear after the run path's
-///   `clgi`, which the trampoline's own CLGI then leaves as it is.
+///   CPU's host save area, and RFLAGS.IF is clear. Verified code writes VM_HSAVE_PA only with the
+///   base of a host save area that the hardware owns (`write_hsave_pa`), so what this takes in
+///   prose is that the MSR still holds the value that this CPU wrote there. GIF may be set, or
+///   clear after the run path's `clgi`, which the trampoline's own CLGI then leaves as it is.
 /// - `vmcb` is the 4-KByte-aligned physical address of a VMCB whose controls are `controls`
 ///   (`svm_controls`), as VMRUN reads them, and whose controls and state keep the guest within
 ///   what it may use, and which no other CPU uses until this returns. With `kick`, its controls

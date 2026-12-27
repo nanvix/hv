@@ -21,6 +21,8 @@ use hv_virt::held::Held;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsToRaw;
 
+#[cfg(verus_only)]
+use crate::caps::DEBUGCTL_FREEZES;
 use crate::caps::{
     Caps, Controls, FREEZE_LBRS_ON_PMI, FREEZE_WHILE_SMM, Missing, Raw, discover, listed_freezes,
 };
@@ -241,14 +243,20 @@ pub fn read_raw() -> Raw {
     }
 }
 
-/// `bit`, one IA32_DEBUGCTL bit or none, if this processor takes a write of it alone and then reads
-/// it back, and 0 otherwise. The register holds 0 afterwards, as after every VM exit (§30.5.1).
+/// `bit`, one IA32_DEBUGCTL bit or none, of `caps::DEBUGCTL_FREEZES`, if this processor takes a
+/// write of it alone and then reads it back, and 0 otherwise. The register holds 0 afterwards, as
+/// after every VM exit (§30.5.1).
 ///
 /// # Safety
 ///
-/// The processor runs on hv's IDT, whose #GP handler resumes at the fixups (`msr::try_write`), and
-/// `bit` is one of `caps::DEBUGCTL_FREEZES`, or 0.
-unsafe fn try_debugctl(bit: u64) -> u64 {
+/// The processor runs on hv's IDT, whose #GP handler resumes at the fixups (`msr::try_write`).
+unsafe fn try_debugctl(bit: u64) -> u64
+    requires
+        bit & !DEBUGCTL_FREEZES == 0,
+{
+    proof {
+        assert(0u64 & !0x4800u64 == 0) by (bit_vector);
+    }
     // SAFETY: as the caller guarantees, a #GP resumes at the fixups, and the freezes only stop
     // branch records and performance counters, neither of which hv runs on. 0 turns off every
     // facility that the register controls. Reading it has no side effect.
@@ -286,7 +294,11 @@ unsafe fn try_freezes(cpuid_1_ecx: u32) -> u64 {
         0
     };
     let listed = listed_freezes(leaf_a_eax, capabilities);
-    // SAFETY: as the caller guarantees, and each is one of the freezes or 0.
+    proof {
+        assert((listed & 0x800u64) & !0x4800u64 == 0) by (bit_vector);
+        assert((listed & 0x4000u64) & !0x4800u64 == 0) by (bit_vector);
+    }
+    // SAFETY: as the caller guarantees.
     unsafe { try_debugctl(listed & FREEZE_LBRS_ON_PMI) | try_debugctl(listed & FREEZE_WHILE_SMM) }
 }
 

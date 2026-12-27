@@ -12,7 +12,8 @@
 //! raise pushes a frame onto the stack, and hv's handler reads the fixup table.
 //!
 //! The wrappers of `rdmsr` and `wrmsr` are in [`crate::hardware`], with the model of what each one
-//! does, as `read_msr`, `write_msr`, `try_read_msr`, and `try_write_msr`.
+//! does, as `read_msr`, `write_msr`, `try_read_msr`, and `try_write_msr`, and `write_hsave_pa`,
+//! which only the machine calls, for VM_HSAVE_PA.
 
 use core::arch::asm;
 use vstd::prelude::*;
@@ -54,6 +55,21 @@ impl Written {
 /// glue's, which isn't verified, so verified code can't write one (`write`, `try_write`).
 pub open spec fn switched(msr: u32) -> bool {
     0xc000_0081 <= msr <= 0xc000_0084 || msr == 0xc000_0102 || msr == 0xc000_0103 || msr == 0xda0
+}
+
+/// MSR `msr` is one that verified code may write (`write`, `try_write`): IA32_FEATURE_CONTROL
+/// (3AH), IA32_SPEC_CTRL (48H), IA32_DEBUGCTL (1D9H), IA32_EFER (C0000080H), and VM_CR (C0010114H),
+/// those that it writes. hv's model of the hardware takes in what a write to each one does
+/// (`State::write_msr`): it tracks IA32_EFER, and a write to one of the others changes nothing
+/// that it tracks, with the values that `write` and `try_write` allow IA32_DEBUGCTL, which leave
+/// its branch trace store off. A write to another MSR may do what the model doesn't take in: make
+/// the processor write memory, as those of Processor Trace, PEBS, and the debug store do, or change
+/// how it accesses memory, as IA32_PAT, the MTRRs, and IA32_APIC_BASE do. So an MSR joins the list
+/// only once its writes have been checked against the model. VM_HSAVE_PA (C0010117H), where VMRUN
+/// stores hv's state, isn't on it: only the machine writes that MSR, with the base of a host save
+/// area that the hardware owns (`hardware::machine::Core::set_host_save`).
+pub open spec fn writable(msr: u32) -> bool {
+    msr == 0x3a || msr == 0x48 || msr == 0x1d9 || msr == 0xc000_0080 || msr == 0xc001_0114
 }
 
 /// Makes every earlier store globally visible before a later `wrmsr` runs. A `wrmsr` to an x2APIC
