@@ -258,7 +258,13 @@ table lists for it (`boot`, `Hardware::sync`, `Hardware::lease`, `Hardware::avoi
   hardware (`Handle::give`) cover memory that hv allocated for that region, and that nothing else uses.
 - Devices and SMI handlers write no frame of hv's guests' tables and no VMCB of hv's, which the model doesn't take in.
   For the root's devices, T2 proves it: the tables and the VMCBs are hv's frames. In v0, children have no devices,
-  and the firmware's word on its SMI handlers (`hv_acpi::wsmt`, #3121) covers SMM.
+  and the firmware's word on its SMI handlers (`hv_acpi::wsmt`, #3121) covers SMM. A write to PCI's configuration
+  ports may turn on a device's bus mastering, move its BARs, or reconfigure the IOMMU, so verified code writes none of
+  them (`hv_intrinsics::port::touches_config`, which the port wrappers and hv-console's serial driver require), and the
+  glue that does upholds the premise: the configuration writes in `hv/src/amdvi.rs`, `hv/src/hooks.rs`,
+  `hv/src/locks.rs`, and `hv/src/root/platform.rs`, which also forwards the root's own, and in `hvloader/src/pci.rs`,
+  and the IOMMU's code in `hv/src/amdvi.rs` and `hv/src/ports/iommu.rs`. Memory-mapped configuration space (ECAM)
+  takes ordinary stores, which the next section's premise covers.
 
 ## hv's steps without the hardware's token
 
@@ -439,9 +445,9 @@ check.
 | `hv_intrinsics::hardware::read_port_u8` | `crates/hv-intrinsics/src/hardware.rs` | Executes `in al, dx` | The serial console polls its UART |
 | `hv_intrinsics::hardware::read_port_u16` | `crates/hv-intrinsics/src/hardware.rs` | Executes `in ax, dx` | The root's word reads of the ports that its I/O policy passes on (`hv/src/root/platform.rs`); root-smoke's root reads PM1a's control register as a word |
 | `hv_intrinsics::hardware::read_port_u32` | `crates/hv-intrinsics/src/hardware.rs` | Executes `in eax, dx` | The ACPI PM timer reads of TSC calibration |
-| `hv_intrinsics::hardware::write_port_u8` | `crates/hv-intrinsics/src/hardware.rs` | Executes `out dx, al` | The serial console and isa-debug-exit |
-| `hv_intrinsics::hardware::write_port_u16` | `crates/hv-intrinsics/src/hardware.rs` | Executes `out dx, ax` | The root's word writes to the ports that its I/O policy passes on, such as PM1 control (`hv/src/root/platform.rs`); root-smoke's root writes PM1a's control register back as a word |
-| `hv_intrinsics::hardware::write_port_u32` | `crates/hv-intrinsics/src/hardware.rs` | Executes `out dx, eax` | boot-smoke and platform-locks: the lock check reads QEMU's host bridge's IDs after writing CONFIG_ADDRESS with it; the root's doubleword writes to the ports that its I/O policy passes on go through it (`hv/src/root/platform.rs`), and root-smoke's root writes PM1a's control register back as a doubleword; the configuration-port glue writes the root's CONFIG_ADDRESS with it before each access that it forwards (`hv/src/root/platform.rs`), checked with that glue's row |
+| `hv_intrinsics::hardware::write_port_u8` | `crates/hv-intrinsics/src/hardware.rs` | Executes `out dx, al`. Its `requires` keeps verified code out of PCI's configuration ports (`port::touches_config`) | The serial console and isa-debug-exit |
+| `hv_intrinsics::hardware::write_port_u16` | `crates/hv-intrinsics/src/hardware.rs` | Executes `out dx, ax`. Its `requires` keeps verified code out of PCI's configuration ports (`port::touches_config`) | The root's word writes to the ports that its I/O policy passes on, such as PM1 control (`hv/src/root/platform.rs`); root-smoke's root writes PM1a's control register back as a word |
+| `hv_intrinsics::hardware::write_port_u32` | `crates/hv-intrinsics/src/hardware.rs` | Executes `out dx, eax`. Its `requires` keeps verified code out of PCI's configuration ports (`port::touches_config`) | boot-smoke and platform-locks: the lock check reads QEMU's host bridge's IDs after writing CONFIG_ADDRESS with it; the root's doubleword writes to the ports that its I/O policy passes on go through it (`hv/src/root/platform.rs`), and root-smoke's root writes PM1a's control register back as a doubleword; the configuration-port glue writes the root's CONFIG_ADDRESS with it before each access that it forwards (`hv/src/root/platform.rs`), checked with that glue's row |
 | `hv_intrinsics::hardware::load_gdt` | `crates/hv-intrinsics/src/hardware.rs` | Executes `lgdt` | Boot loads hv's GDT |
 | `hv_intrinsics::hardware::load_idt` | `crates/hv-intrinsics/src/hardware.rs` | Executes `lidt` | Boot loads hv's IDT; the exception scenarios |
 | `hv_intrinsics::hardware::load_tr` | `crates/hv-intrinsics/src/hardware.rs` | Executes `ltr` | Boot loads hv's TSS; IST stacks in the exception scenarios |
@@ -541,8 +547,8 @@ check.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| `hv_console::serial::init` | `crates/hv-console/src/serial.rs` | Port I/O to a 16550 UART's registers: 115200 baud, 8N1, FIFOs on, interrupts off | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
-| `hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O: sends bytes through the transmit register, polling the line status a bounded number of times; it reads nothing else | boot-smoke checks hv's serial log |
+| `hv_console::serial::init` | `crates/hv-console/src/serial.rs` | Port I/O to a 16550 UART's registers: 115200 baud, 8N1, FIFOs on, interrupts off. It writes only the eight ports from `port`, which its `requires` keeps out of PCI's configuration ports (`hv_intrinsics::port::touches_config`) | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
+| `hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O: sends bytes through the transmit register, polling the line status a bounded number of times; it reads nothing else. Its transmit register is one of the eight ports from `port`, which its `requires` keeps out of PCI's configuration ports | boot-smoke checks hv's serial log |
 | `hv_console::serial::put` | `crates/hv-console/src/serial.rs` | Port I/O (`#[verifier::external]`), `write`'s helper: polls the line status a bounded number of times, then writes one byte to the transmit register | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
 | `hv_console::gop::pixels::Pixels` | `crates/hv-console/src/gop/pixels.rs` | A framebuffer's pixels, as an opaque type (`#[verifier::external_body]`): their address, and how many there are. Its `view` is the value that hv last stored in each, or any value where hv hasn't stored one. Nothing says that the framebuffer still holds it, since the root draws there too once hv has handed the screen over. The type has no load, so hv reads nothing back from the framebuffer | Review: the type's two functions are the rows below. A host test fills an in-memory framebuffer with noise and finds none of it moved when the console scrolls |
 | `hv_console::gop::pixels::Pixels::new` | `crates/hv-console/src/gop/pixels.rs` | Keeps the address and the number of pixels that it's given, and touches no memory. Its caller vouches that the pixels are aligned memory that stays mapped and writable, and that no reference covers. hv's log gives it the framebuffer that GOP reported, which BootInfo's validation keeps out of RAM | Review of its callers in `Gop`, and of hv's log, which starts the console once; boot-smoke draws hv's log |

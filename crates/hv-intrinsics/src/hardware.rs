@@ -45,6 +45,8 @@ use hv_hwspec::tlb::TlbState;
 use crate::msr::Written;
 #[cfg(verus_only)]
 use crate::msr::{switched, writable};
+#[cfg(verus_only)]
+use crate::port::touches_config;
 use crate::svm::{Entry as SvmEntry, Gprs as SvmGprs, Kick, Switch as SvmSwitch};
 use crate::vmx::{
     Entry as VmxEntry, Gprs as VmxGprs, InveptType, InvvpidType, Switch as VmxSwitch, VmFail,
@@ -2847,7 +2849,8 @@ pub unsafe fn read_port_u16(port: u16) -> u16
     value
 }
 
-/// Writes `value` to I/O port `port`.
+/// Writes `value` to I/O port `port`, which verified code keeps out of PCI's configuration ports
+/// (`port::touches_config`).
 ///
 /// Modeled by `State::unchanged`.
 ///
@@ -2857,6 +2860,8 @@ pub unsafe fn read_port_u16(port: u16) -> u16
 /// memory that hv uses.
 #[verifier::external_body]
 pub unsafe fn write_port_u8(port: u16, value: u8)
+    requires
+        !touches_config(port, 1),
     opens_invariants none
     no_unwind
 {
@@ -2864,7 +2869,8 @@ pub unsafe fn write_port_u8(port: u16, value: u8)
     unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nostack, preserves_flags)) };
 }
 
-/// Writes the word `value` to I/O port `port`.
+/// Writes the word `value` to I/O ports `port` and `port + 1`, which verified code keeps out of
+/// PCI's configuration ports (`port::touches_config`).
 ///
 /// Modeled by `State::unchanged`.
 ///
@@ -2874,6 +2880,8 @@ pub unsafe fn write_port_u8(port: u16, value: u8)
 /// memory that hv uses.
 #[verifier::external_body]
 pub unsafe fn write_port_u16(port: u16, value: u16)
+    requires
+        !touches_config(port, 2),
     opens_invariants none
     no_unwind
 {
@@ -2881,7 +2889,8 @@ pub unsafe fn write_port_u16(port: u16, value: u16)
     unsafe { asm!("out dx, ax", in("dx") port, in("ax") value, options(nostack, preserves_flags)) };
 }
 
-/// Writes the doubleword `value` to I/O port `port`.
+/// Writes the doubleword `value` to I/O ports `port` to `port + 3`, which verified code keeps out
+/// of PCI's configuration ports (`port::touches_config`).
 ///
 /// Modeled by `State::unchanged`.
 ///
@@ -2891,6 +2900,8 @@ pub unsafe fn write_port_u16(port: u16, value: u16)
 /// memory that hv uses.
 #[verifier::external_body]
 pub unsafe fn write_port_u32(port: u16, value: u32)
+    requires
+        !touches_config(port, 4),
     opens_invariants none
     no_unwind
 {
