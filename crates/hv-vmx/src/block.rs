@@ -103,7 +103,12 @@ impl Block {
         requires
             region.spec_cpu() is None,
         ensures
-            b.placement() == (Placement { id: region.spec_base(), cpu: None, launched: false, child }),
+            b.placement() == (Placement {
+                id: region.spec_base(),
+                cpu: None,
+                launched: false,
+                child,
+            }),
             b.guest().filter == filter@,
             b.guest().injection is None,
             !b.guest().interrupt_window && !b.guest().nmi_window,

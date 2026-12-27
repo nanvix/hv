@@ -30,9 +30,9 @@ use hv_hwspec::regs::Reg;
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
+use hv_intrinsics::hardware::machine::Core;
 #[cfg(verus_keep_ghost)]
 use hv_intrinsics::hardware::machine::entry_ready;
-use hv_intrinsics::hardware::machine::Core;
 #[cfg(verus_keep_ghost)]
 use hv_intrinsics::vmx;
 use hv_intrinsics::vmx::{Entry, Gprs, Switch, VmFail};
@@ -243,10 +243,7 @@ pub const SMOKE_HALT: u64 = 0x15a;
 /// Reads the field of the current VMCS of the processor whose hold on the hardware is `core` whose
 /// encoding is `encoding`, as the last VM exit left it, which `x` says. Trusted (docs/TRUSTED.md).
 #[verifier::external_body]
-fn read_field(core: &Core, encoding: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<
-    u64,
-    VmFail,
->)
+fn read_field(core: &Core, encoding: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<u64, VmFail>)
     ensures
         r matches Ok(v) ==> v == x.fields()[encoding] && vmx::gave(encoding, v),
 {
@@ -298,10 +295,7 @@ fn read_segment(core: &Core, index: u32, Tracked(x): Tracked<&Exited>) -> (r: Re
 
 /// Reads the guest state that a VM exit saved (§30.3) from the current VMCS into `v`, each field
 /// from its own (`spec::read_guest`), as the exit left it (`fields::read_from`).
-fn read_guest(core: &Core, v: &mut Vmcs, Tracked(x): Tracked<&Exited>) -> (r: Result<
-    (),
-    VmFail,
->)
+fn read_guest(core: &Core, v: &mut Vmcs, Tracked(x): Tracked<&Exited>) -> (r: Result<(), VmFail>)
     ensures
         spec::kept(*old(v), *final(v)),
         *final(v) == (Vmcs { checked: final(v).checked, unchecked: final(v).unchecked, ..*old(v) }),

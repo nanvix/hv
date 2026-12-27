@@ -86,8 +86,10 @@ unsafe fn put(hold: &mut Hold, Tracked(w): Tracked<Writes>, encoding: u32, value
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn write_segment(hold: &mut Hold, w: Tracked<Writes>, index: u32, s: &Segment) -> (r:
-    Result<Tracked<Writes>, VmFail>)
+unsafe fn write_segment(hold: &mut Hold, w: Tracked<Writes>, index: u32, s: &Segment) -> (r: Result<
+    Tracked<Writes>,
+    VmFail,
+>)
     requires
         index < 8,
     ensures

@@ -10,9 +10,9 @@ use core::sync::atomic::AtomicU32;
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::cr;
+use hv_intrinsics::hardware::machine::{Core, Receipt};
 #[cfg(verus_only)]
 use hv_intrinsics::hardware::{CpuId, PAGE, Purpose, physical};
-use hv_intrinsics::hardware::machine::{Core, Receipt};
 use hv_intrinsics::msr;
 use hv_intrinsics::vmx::{self, VmFail};
 use hv_virt::caps as virt;
@@ -24,8 +24,8 @@ use vstd::raw_ptr::PointsToRaw;
 use crate::caps::{
     Caps, Controls, FREEZE_LBRS_ON_PMI, FREEZE_WHILE_SMM, Missing, Raw, discover, listed_freezes,
 };
-use crate::offer;
 use crate::filter::Filter;
+use crate::offer;
 use crate::processor::refused::Refused;
 use crate::run::{self, CpuRegFile, SoftSwitch};
 #[cfg(verus_only)]
@@ -794,6 +794,7 @@ pub unsafe fn enter(
     }
     // VMXON keeps what the processor cached from EPT paging structures in an earlier spell of VMX
     // operation, which the SDM's guidelines for INVEPT say to drop right after VMXON.
+
     let cached = match cached::drop_all(&core) {
         Ok(cached) => cached,
         Err(failed) => {

@@ -184,14 +184,7 @@ unsafe fn clear_region(hold: &mut Hold, region: &mut VmcsRegion) -> (r: Result<(
         use_type_invariant(&*region);
     }
     // SAFETY: as the caller guarantees.
-    unsafe {
-        clear_vmcs(
-            hold,
-            region.base,
-            &mut region.cpu,
-            Tracked(region.receipt.borrow_mut()),
-        )
-    }
+    unsafe { clear_vmcs(hold, region.base, &mut region.cpu, Tracked(region.receipt.borrow_mut())) }
 }
 
 /// Makes the VMCS in `region`, which is active nowhere or on the processor whose hold on the
@@ -216,14 +209,7 @@ unsafe fn load_region(hold: &mut Hold, region: &mut VmcsRegion) -> (r: Result<()
         use_type_invariant(&*region);
     }
     // SAFETY: as the caller guarantees.
-    unsafe {
-        load_vmcs(
-            hold,
-            region.base,
-            &mut region.cpu,
-            Tracked(region.receipt.borrow_mut()),
-        )
-    }
+    unsafe { load_vmcs(hold, region.base, &mut region.cpu, Tracked(region.receipt.borrow_mut())) }
 }
 
 /// `clear_region`'s VMCLEAR, of the VMCS region at `base`, which the hardware owns, as `receipt` says,
@@ -1588,6 +1574,7 @@ impl Processor for Cpu {
             block.vmcs.launched = false;
         }
         // SAFETY: the region is a VMCS region of hv's, inactive or active on this processor.
+
         if unsafe { load_region(&mut self.hold, &mut block.region) }.is_err() {
             stall();
         }
