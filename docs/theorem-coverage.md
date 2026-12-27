@@ -118,7 +118,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   runs with controls that the model takes in, on a root that its CPU leases; each root's walks read only the frames
   that hold the tables, and land outside them; no guest writes those frames, the hardware owns none of them, and no
   VMCB of hv's holds one. The callers in hv-vmx, hv-svm, and hv's glue pass each instruction the regions that they
-  gave the hardware (`Receipt`) and the VMCBs that they claimed (`Claim`). hv-spec's `lemma_next` stays: it proves T1
+  gave the hardware (`Receipt`) and the VMCBs that they claimed (`Claim`), and end both as hv-vp retires a VP's
+  block (`Blocks::retire`): hv-vmx takes the VMCS's region back, and hv-svm ends the VMCB's claim. Under SVM, a
+  VMRUN that flushes nothing runs its guest on what its CPU caches under the guest's ASID, so the machine commits the
+  CPU to that ASID for the VMRUN (`Labels::committed`), on the trusted word (`Hardware::stands`) that what it caches
+  there came from walks of the guest's tables since it last flushed them. hv-spec's `lemma_next` stays: it proves T1
   at the model's steps, which are coarser.
 - **Open.** Stale translations are T4's. A call's input, and the instructions that hv fetches, hv reads at the address
   that `lookup_in` finds (above), which trusted rows vouch for. T1 and T10 quantify
@@ -127,8 +131,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (owner decision); T2 keeps them from hv's frames, and T3 within what the root may reach. The adapters from
   hv-partition's ports to hv-ept are trusted wiring, approved as routine. T1 at the VM instructions takes it on trust that
   hv's steps between them, its edits of the tables among them, keep `State::safe`, and so do the machine's other
-  premises ([TRUSTED.md](TRUSTED.md#the-machine)): proving hv-ept's and hv-partition's statements over
-  hv-intrinsics' model would discharge the first.
+  premises ([TRUSTED.md](TRUSTED.md#the-machine)), hv-svm's ASIDs among them (`Hardware::stands`): proving
+  hv-ept's and hv-partition's statements over hv-intrinsics' model would discharge the first, and linking
+  hv-hwspec's model of the SVM TLB, against which `hv_svm::asid::proofs` proves the ASIDs' scheme, to the token's
+  caches would discharge `stands`.
 
 ## T2: hv integrity
 

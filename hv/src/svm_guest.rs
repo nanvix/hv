@@ -433,9 +433,10 @@ pub unsafe fn run(cpu: &PerCpu) {
     // trampoline writes it afterwards, putting 0 back, and the maps make the guest's writes to it
     // exit, as they make every MSR access but IA32_SPEC_CTRL's; and the kick is this CPU's, in
     // x2APIC mode. Trusted premises (`Cpu::vmrun_guest`): the claim is the one above, on
-    // `guest_pa`; the controls are the guest VMCB's, as `prepare` set them, with nested paging and
-    // ASID 1; and hv keeps the nested tables that they name, the test's own in hv's image, which
-    // map only the guest's code page, as a guest's.
+    // `guest_pa`; the controls are the guest VMCB's, as `prepare` set them, with nested paging,
+    // ASID 1, and TLB control 01h, so that each VMRUN flushes what the CPU caches under every ASID
+    // and commits it to none; and hv keeps the nested tables that they name, the test's own in hv's
+    // image, which map only the guest's code page, as a guest's.
     let mut enter = |gate: Option<&AtomicU32>, kick: Option<&Kick>| unsafe {
         svm.vmrun_guest(
             &mut gprs,

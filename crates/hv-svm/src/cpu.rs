@@ -453,11 +453,13 @@ impl Cpu {
     ///
     /// # Safety
     ///
-    /// As for `Core::vmrun_guest`: the VMCB's controls are `controls`, hv keeps the tables at their
-    /// nested root as one of its guests', and `hardware::vmrun_guest`'s conditions hold, but for
-    /// VM_HSAVE_PA and the host VMCB, which this `Cpu` keeps. This processor runs it, so
-    /// VM_HSAVE_PA holds its host save area's address (`enable`), and its host VMCB holds hv's
-    /// state as `save_host` stored it on this processor, which nothing else writes.
+    /// As for `Core::vmrun_guest`: the VMCB's controls are `controls`; hv keeps the tables at their
+    /// nested root as one of its guests'; unless the TLB control is 01h, what the processor caches
+    /// under the ASID came from walks of those tables since it last flushed them; and
+    /// `hardware::vmrun_guest`'s conditions hold, but for VM_HSAVE_PA and the host VMCB, which this
+    /// `Cpu` keeps. This processor runs it, so VM_HSAVE_PA holds its host save area's address
+    /// (`enable`), and its host VMCB holds hv's state as `save_host` stored it on this processor,
+    /// which nothing else writes.
     #[allow(clippy::too_many_arguments, reason = "VMRUN's operands, and the claim and controls")]
     pub unsafe fn vmrun_guest(
         &mut self,

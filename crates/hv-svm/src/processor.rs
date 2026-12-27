@@ -799,7 +799,12 @@ impl<H> Runner<H> {
         // intercepts the guest's writes to the MSR whatever its policy decides (`Filter`'s
         // invariant, `filter::spec::guarded`). Its nested root, which `check` is for, holds tables
         // that hv keeps for a guest of its own, since only hv's glue makes a check (`Refreshed`):
-        // the root's NPT, a child's, or a smoke test's.
+        // the root's NPT, a child's, or a smoke test's. Its ASID and TLB_CONTROL are those that the
+        // processor's ASIDs gave it once GIF was clear and the flush request taken (`begin_entry`),
+        // so unless TLB_CONTROL is 1, the processor caches under the ASID only what walks of that
+        // root filled since it last flushed what they reach, as `asid::proofs` proves against
+        // hv-hwspec's model of the SVM TLB, given that hv's flushes of the root's mappings reach
+        // these ASIDs (`Pool::flush`, and the shootdowns' flush requests).
         let (e, Tracked(ran)) = unsafe {
             block.run(self.gate, &mut switch, kick, &mut self.cpu, prepared, held)
         };
