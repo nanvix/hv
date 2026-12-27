@@ -547,9 +547,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     large: true,
                 },
             ));
-            assert forall|h: Frame|
-                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
-                && pre@.frames[h] is Root by {}
+            // Triggered by the frame's place in the page, which a goal over the page's frames
+            // states, rather than by one conjunct, which the solver may not consider when it
+            // refutes the other one first.
+            assert forall|h: Frame| #[trigger]
+                in_page(frame as nat, h) implies pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root by {
+                assert(pre@.frames.contains_key(h));
+            }
         }
         // The rep may take pool frames, so the pending invalidation, if any, is done first, and
         // while a drain is pending, it takes none, as `map_gpa` explains.
@@ -639,9 +644,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::proofs::lemma_caches_kept(mid, *self);
             super::o1::call::lemma_kept_child(before, *self, p);
             super::o1::call::lemma_kept_trans(*self, before, start);
-            // The large page's frames were the root's alone in `pre`, as checked above.
-            assert forall|h: Frame|
-                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+            // The large page's frames were the root's alone in `pre`, as checked above, triggered
+            // as there.
+            assert forall|h: Frame| #[trigger]
+                in_page(frame as nat, h) implies pre@.frames.contains_key(h)
                 && pre@.frames[h] is Root by {}
             proofs::lemma_mapped_large(
                 before,
