@@ -113,12 +113,14 @@ impl SmokeBackend for Svm {
         // SAFETY: as the caller guarantees, this is the CPU's own data, after `svm::share`, and
         // nothing else holds its SVM state.
         let state = unsafe { cpu.take_svm() }?;
-        // SAFETY: SVM is on, as the CPU's state says, and the CPU has made its last write of the
-        // state that VMSAVE stores: nothing in hv writes it once the CPU has started.
-        let host = unsafe { crate::svm::host_vmcb(cpu) };
+        // SAFETY: the processor is this CPU, whose SVM state `state` is, so SVM is on, with the
+        // CPU's own host VMCB, and the CPU has made its last write of the state that VMSAVE
+        // stores: nothing in hv writes it once the CPU has started.
+        unsafe { state.save_host() };
+        let host = crate::svm::host_vmcb(cpu.index);
         // SAFETY: the processor is this CPU, which runs guests through the runner alone until the
         // runner gives its state back, with RFLAGS.IF clear, as hv runs. `host` holds hv's state
-        // as `host_vmcb` just stored it on this CPU, which hv doesn't change from then on, and
+        // as `save_host` just stored it on this CPU, which hv doesn't change from then on, and
         // nothing else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing in
         // hv changes. The runner has no gate and no kick, and runs a guest only once it has hv's
         // mitigations, below, which switch IA32_SPEC_CTRL where the CPU has it.

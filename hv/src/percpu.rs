@@ -161,7 +161,6 @@ impl PerCpu {
     ///
     /// The CPU that this data belongs to runs this, before it comes online: no other CPU reaches
     /// the hold.
-    #[allow(dead_code, reason = "VMX's and SVM's starts are to take the hold")]
     pub unsafe fn take_core(&self) -> Option<Core> {
         // SAFETY: as the caller guarantees, only this CPU reaches its hold now.
         unsafe { (*self.core.get()).take() }
@@ -173,10 +172,6 @@ impl PerCpu {
     /// # Safety
     ///
     /// As for `take_core`, and `core` is the hold that the CPU took.
-    #[allow(
-        dead_code,
-        reason = "VMX's and SVM's starts give the hold back where they don't keep it"
-    )]
     pub unsafe fn put_core(&self, core: Core) {
         // SAFETY: as the caller guarantees, only this CPU reaches its hold now.
         unsafe { *self.core.get() = Some(core) };
