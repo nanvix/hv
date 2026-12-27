@@ -25,8 +25,10 @@
 //! The wrappers of the VM instructions take the token, and require that T1 holds and that the
 //! instruction keeps it (`isolation`); hv executes them only through `machine`, which keeps the
 //! token in an atomic invariant and proves both at each call. The other wrappers don't take the
-//! token yet: each one's documentation names the transition that models it, and the models
-//! document what they leave out.
+//! token: each one's documentation names the transition that models it, and the models document
+//! what they leave out. Each of those transitions changes only the processors, as hv's steps
+//! without the token may (`State::hv_reg_step`, `proofs::lemma_register_steps`), which keeps T1
+//! (`isolation::proofs::lemma_hv_reg_step`).
 
 use core::arch::{asm, naked_asm};
 use core::mem::offset_of;
@@ -330,9 +332,9 @@ pub ghost enum Root {
 /// guest on, or about to, which hv keeps as roots (`leased`), the pages that hv keeps as VMCBs of
 /// its guests, which hold no table's frame (`vmcbs`), and the ASIDs that each processor is about
 /// to VMRUN with, without flushing what it caches under them (`committed`). T1 (`State::t1`)
-/// speaks of them, and only hv's own steps change them (`State::hv_step`), but for the leases and
-/// the commitments, which only the processors that hold them change, and the VMCBs, which hv
-/// claims and ends the claims of (`machine`).
+/// speaks of them, and only hv's own steps change them (`State::hv_store_step`), but for the
+/// leases and the commitments, which only the processors that hold them change, and the VMCBs,
+/// which hv claims and ends the claims of (`machine`).
 pub ghost struct Labels {
     pub roots: Set<Root>,
     pub children: Set<Root>,
@@ -349,7 +351,7 @@ pub ghost struct Labels {
 /// The model leaves out the processors' own paging, apart from the tables that they own, and what
 /// devices, DMA, and system-management mode do. Memory that the hardware doesn't own may change
 /// at any step, since hv writes it without a transition, but for the frames of its guests' tables,
-/// which only hv's own steps change (`State::hv_step`).
+/// which only hv's own steps change (`State::hv_store_step`).
 pub ghost struct State {
     pub cpus: Map<CpuId, Processor>,
     pub vmcss: Map<PhysAddr, Vmcs>,
@@ -880,7 +882,7 @@ impl State {
 
     /// Whether the word at `a` may take its value in `post`: each region that the hardware owns
     /// and that holds it allows the change, but in a frame of hv's guests' tables (`Labels`),
-    /// which only hv's own steps change (`hv_step`); or a guest may write it.
+    /// which only hv's own steps change (`hv_store_step`); or a guest may write it.
     pub open spec fn may_change(self, post: State, a: PhysAddr) -> bool {
         ||| !self.labels.tables.contains(frame_number(a)) && forall|base: PhysAddr| #[trigger]
             self.owned.contains_key(base) && base <= a < base + self.owned[base].size
@@ -1559,8 +1561,8 @@ impl State {
         &&& self.mem_changes(post, |a: PhysAddr| false)
     }
 
-    /// Whether hv may store to the word at `a` without the token (`hv_step`): the hardware owns
-    /// no region that holds it, but VMCBs that no processor uses.
+    /// Whether hv may store to the word at `a` without the token (`hv_store_step`): the hardware
+    /// owns no region that holds it, but VMCBs that no processor uses.
     pub open spec fn hv_may_store(self, a: PhysAddr) -> bool {
         forall|base: PhysAddr| #[trigger]
             self.owned.contains_key(base) && base <= a < base + self.owned[base].size ==> {
@@ -1569,9 +1571,9 @@ impl State {
             }
     }
 
-    /// Whether hv's steps without the token may take processor `p` to `q`: they change its
-    /// registers, but not its VMX operation, what it runs, or its guest mappings, or the IPIs that
-    /// hv sends reach it (`receives`).
+    /// Whether hv's steps without the token may take processor `p` to `q` (`hv_reg_step`): they
+    /// change its registers, but not its VMX operation, what it runs, or its guest mappings, or
+    /// the IPIs that hv sends reach it (`receives`).
     pub open spec fn hv_keeps(p: Processor, q: Processor) -> bool {
         ||| {
             &&& q.vmx == p.vmx
@@ -1583,24 +1585,37 @@ impl State {
     }
 
     /// Steps of hv's that the model doesn't take through the token, on any processor: writes to
-    /// its registers and MSRs, IPIs, stores to memory that the hardware doesn't own, edits of its
-    /// guests' tables among them, and changes to its labels (`Labels`), but the roots that it
-    /// leases, its VMCBs, and the ASIDs that it commits processors to. It keeps the VMCSs, the
-    /// regions that the hardware owns, and the capabilities.
-    ///
-    /// The model takes it that these steps keep `safe`, which hv's code doesn't show yet: it's a
-    /// premise of T1 (docs/TRUSTED.md, "hv's steps without the hardware's token").
+    /// its registers and MSRs and the IPIs that it sends (`hv_reg_step`), and its stores to memory
+    /// and changes to its labels (`hv_store_step`). A step that does both is a store step followed
+    /// by a register step.
     pub open spec fn hv_step(self, post: State) -> bool {
-        &&& post.vmcss == self.vmcss
-        &&& post.owned == self.owned
-        &&& post.ept_caps == self.ept_caps
-        &&& post.npt_caps == self.npt_caps
-        &&& post.labels.leased == self.labels.leased
-        &&& post.labels.vmcbs == self.labels.vmcbs
-        &&& post.labels.committed == self.labels.committed
+        ||| self.hv_reg_step(post)
+        ||| self.hv_store_step(post)
+    }
+
+    /// hv's writes to its processors' registers and MSRs, and the IPIs that it sends, without the
+    /// token: each processor changes as `hv_keeps` says, and nothing else changes. These steps
+    /// keep `safe` (`isolation::proofs::lemma_hv_reg_step`), and each transition that models a
+    /// wrapper that doesn't take the token is one (`proofs::lemma_register_steps`).
+    pub open spec fn hv_reg_step(self, post: State) -> bool {
+        &&& post == State { cpus: post.cpus, ..self }
         &&& post.cpus.dom() == self.cpus.dom()
         &&& forall|c: CpuId| #[trigger]
             self.cpus.contains_key(c) ==> State::hv_keeps(self.cpus[c], post.cpus[c])
+    }
+
+    /// hv's stores without the token to memory that the hardware doesn't own (`hv_may_store`),
+    /// edits of its guests' tables among them, and its changes to its labels (`Labels`), but the
+    /// roots that it leases, its VMCBs, and the ASIDs that it commits processors to. Nothing else
+    /// changes.
+    ///
+    /// The model takes it that these steps keep `safe`, which hv's code doesn't show yet: it's a
+    /// premise of T1 (docs/TRUSTED.md, "hv's steps without the hardware's token").
+    pub open spec fn hv_store_step(self, post: State) -> bool {
+        &&& post == State { mem: post.mem, labels: post.labels, ..self }
+        &&& post.labels.leased == self.labels.leased
+        &&& post.labels.vmcbs == self.labels.vmcbs
+        &&& post.labels.committed == self.labels.committed
         &&& forall|a: PhysAddr| #[trigger] (post.mem)(a) != (self.mem)(a) ==> self.hv_may_store(a)
         &&& self.safe() ==> post.safe()
     }
@@ -1922,7 +1937,7 @@ impl Hardware {
 
     /// Labels the page at `vmcb`, which holds no frame of hv's guests' tables, as a VMCB of hv's
     /// guests (`Labels`), which an SVM guest may run on, though hv keeps writing it. While it's
-    /// one, hv's steps keep it from holding a frame of the tables (`State::hv_step`).
+    /// one, hv's steps keep it from holding a frame of the tables (`State::hv_store_step`).
     pub(crate) proof fn claim(tracked &mut self, vmcb: PhysAddr)
         requires
             old(self).wf(),

@@ -129,14 +129,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   over children only, and a partition's DMA reaches only through domains that it owns, so their DMA sides concern
   children's devices, which v0 doesn't give: in v0 they hold vacuously. The root's devices may reach child RAM by design
   (owner decision); T2 keeps them from hv's frames, and T3 within what the root may reach. The adapters from
-  hv-partition's ports to hv-ept are trusted wiring, approved as routine. T1 at the VM instructions takes it on trust that
-  hv's steps between them, its edits of the tables among them, keep `State::safe`, and so do the machine's other
-  premises ([TRUSTED.md](TRUSTED.md#the-machine)), hv-svm's ASIDs among them (`Hardware::stands`): proving
-  hv-ept's and hv-partition's statements over hv-intrinsics' model would discharge the first, and linking
-  hv-hwspec's model of the SVM TLB, against which `hv_svm::asid::proofs` proves the ASIDs' scheme, to the token's
-  caches would discharge `stands`. hv's NMI handler opens the machine's invariant for its INVEPT even where the code
-  that it interrupts holds it open, which Verus's masks don't see; [TRUSTED.md](TRUSTED.md#the-machine) argues that
-  that's sound, given that the NMI path reaches the machine only there.
+  hv-partition's ports to hv-ept are trusted wiring, approved as routine. T1 at the VM instructions takes it on trust
+  that hv's stores and label edits between them, its edits of the tables among them, keep `State::safe` (its writes to
+  its registers and MSRs, and its IPIs, keep it by proof: `isolation::proofs::lemma_hv_reg_step`), and so do the
+  machine's other premises ([TRUSTED.md](TRUSTED.md#the-machine)), hv-svm's ASIDs among them (`Hardware::stands`):
+  proving hv-ept's and hv-partition's statements over hv-intrinsics' model would discharge the first, and linking
+  hv-hwspec's model of the SVM TLB, against which `hv_svm::asid::proofs` proves the ASIDs' scheme, to the token's caches
+  would discharge `stands`. hv's NMI handler opens the machine's invariant for its INVEPT even where the code that it
+  interrupts holds it open, which Verus's masks don't see; [TRUSTED.md](TRUSTED.md#the-machine) argues that that's
+  sound, given that the NMI path reaches the machine only there.
 
 ## T2: hv integrity
 

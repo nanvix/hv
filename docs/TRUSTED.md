@@ -187,7 +187,7 @@ The trust report fails if a file stops using a name that its row lists.
 | `crates/hv-intrinsics/src/hardware/isolation/proofs.rs` | `vmptrld`, `vmwrite` | The invariant's lemmas (T1): `lemma_vmptrld` and `lemma_vmwrite` are about the model's `State::vmptrld` and `State::vmwrite`, which only describe VMPTRLD and VMWRITE, and execute nothing |
 | `crates/hv-intrinsics/src/hardware/machine.rs` | `vmlaunch`, `vmptrld`, `vmresume`, `vmrun_guest`, `vmwrite` | The machine's VM instructions (T1, T8): `Core`'s `vmptrld`, `vmwrite`, `vmlaunch`, `vmresume`, and `vmrun_guest` call the wrappers of the same names with the machine's invariant open, and prove the invariant's part of the wrappers' contracts. They share the wrappers' names, so only the files that this table lists for those names may call them |
 | `crates/hv-intrinsics/src/hardware/machine/proofs.rs` | `vmptrld`, `vmwrite` | The machine's lemmas (T1): `lemma_vmptrld_after` and `lemma_vmwrite_after` are about the model's `State::vmptrld` and `State::vmwrite`, which only describe VMPTRLD and VMWRITE, and execute nothing |
-| `crates/hv-intrinsics/src/hardware/proofs.rs` | `write_dr6` | The model's lemmas (T6): `lemma_write_dr_zero` is about the model's `State::write_dr6`, which only describes MOV to DR6, and executes nothing |
+| `crates/hv-intrinsics/src/hardware/proofs.rs` | `write_cr2`, `write_dr`, `write_dr6` | The model's lemmas (T6, T1): `lemma_write_dr_zero` is about the model's `State::write_dr6`, and `lemma_register_steps` about its `State::write_cr2`, `State::write_dr`, and `State::write_dr6`, which only describe MOVs to CR2, DR0 to DR3, and DR6, and execute nothing |
 | `crates/hv-paging/src/mem/direct.rs` | `load_ram` | The load itself (T1): `DirectRam::load_ram` reads a word of RAM through hv's direct map |
 | `crates/hv-partition/src/guest.rs` | `load_ram` | The walk's reads (T1): `SpaceMemory::read` loads a word of a child's page tables where the address space that it's given maps it, with read access |
 | `crates/hv-partition/src/ports/ram.rs` | `load_ram` | The port between the two (T1): `HostRam::load_ram` requires that the word is where a child's address space maps the guest address that hv reads, with read access |
@@ -269,28 +269,31 @@ table lists for it (`boot`, `Hardware::sync`, `Hardware::lease`, `Hardware::avoi
 ## hv's steps without the hardware's token
 
 hv's model of the hardware (`hv_intrinsics::hardware::State`) doesn't take every step of hv's through the token: it
-takes hv's stores to memory that the hardware doesn't own, its edits of its guests' tables among them, its writes to
-its own registers and MSRs, the IPIs that it sends, and its changes to the labels that say which frames hold its
-guests' tables and which roots are its children's (`Labels`) as steps that may happen at any time (`State::hv_step`).
-It takes it that each such step keeps `State::safe`: that hv's edits keep two children's tables, as the hardware
-walks them, from reaching the same frame, and every root's walks within the frames that the labels name as tables,
-landing outside them, and that the labels name every frame of the tables that hv's guests run on. They also keep the
-tables out of the pages that hv has claimed as VMCBs (`Labels::vmcbs`) until the claims end, and keep within the
-tables' frames what each processor caches where a guest may use it (`State::cached_ok`): under the EPTRTA of each
-EPT that it leases, and, under SVM, under the ASID of the guest that it runs, once VMRUN has entered it, and under
-each ASID that hv has committed it to for a VMRUN that flushes nothing (`Labels::committed`), though not under other
-ASIDs, whose stale mappings no guest uses before the processor flushes them. So, until no guest may use what an edit
-of the tables drops, which hv's TLB shootdowns wait for, hv labels as tables no frame that a dropped mapping reaches,
-and keeps the tables that the edit drops labeled as tables, with their entries as they were or not present. No guest
-may use it once each processor that may cache it has flushed it, under VMX, or, under SVM, has left its guest with a
-request to flush every ASID, which its next VMRUN takes first (`Cpu::take_flush_request`). That's T1's premise for the
-code that runs between hv's VM instructions, which nothing yet proves against this model: hv-ept proves that a child's
-tables, as the hardware walks them, translate as the child's address space does, and hv-partition that the children's
-address spaces map no frame twice, but over hv-spec's model, not this one. The trusted items `Hardware::lease`,
-`Hardware::avoids_tables`, `Hardware::unclaimed`, and `Hardware::stands` rest on the same premise: hv leases only the
-roots of its guests' tables, gives the hardware no frame of them, claims as VMCBs only pages that hold none of them, and
-commits a processor to an ASID only while what it caches under the ASID came from walks of the VMRUN's nested root since
-it last flushed that root (`stands`'s row).
+takes hv's stores to memory that the hardware doesn't own, its edits of its guests' tables among them, its writes to its
+own registers and MSRs, the IPIs that it sends, and its changes to the labels that say which frames hold its guests'
+tables and which roots are its children's (`Labels`) as steps that may happen at any time (`State::hv_step`). Its writes
+to its registers and MSRs and the IPIs that it sends change only the processors (`State::hv_reg_step`), as each
+transition that models a wrapper that doesn't take the token does (`hardware::proofs::lemma_register_steps`), and keep
+`State::safe` by proof (`isolation::proofs::lemma_hv_reg_step`). For its stores and its changes to the labels
+(`State::hv_store_step`), the model takes it that each keeps `State::safe`: that hv's edits keep two children's tables,
+as the hardware walks them, from reaching the same frame, and every root's walks within the frames that the labels name
+as tables, landing outside them, and that the labels name every frame of the tables that hv's guests run on. They also
+keep the tables out of the pages that hv has claimed as VMCBs (`Labels::vmcbs`) until the claims end, and keep within
+the tables' frames what each processor caches where a guest may use it (`State::cached_ok`): under the EPTRTA of each
+EPT that it leases, and, under SVM, under the ASID of the guest that it runs, once VMRUN has entered it, and under each
+ASID that hv has committed it to for a VMRUN that flushes nothing (`Labels::committed`), though not under other ASIDs,
+whose stale mappings no guest uses before the processor flushes them. So, until no guest may use what an edit of the
+tables drops, which hv's TLB shootdowns wait for, hv labels as tables no frame that a dropped mapping reaches, and keeps
+the tables that the edit drops labeled as tables, with their entries as they were or not present. No guest may use it
+once each processor that may cache it has flushed it, under VMX, or, under SVM, has left its guest with a request to
+flush every ASID, which its next VMRUN takes first (`Cpu::take_flush_request`). That's T1's premise for the stores and
+label edits of the code that runs between hv's VM instructions, which nothing yet proves against this model: hv-ept
+proves that a child's tables, as the hardware walks them, translate as the child's address space does, and hv-partition
+that the children's address spaces map no frame twice, but over hv-spec's model, not this one. The trusted items
+`Hardware::lease`, `Hardware::avoids_tables`, `Hardware::unclaimed`, and `Hardware::stands` rest on the same premise: hv
+leases only the roots of its guests' tables, gives the hardware no frame of them, claims as VMCBs only pages that hold
+none of them, and commits a processor to an ASID only while what it caches under the ASID came from walks of the VMRUN's
+nested root since it last flushed that root (`stands`'s row).
 
 ## Entry format
 
@@ -596,7 +599,7 @@ the trust report lists, such as `hv_intrinsics::hardware::boot`.
 | `hv_intrinsics::hardware::Hardware::avoids_tables` | `crates/hv-intrinsics/src/hardware.rs` | The memory that a permission covers holds no frame of hv's guests' tables (`Labels::tables`): sound only if hv gives the hardware no memory of those tables, as `Handle::give` takes it, for VMXON regions, VMCSs, and host save areas | Review against the allocators of hv's guests' tables and of the regions that hv gives the hardware |
 | `hv_intrinsics::hardware::Hardware::unclaimed` | `crates/hv-intrinsics/src/hardware.rs` | The page at `vmcb` isn't one of hv's VMCBs already (`Labels::vmcbs`) and holds no frame of hv's guests' tables (`Labels::tables`): sound only if hv claims a page only while it holds it for a VMCB, with no claim on it that hasn't ended, and its guests' tables use none of it, as `Handle::claim`, its only caller, takes it once the token has caught up (`Hardware::sync`). The verified `Hardware::claim` then labels the page, keeping `State::safe`, and hv's steps keep the tables out of it until the claim ends (`Handle::unclaim`) | Review against the allocators of hv's VMCBs and of its guests' tables, and against `Handle::claim`'s and `Handle::unclaim`'s callers |
 | `hv_intrinsics::hardware::Hardware::stands` | `crates/hv-intrinsics/src/hardware.rs` | What processor `c` caches for SVM guests under ASID `asid` keeps within the frames of hv's guests' tables (`State::asid_ok`): each cached nested mapping resumes walks that read only within them and translate only outside them, and each cached guest-linear mapping reaches a frame outside them (`isolation::nested::svm_tlb_ok`). The verified `Hardware::commit` then commits `c` to `asid` (`Labels::committed`), keeping `State::safe`, and hv's steps keep that so until `Hardware::uncommit` ends the commitment, after the VMRUN. Sound only if `c` is about to VMRUN with `asid` and a TLB_CONTROL that flushes nothing, as `Machine::commit`, its only caller, takes it for `Core::vmrun_guest`'s VMRUN unless its TLB_CONTROL is 01h, once the token has caught up (`Hardware::sync`); if hv's ASIDs give such a VMRUN only an ASID under which what `c` caches came from walks of the VMRUN's nested root since `c` last flushed that root, as hv-svm's ASID pool proves against hv-hwspec's model of the SVM TLB (`hv_svm::asid::proofs`), though nothing links that model's caches to the token's yet, with each request for a flush of every ASID taken first, with GIF clear (`Cpu::take_flush_request`); and if hv's edits of the root's tables keep what they drop within the tables' frames until no guest may use it ("hv's steps without the hardware's token") | Review against hv-svm's ASID pool and flush cell (`hv_svm::asid`, `Cpu::take_flush_request`), hv's shootdowns (`hv/src/shootdown.rs`), and docs/architecture/svm-events-and-paging.md ("Tags and invalidation", "T4's cache model over the backends"), and against `Core::vmrun_guest`'s callers |
-| `hv_intrinsics::hardware::Hardware::sync` | `crates/hv-intrinsics/src/hardware.rs` | Catches the token's state up with the hardware's through steps of the hardware's own and of hv's without the token (`State::environment_steps`), so that the trusted steps that read hv's labels or the processors' caches (`lease`, `unclaimed`, `avoids_tables`, and `stands`) read them as they are when hv takes the step: sound only if the hardware's state is one that such steps reach from the token's, which is what each wrapper of a VM instruction takes before its own step (`State::environment`). `Machine::sync` is its only caller | Review against `State::environment` and `State::hv_step`, and against `Machine::lease`, `Machine::commit`, `Handle::give`, and `Handle::claim` |
+| `hv_intrinsics::hardware::Hardware::sync` | `crates/hv-intrinsics/src/hardware.rs` | Catches the token's state up with the hardware's through steps of the hardware's own and of hv's without the token (`State::environment_steps`), so that the trusted steps that read hv's labels or the processors' caches (`lease`, `unclaimed`, `avoids_tables`, and `stands`) read them as they are when hv takes the step: sound only if the hardware's state is one that such steps reach from the token's, which is what each wrapper of a VM instruction takes before its own step (`State::environment`). `Machine::sync` is its only caller | Review against `State::environment` and `State::hv_step` (`hv_reg_step`, `hv_store_step`), and against `Machine::lease`, `Machine::commit`, `Handle::give`, and `Handle::claim` |
 | `hv_intrinsics::hardware::machine::fix_ids` | `crates/hv-intrinsics/src/hardware/machine.rs` | Fixes the uninterpreted `ids()` as the locations of the ghost maps that `machine::start` makes, so that every `Core`, `Receipt`, and `Claim` names the same maps: sound only if `start` alone calls it, once, as `boot`'s row requires of `start` | Review against `machine::start` and hv's `main` |
 | `hv_hwspec::bits` | `crates/hv-hwspec/src/bits.rs` | The bit-range notation that the models transcribe the specifications' formats in: `mask(hi, lo)`, `bit`, and `bits` are assumed to select exactly bits `hi:lo` | Review against the SDM's and the VT-d specification's notation; `bits::proofs` evaluates the address-field masks |
 | `hv_hwspec::addr` | `crates/hv-hwspec/src/addr.rs` | The translation models' vocabulary: address kinds and frame numbers, page sizes, memory as walks read it (one 64-bit value per 8-byte-aligned address), and permissions that a hierarchical translation ANDs across the entries it uses | Review against SDM Vol. 3A §5.1.4, §5.5.4, and §5.6, Vol. 3C §31.3.1 and §31.3.3.2, and VT-d §3.2; `addr::proofs` evaluates the page sizes |

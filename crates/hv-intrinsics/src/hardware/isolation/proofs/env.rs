@@ -180,10 +180,10 @@ proof fn lemma_caches_ok(s: State, t: State, c: CpuId)
     }
 }
 
-/// hv's steps without the token keep a safe state safe, as `State::hv_step` takes it, and keep
-/// what `State::env_keeps` names: a processor that receives an IPI from hv stays out of the
-/// firmware, and in the same VMX operation, as `State::guest_ok` keeps those that wait for a
-/// start-up IPI, or run the AP trampoline, outside it.
+/// hv's steps without the token keep a safe state safe, and keep what `State::env_keeps` names:
+/// its writes to its registers and MSRs and the IPIs that it sends by proof
+/// (`lemma_hv_reg_step`), and its stores and its changes to its labels as `State::hv_store_step`
+/// takes it.
 proof fn lemma_hv_step(s: State, t: State)
     requires
         s.safe(),
@@ -192,13 +192,55 @@ proof fn lemma_hv_step(s: State, t: State)
         t.safe(),
         s.env_keeps(t),
 {
-    lemma_aux(s);
+    if s.hv_reg_step(t) {
+        lemma_hv_reg_step(s, t);
+    } else {
+        assert(t.cpus == s.cpus && t.vmcss == s.vmcss);
+    }
+}
+
+/// hv's writes to its registers and MSRs, and the IPIs that it sends, keep a safe state safe, and
+/// keep what `State::env_keeps` names: a processor that receives an IPI from hv stays out of the
+/// firmware, and in the same VMX operation, as `State::guest_ok` keeps those that wait for a
+/// start-up IPI, or run the AP trampoline, outside it, and caches nothing if INIT resets it; any
+/// other keeps what `State::safe` reads of it.
+pub proof fn lemma_hv_reg_step(s: State, t: State)
+    requires
+        s.safe(),
+        s.hv_reg_step(t),
+    ensures
+        t.safe(),
+        s.env_keeps(t),
+{
+    assert forall|d: CpuId| #![trigger t.cpu_ok(d)] t.cpus.contains_key(d) implies t.cpu_ok(d)
+        && current_ok(t, d) by {
+        lemma_hv_keeps_ok(s, t, d);
+    }
+    lemma_cpus_step(s, t);
     assert forall|d: CpuId| #[trigger] s.cpus.contains_key(d) implies s.cpu_keeps(t, d) by {
-        assert(s.cpu_ok(d));
-        if exists|icr: u64| #[trigger] receives(s.cpus[d], t.cpus[d], icr) {
-            let icr = choose|icr: u64| #[trigger] receives(s.cpus[d], t.cpus[d], icr);
-            lemma_receives_keeps(s, t, d, icr);
-        }
+        lemma_hv_keeps_ok(s, t, d);
+    }
+}
+
+/// A processor that a step of hv's without the token changes as `State::hv_keeps` says, and only
+/// that, ends as `State::aux` and `State::currents_ok` want it, and keeps what `State::env_keeps`
+/// names.
+proof fn lemma_hv_keeps_ok(s: State, t: State, d: CpuId)
+    requires
+        s.safe(),
+        s.cpus.contains_key(d),
+        t == (State { cpus: t.cpus, ..s }),
+        State::hv_keeps(s.cpus[d], t.cpus[d]),
+    ensures
+        t.cpu_ok(d),
+        current_ok(t, d),
+        s.cpu_keeps(t, d),
+{
+    lemma_aux(s);
+    assert(s.cpu_ok(d));
+    if exists|icr: u64| #[trigger] receives(s.cpus[d], t.cpus[d], icr) {
+        let icr = choose|icr: u64| #[trigger] receives(s.cpus[d], t.cpus[d], icr);
+        lemma_receives_ok(s, t, d, icr);
     }
 }
 

@@ -7,6 +7,7 @@
 
 use vstd::prelude::*;
 
+pub use self::env::lemma_hv_reg_step;
 use self::env::{env_step_at, lemma_env_trace};
 use self::state::*;
 use super::super::*;

@@ -74,6 +74,87 @@ pub proof fn lemma_svm_guest_pat(s: State, mid: State, post: State, c: CpuId, va
 {
 }
 
+/// Each transition that models a wrapper that doesn't take the token (its "Modeled by") is a step
+/// that changes only the processors, as hv's steps without the token may (`State::hv_reg_step`),
+/// which keeps `State::safe`, and so T1 (`isolation::proofs::lemma_hv_reg_step`). So a wrapper
+/// that does what its transition says keeps T1, and a review of one checks only its transition.
+pub proof fn lemma_register_steps(
+    s: State,
+    t: State,
+    c: CpuId,
+    value: u64,
+    n: u8,
+    base: u64,
+    limit: u16,
+    selector: u16,
+    msr: u32,
+    ok: bool,
+)
+    ensures
+        s.unchanged(t, c) ==> s.hv_reg_step(t),
+        s.write_cr0(t, c, value) ==> s.hv_reg_step(t),
+        s.write_cr2(t, c, value) ==> s.hv_reg_step(t),
+        s.write_cr3(t, c, value) ==> s.hv_reg_step(t),
+        s.write_cr4(t, c, value) ==> s.hv_reg_step(t),
+        s.write_dr(t, c, n, value) ==> s.hv_reg_step(t),
+        s.write_dr6(t, c, value) ==> s.hv_reg_step(t),
+        s.write_dr7(t, c, value) ==> s.hv_reg_step(t),
+        s.general_detect(t, c) ==> s.hv_reg_step(t),
+        s.xsetbv(t, c, value) ==> s.hv_reg_step(t),
+        s.load_gdt(t, c, base, limit) ==> s.hv_reg_step(t),
+        s.load_idt(t, c, base, limit) ==> s.hv_reg_step(t),
+        s.load_tr(t, c, selector) ==> s.hv_reg_step(t),
+        s.sends(t, c, value) ==> s.hv_reg_step(t),
+        s.write_msr(t, c, msr, value) ==> s.hv_reg_step(t),
+        s.try_write_msr(t, c, msr, value, ok) ==> s.hv_reg_step(t),
+{
+    let (p, q) = (s.cpus[c], t.cpus[c]);
+    if s.hosts(c) && t == s.with_cpu(c, q) && q.vmx == p.vmx && q.activity == p.activity && q.tlb
+        == p.tlb && q.svm_tlb == p.svm_tlb {
+        lemma_sets_reg_step(s, t, c);
+    }
+    if s.sends(t, c, value) {
+        lemma_sends_reg_step(s, t, c, value);
+    }
+    if msr == MSR_X2APIC_ICR && s.sends(t, c, value) {
+        lemma_sends_reg_step(s, t, c, value);
+    }
+}
+
+/// hv's step on processor `c` that leaves it in the same VMX operation, running the same thing,
+/// with the same guest mappings, and changes nothing else, is one of `State::hv_reg_step`'s.
+proof fn lemma_sets_reg_step(s: State, t: State, c: CpuId)
+    requires
+        s.hosts(c),
+        t == s.with_cpu(c, t.cpus[c]),
+        t.cpus[c].vmx == s.cpus[c].vmx,
+        t.cpus[c].activity == s.cpus[c].activity,
+        t.cpus[c].tlb == s.cpus[c].tlb,
+        t.cpus[c].svm_tlb == s.cpus[c].svm_tlb,
+    ensures
+        s.hv_reg_step(t),
+{
+    assert(t.cpus.dom() =~= s.cpus.dom());
+}
+
+/// An IPI that hv sends is one of `State::hv_reg_step`'s steps: each processor that it reaches
+/// changes as `receives` says, and no other.
+proof fn lemma_sends_reg_step(s: State, t: State, c: CpuId, icr: u64)
+    requires
+        s.sends(t, c, icr),
+    ensures
+        s.hv_reg_step(t),
+{
+    assert forall|d: CpuId| #[trigger] s.cpus.contains_key(d) implies State::hv_keeps(
+        s.cpus[d],
+        t.cpus[d],
+    ) by {
+        if ipi_addresses(c, icr, d) {
+            assert(receives(s.cpus[d], t.cpus[d], icr));
+        }
+    }
+}
+
 /// The state that hv starts in has the invariant on what the hardware owns
 /// (`Hardware::ownership_inv`): there are no VMCSs, the bootstrap processor runs hv outside VMX
 /// operation, and the others run the firmware.
