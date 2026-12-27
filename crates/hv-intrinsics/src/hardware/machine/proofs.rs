@@ -2,12 +2,13 @@
 // Licensed under the MIT License.
 
 //! Proofs that what the machine's invariant keeps of the hardware (`holds`) holds when hv starts,
-//! and that steps of the hardware's own and hv's, relabeling, giving the hardware memory, and each
-//! VM instruction keep it, given the fragments that the caller holds.
+//! and that steps of the hardware's own and hv's, relabeling, giving the hardware memory and
+//! taking it back, and each VM instruction keep it, given the fragments that the caller holds.
 
 use vstd::prelude::*;
 
 use super::*;
+use crate::hardware::Labels;
 
 verus! {
 
@@ -152,6 +153,86 @@ pub(super) proof fn lemma_claim_holds(
 {
 }
 
+/// Ending the claim of one of hv's VMCBs, to a safe state, keeps what the machine's invariant
+/// keeps, without the claim.
+pub(super) proof fn lemma_unclaim_holds(
+    s: State,
+    t: State,
+    vmcb: PhysAddr,
+    ws: Map<CpuId, Map<u32, u64>>,
+    rs: Map<PhysAddr, Owned>,
+    cs: Map<PhysAddr, ()>,
+)
+    requires
+        holds(s, ws, rs, cs),
+        t.safe(),
+        t == (State { labels: Labels { vmcbs: s.labels.vmcbs.remove(vmcb), ..s.labels }, ..s }),
+    ensures
+        holds(t, ws, rs, cs.remove(vmcb)),
+{
+    assert forall|c: CpuId| #[trigger] ws.contains_key(c) implies t.cpus.contains_key(c)
+        && written_ok(t, c, ws[c]) by {
+        assert forall|f: u32| #[trigger] ws[c].contains_key(f) implies field_ok(
+            t,
+            c,
+            f,
+            ws[c][f],
+        ) by {
+            assert(field_ok(s, c, f, ws[c][f]));
+        }
+    }
+    assert forall|b: PhysAddr| #[trigger] cs.remove(vmcb).contains_key(b) implies t.labels.vmcbs.contains(
+        b,
+    ) by {
+        assert(s.labels.vmcbs.contains(b));
+    }
+}
+
+/// Taking back the region of a VMCS that's active on no processor, as its receipt in `rs` says,
+/// to a safe state, keeps what the machine's invariant keeps, without the receipt.
+pub(super) proof fn lemma_reclaim_holds(
+    s: State,
+    t: State,
+    base: PhysAddr,
+    ws: Map<CpuId, Map<u32, u64>>,
+    rs: Map<PhysAddr, Owned>,
+    cs: Map<PhysAddr, ()>,
+)
+    requires
+        holds(s, ws, rs, cs),
+        rs.contains_key(base),
+        rs[base].active is None,
+        t.safe(),
+        t == (State { owned: s.owned.remove(base), vmcss: s.vmcss.remove(base), ..s }),
+    ensures
+        holds(t, ws, rs.remove(base), cs),
+{
+    assert forall|c: CpuId| #[trigger] ws.contains_key(c) implies t.cpus.contains_key(c)
+        && written_ok(t, c, ws[c]) by {
+        assert forall|f: u32| #[trigger] ws[c].contains_key(f) implies field_ok(
+            t,
+            c,
+            f,
+            ws[c][f],
+        ) by {
+            assert(field_ok(s, c, f, ws[c][f]));
+            let v = s.cpus[c].current_vmcs()->Some_0;
+            assert(s.vmcss[v].active == Some(c));
+            assert(v != base);
+        }
+    }
+    let rs2 = rs.remove(base);
+    assert forall|b: PhysAddr| #[trigger] rs2.contains_key(b) implies t.owned.contains_key(b)
+        && t.owned[b] == rs2[b].region by {
+        assert(rs.contains_key(b));
+    }
+    assert forall|v: PhysAddr| #[trigger]
+        t.vmcss.contains_key(v) && t.vmcss[v].active is Some implies rs2.contains_key(v)
+        && rs2[v].active == t.vmcss[v].active by {
+        assert(s.vmcss.contains_key(v));
+    }
+}
+
 /// What the machine's invariant keeps holds when hv starts, with nothing written, given, or
 /// claimed.
 pub(super) proof fn lemma_booted_holds(
@@ -175,6 +256,202 @@ pub(super) proof fn lemma_booted_holds(
     }
 }
 
+/// A step to a safe state that keeps the regions that the hardware owns, hv's VMCBs, each
+/// processor's activity and current VMCS, and the VMCSs, with their activity and the fields that
+/// hv tracks (`tracked_field`), keeps what the machine's invariant keeps.
+proof fn lemma_steady_holds(
+    s: State,
+    t: State,
+    ws: Map<CpuId, Map<u32, u64>>,
+    rs: Map<PhysAddr, Owned>,
+    cs: Map<PhysAddr, ()>,
+)
+    requires
+        holds(s, ws, rs, cs),
+        t.safe(),
+        t.owned == s.owned,
+        t.labels.vmcbs == s.labels.vmcbs,
+        forall|d: CpuId| #[trigger]
+            s.cpus.contains_key(d) ==> {
+                &&& t.cpus.contains_key(d)
+                &&& t.cpus[d].activity == s.cpus[d].activity
+                &&& t.cpus[d].current_vmcs() == s.cpus[d].current_vmcs()
+            },
+        forall|v: PhysAddr| #[trigger] t.vmcss.contains_key(v) ==> s.vmcss.contains_key(v),
+        forall|v: PhysAddr| #[trigger]
+            s.vmcss.contains_key(v) ==> t.vmcss.contains_key(v) && t.vmcss[v].active
+                == s.vmcss[v].active,
+        forall|v: PhysAddr, f: u32|
+            #![trigger (t.vmcss[v].fields)(f)]
+            s.vmcss.contains_key(v) && tracked_field(f) ==> (t.vmcss[v].fields)(f) == (
+            s.vmcss[v].fields)(f),
+    ensures
+        holds(t, ws, rs, cs),
+{
+    assert forall|d: CpuId| #[trigger] ws.contains_key(d) implies t.cpus.contains_key(d)
+        && written_ok(t, d, ws[d]) by {
+        assert(s.cpus.contains_key(d));
+        assert forall|f: u32| #[trigger] ws[d].contains_key(f) implies field_ok(
+            t,
+            d,
+            f,
+            ws[d][f],
+        ) by {
+            assert(field_ok(s, d, f, ws[d][f]));
+            let v = s.cpus[d].current_vmcs()->Some_0;
+            assert((t.vmcss[v].fields)(f) == (s.vmcss[v].fields)(f));
+        }
+    }
+    assert forall|v: PhysAddr| #[trigger]
+        t.vmcss.contains_key(v) && t.vmcss[v].active is Some implies rs.contains_key(v)
+        && rs[v].active == t.vmcss[v].active by {
+        assert(s.vmcss.contains_key(v));
+    }
+}
+
+/// A VMX instruction that fails, to a safe state, keeps what the machine's invariant keeps: it
+/// writes only the VM-instruction error field, which hv doesn't track.
+proof fn lemma_vm_failed_holds(
+    s: State,
+    t: State,
+    c: CpuId,
+    fail: VmFail,
+    ws: Map<CpuId, Map<u32, u64>>,
+    rs: Map<PhysAddr, Owned>,
+    cs: Map<PhysAddr, ()>,
+)
+    requires
+        holds(s, ws, rs, cs),
+        s.vm_failed(t, c, fail),
+        t.safe(),
+    ensures
+        holds(t, ws, rs, cs),
+{
+    lemma_steady_holds(s, t, ws, rs, cs);
+}
+
+/// A step that keeps each processor but `c`, and the fields of each VMCS that's active on one of
+/// them, keeps what each of them wrote, with `w` as what `c` wrote, which its current VMCS holds.
+proof fn lemma_writtens_ok(
+    s: State,
+    t: State,
+    c: CpuId,
+    w: Map<u32, u64>,
+    ws: Map<CpuId, Map<u32, u64>>,
+)
+    requires
+        writtens_ok(s, ws),
+        s.currents_ok(),
+        t.cpus.contains_key(c),
+        written_ok(t, c, w),
+        forall|d: CpuId| #[trigger]
+            s.cpus.contains_key(d) && d != c ==> t.cpus.contains_key(d) && t.cpus[d] == s.cpus[d],
+        forall|v: PhysAddr| #[trigger]
+            s.vmcss.contains_key(v) && s.vmcss[v].active is Some && s.vmcss[v].active != Some(c)
+                ==> t.vmcss.contains_key(v) && t.vmcss[v].fields == s.vmcss[v].fields,
+    ensures
+        writtens_ok(t, ws.insert(c, w)),
+{
+    assert forall|d: CpuId| #[trigger] ws.insert(c, w).contains_key(d) implies t.cpus.contains_key(
+        d,
+    ) && written_ok(t, d, ws.insert(c, w)[d]) by {
+        if d != c {
+            assert(ws.contains_key(d));
+            assert(s.cpus.contains_key(d));
+            assert forall|f: u32| #[trigger] ws[d].contains_key(f) implies field_ok(
+                t,
+                d,
+                f,
+                ws[d][f],
+            ) by {
+                assert(field_ok(s, d, f, ws[d][f]));
+                let v = s.cpus[d].current_vmcs()->Some_0;
+                assert(s.vmcss[v].active == Some(d));
+            }
+        }
+    }
+}
+
+/// A step that keeps the regions that the hardware owns, and after which each active VMCS was
+/// active on the same processor before it, keeps what the regions in `rs` say.
+proof fn lemma_regions_ok(s: State, t: State, rs: Map<PhysAddr, Owned>)
+    requires
+        regions_ok(s, rs),
+        t.owned == s.owned,
+        forall|v: PhysAddr| #[trigger]
+            t.vmcss.contains_key(v) && t.vmcss[v].active is Some ==> s.vmcss.contains_key(v)
+                && s.vmcss[v].active == t.vmcss[v].active,
+    ensures
+        regions_ok(t, rs),
+{
+    assert forall|v: PhysAddr| #[trigger]
+        t.vmcss.contains_key(v) && t.vmcss[v].active is Some implies rs.contains_key(v)
+        && rs[v].active == t.vmcss[v].active by {
+        assert(s.vmcss.contains_key(v));
+    }
+}
+
+/// A VMCS whose region is in `rs`, which says that it may be active only on processor `c`, is one
+/// that the hardware owns, and that isn't active on another processor, as VMCLEAR and VMPTRLD on
+/// `c` need (`isolation::proofs`).
+proof fn lemma_vmcs_owned(s: State, c: CpuId, v: PhysAddr, rs: Map<PhysAddr, Owned>)
+    requires
+        regions_ok(s, rs),
+        rs.contains_key(v),
+        rs[v].region.purpose == Purpose::Vmcs,
+        rs[v].region.size >= PAGE,
+        rs[v].active is None || rs[v].active == Some(c),
+    ensures
+        s.owns(v, Purpose::Vmcs, PAGE),
+        crate::hardware::isolation::proofs::not_active_elsewhere(s, c, v),
+{
+    if s.vmcss.contains_key(v) && s.vmcss[v].active is Some {
+        assert(rs[v].active == s.vmcss[v].active);
+    }
+}
+
+/// Controls that agree on each one that `controls_modeled` reads agree on whether they're within
+/// the model.
+proof fn lemma_controls_modeled(a: VmcsControls, b: VmcsControls)
+    requires
+        a.pin == b.pin,
+        a.proc1 == b.proc1,
+        a.proc2 == b.proc2,
+        a.exit == b.exit,
+        a.entry == b.entry,
+        a.eptp == b.eptp,
+        a.exit_msr_store_count == b.exit_msr_store_count,
+        a.exit_msr_load_count == b.exit_msr_load_count,
+        a.entry_msr_load_count == b.entry_msr_load_count,
+    ensures
+        controls_modeled(a) == controls_modeled(b),
+{
+}
+
+/// A processor whose current VMCS holds the controls that it wrote (`entry_ready`) has a current
+/// VMCS, whose controls are within the model, with the EPT pointer that it wrote.
+proof fn lemma_entry_ready(s: State, c: CpuId, w: Map<u32, u64>)
+    requires
+        written_ok(s, c, w),
+        entry_ready(w),
+    ensures
+        s.cpus[c].current_vmcs() is Some,
+        controls_modeled(s.vmcss[s.cpus[c].current_vmcs()->Some_0].controls()),
+        s.vmcss[s.cpus[c].current_vmcs()->Some_0].controls().eptp == w[FIELD_EPTP],
+{
+    assert(field_ok(s, c, FIELD_PIN, w[FIELD_PIN]));
+    let v = s.cpus[c].current_vmcs()->Some_0;
+    assert(field_ok(s, c, FIELD_PROC, w[FIELD_PROC]));
+    assert(field_ok(s, c, FIELD_PROC2, w[FIELD_PROC2]));
+    assert(field_ok(s, c, FIELD_EXIT, w[FIELD_EXIT]));
+    assert(field_ok(s, c, FIELD_ENTRY, w[FIELD_ENTRY]));
+    assert(field_ok(s, c, FIELD_EPTP, w[FIELD_EPTP]));
+    assert(field_ok(s, c, FIELD_EXIT_MSR_STORE_COUNT, w[FIELD_EXIT_MSR_STORE_COUNT]));
+    assert(field_ok(s, c, FIELD_EXIT_MSR_LOAD_COUNT, w[FIELD_EXIT_MSR_LOAD_COUNT]));
+    assert(field_ok(s, c, FIELD_ENTRY_MSR_LOAD_COUNT, w[FIELD_ENTRY_MSR_LOAD_COUNT]));
+    lemma_controls_modeled(s.vmcss[v].controls(), written_controls(w));
+}
+
 /// VMXON with a VMXON region that the hardware owns, after steps of the hardware's own and hv's,
 /// keeps what the machine's invariant keeps.
 pub(super) proof fn lemma_vmxon_after(
@@ -196,7 +473,13 @@ pub(super) proof fn lemma_vmxon_after(
     ensures
         holds(t, ws, rs, cs),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger] s.environment_steps(mid) && mid.vmxon(t, c, region, r);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    crate::hardware::isolation::proofs::lemma_vmxon(mid, t, c, region, r);
+    match r {
+        Ok(()) => lemma_steady_holds(mid, t, ws, rs, cs),
+        Err(fail) => lemma_vm_failed_holds(mid, t, c, fail, ws, rs, cs),
+    }
 }
 
 /// VMXOFF, after steps of the hardware's own and hv's, keeps what the machine's invariant keeps,
@@ -226,7 +509,16 @@ pub(super) proof fn lemma_vmxoff_after(
             cs,
         ),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger] s.environment_steps(mid) && mid.vmxoff(t, c, r);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    crate::hardware::isolation::proofs::lemma_vmxoff(mid, t, c, r);
+    match r {
+        Ok(()) => {
+            lemma_writtens_ok(mid, t, c, Map::empty(), ws);
+            lemma_regions_ok(mid, t, rs);
+        },
+        Err(fail) => lemma_vm_failed_holds(mid, t, c, fail, ws, rs, cs),
+    }
 }
 
 /// VMCLEAR of a VMCS whose region the hardware owns, and that may be active only on the
@@ -266,7 +558,27 @@ pub(super) proof fn lemma_vmclear_after(
             cs,
         ),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger] s.environment_steps(mid) && mid.vmclear(t, c, v, r);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    lemma_vmcs_owned(mid, c, v, rs);
+    crate::hardware::isolation::proofs::lemma_vmclear(mid, t, c, v, r);
+    match r {
+        Ok(()) => {
+            let rs2 = rs.insert(v, Owned { active: None, ..rs[v] });
+            lemma_writtens_ok(mid, t, c, Map::empty(), ws);
+            assert forall|b: PhysAddr| #[trigger] rs2.contains_key(b) implies t.owned.contains_key(
+                b,
+            ) && t.owned[b] == rs2[b].region by {
+                assert(rs.contains_key(b));
+            }
+            assert forall|u: PhysAddr| #[trigger]
+                t.vmcss.contains_key(u) && t.vmcss[u].active is Some implies rs2.contains_key(u)
+                && rs2[u].active == t.vmcss[u].active by {
+                assert(mid.vmcss.contains_key(u));
+            }
+        },
+        Err(fail) => lemma_vm_failed_holds(mid, t, c, fail, ws, rs, cs),
+    }
 }
 
 /// VMPTRLD of a VMCS whose region the hardware owns, and that may be active only on the
@@ -306,7 +618,29 @@ pub(super) proof fn lemma_vmptrld_after(
             cs,
         ),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger] s.environment_steps(mid) && mid.vmptrld(t, c, v, r);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    lemma_vmcs_owned(mid, c, v, rs);
+    crate::hardware::isolation::proofs::lemma_vmptrld(mid, t, c, v, r);
+    match r {
+        Ok(()) => {
+            let rs2 = rs.insert(v, Owned { active: Some(c), ..rs[v] });
+            lemma_writtens_ok(mid, t, c, Map::empty(), ws);
+            assert forall|b: PhysAddr| #[trigger] rs2.contains_key(b) implies t.owned.contains_key(
+                b,
+            ) && t.owned[b] == rs2[b].region by {
+                assert(rs.contains_key(b));
+            }
+            assert forall|u: PhysAddr| #[trigger]
+                t.vmcss.contains_key(u) && t.vmcss[u].active is Some implies rs2.contains_key(u)
+                && rs2[u].active == t.vmcss[u].active by {
+                if u != v {
+                    assert(mid.vmcss.contains_key(u));
+                }
+            }
+        },
+        Err(fail) => lemma_vm_failed_holds(mid, t, c, fail, ws, rs, cs),
+    }
 }
 
 /// VMREAD, after steps of the hardware's own and hv's, keeps what the machine's invariant keeps.
@@ -325,7 +659,13 @@ pub(super) proof fn lemma_vmread_after(
     ensures
         holds(t, ws, rs, cs),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger] s.environment_steps(mid) && mid.vmread(t, c, r);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    crate::hardware::isolation::proofs::lemma_vmread(mid, t, c, r);
+    // A VMREAD that succeeds changes nothing (`State::unchanged`).
+    if let Err(fail) = r {
+        lemma_vm_failed_holds(mid, t, c, fail, ws, rs, cs);
+    }
 }
 
 /// VMWRITE, after steps of the hardware's own and hv's, keeps what the machine's invariant keeps,
@@ -357,7 +697,28 @@ pub(super) proof fn lemma_vmwrite_after(
             cs,
         ),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger]
+        s.environment_steps(mid) && mid.vmwrite(t, c, field, value, r);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    crate::hardware::isolation::proofs::lemma_vmwrite(mid, t, c, field, value, r);
+    match r {
+        Ok(()) => {
+            // The current VMCS is active on the processor, and so on no other.
+            let v = mid.cpus[c].current_vmcs()->Some_0;
+            assert(mid.cpus.contains_key(c));
+            assert(mid.vmcss[v].active == Some(c));
+            let w = written_after(ws[c], field, value);
+            assert forall|f: u32| #[trigger] w.contains_key(f) implies field_ok(t, c, f, w[f]) by {
+                if f != field {
+                    assert(ws[c].contains_key(f) && w[f] == ws[c][f]);
+                    assert(field_ok(mid, c, f, ws[c][f]));
+                }
+            }
+            lemma_writtens_ok(mid, t, c, w, ws);
+            lemma_regions_ok(mid, t, rs);
+        },
+        Err(fail) => lemma_vm_failed_holds(mid, t, c, fail, ws, rs, cs),
+    }
 }
 
 /// A VM entry with the controls that the processor wrote (`entry_ready`), on the EPT that they
@@ -382,7 +743,30 @@ pub(super) proof fn lemma_vm_entry_after(
     ensures
         holds(t, ws.insert(c, entered(ws[c], r)), rs, cs),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger]
+        s.environment_steps(mid) && mid.vm_entry(t, c, resume, r);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    lemma_entry_ready(mid, c, ws[c]);
+    crate::hardware::isolation::proofs::lemma_vm_entry(mid, t, c, resume, r);
+    // The current VMCS is active on the processor, and so on no other.
+    let v = mid.cpus[c].current_vmcs()->Some_0;
+    assert(mid.cpus.contains_key(c));
+    assert(mid.vmcss[v].active == Some(c));
+    match r {
+        Ok(VmxEntry::Exited) => {
+            let w = entered(ws[c], r);
+            assert forall|f: u32| #[trigger] w.contains_key(f) implies field_ok(t, c, f, w[f]) by {
+                assert(ws[c].contains_key(f) && exit_keeps(f) && w[f] == ws[c][f]);
+                assert(field_ok(mid, c, f, ws[c][f]));
+            }
+            lemma_writtens_ok(mid, t, c, w, ws);
+            lemma_regions_ok(mid, t, rs);
+        },
+        _ => {
+            assert(ws.insert(c, entered(ws[c], r)) =~= ws);
+            lemma_steady_holds(mid, t, ws, rs, cs);
+        },
+    }
 }
 
 /// INVEPT, after steps of the hardware's own and hv's, keeps what the machine's invariant keeps.
@@ -403,7 +787,14 @@ pub(super) proof fn lemma_invept_after(
     ensures
         holds(t, ws, rs, cs),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger]
+        s.environment_steps(mid) && mid.invept(t, c, kind, eptp, r);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    crate::hardware::isolation::proofs::lemma_invept(mid, t, c, kind, eptp, r);
+    match r {
+        Ok(()) => lemma_steady_holds(mid, t, ws, rs, cs),
+        Err(fail) => lemma_vm_failed_holds(mid, t, c, fail, ws, rs, cs),
+    }
 }
 
 /// INVVPID, after steps of the hardware's own and hv's, keeps what the machine's invariant keeps.
@@ -425,7 +816,14 @@ pub(super) proof fn lemma_invvpid_after(
     ensures
         holds(t, ws, rs, cs),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger]
+        s.environment_steps(mid) && mid.invvpid(t, c, kind, vpid, addr, r);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    crate::hardware::isolation::proofs::lemma_invvpid(mid, t, c, kind, vpid, addr, r);
+    match r {
+        Ok(()) => lemma_steady_holds(mid, t, ws, rs, cs),
+        Err(fail) => lemma_vm_failed_holds(mid, t, c, fail, ws, rs, cs),
+    }
 }
 
 /// A VMRUN of one of hv's VMCBs, with nested paging on a table that the processor leases and an
@@ -459,7 +857,18 @@ pub(super) proof fn lemma_svm_entry_after(
     ensures
         holds(t, ws.insert(c, Map::empty()), rs, cs),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger]
+        s.environment_steps(mid) && {
+            &&& crate::hardware::svm_controls(mid.mem, vmcb) == controls
+            &&& mid.cpus[c].hsave_pa == hsave
+            &&& mid.svm_entry(t, c, vmcb, host, r)
+        };
+    lemma_env_holds(s, mid, ws, rs, cs);
+    assert(mid.owned[hsave] == rs[hsave].region);
+    assert(mid.labels.vmcbs.contains(vmcb));
+    crate::hardware::isolation::proofs::lemma_svm_entry(mid, t, c, vmcb, host, r);
+    lemma_writtens_ok(mid, t, c, Map::empty(), ws);
+    lemma_regions_ok(mid, t, rs);
 }
 
 /// VMSAVE to one of hv's VMCBs, after steps of the hardware's own and hv's, keeps what the
@@ -480,7 +889,11 @@ pub(super) proof fn lemma_vmsave_after(
     ensures
         holds(t, ws, rs, cs),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger] s.environment_steps(mid) && mid.vmsave(t, c, vmcb);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    assert(mid.labels.vmcbs.contains(vmcb));
+    crate::hardware::isolation::proofs::lemma_vmsave(mid, t, c, vmcb);
+    lemma_steady_holds(mid, t, ws, rs, cs);
 }
 
 /// CLGI, after steps of the hardware's own and hv's, keeps what the machine's invariant keeps.
@@ -498,7 +911,10 @@ pub(super) proof fn lemma_clgi_after(
     ensures
         holds(t, ws, rs, cs),
 {
-    admit();
+    let mid = choose|mid: State| #[trigger] s.environment_steps(mid) && mid.clgi(t, c);
+    lemma_env_holds(s, mid, ws, rs, cs);
+    crate::hardware::isolation::proofs::lemma_clgi(mid, t, c);
+    lemma_steady_holds(mid, t, ws, rs, cs);
 }
 
 } // verus!

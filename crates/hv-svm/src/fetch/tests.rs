@@ -19,7 +19,7 @@ use super::{Port, readable_type};
 use crate::block::{Block, GuestBits};
 use crate::cpu::Cpu;
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, handle};
 use crate::vmcb::Vmcb;
 
 /// What hv fetches for `b`'s guest over `memory`, on a processor with `features`.
@@ -108,6 +108,7 @@ fn block(cs: u64, cpl: u64) -> Block {
         page as u64,
         page,
         Tracked::assume_new(),
+        handle(),
         &filter,
         false,
         false,

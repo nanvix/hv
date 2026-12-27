@@ -14,7 +14,7 @@ use crate::asid::Assigned;
 use crate::block::{Block, GuestBits};
 use crate::cpu::Cpu;
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, handle};
 use crate::vmcb::{Segment, Vmcb};
 
 /// A block in 64-bit mode at RIP 0x1000, over a VMCB that the test leaks, and the VMCB.
@@ -33,6 +33,7 @@ fn block() -> (Block, *mut Vmcb) {
         page as u64,
         page,
         Tracked::assume_new(),
+        handle(),
         &filter,
         false,
         false,
