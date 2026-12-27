@@ -2,12 +2,13 @@
 // Licensed under the MIT License.
 
 //! Proofs that what the machine's invariant keeps of the hardware (`holds`) holds when hv starts,
-//! and that steps of the hardware's own and hv's, relabeling, giving the hardware memory, and each
-//! VM instruction keep it, given the fragments that the caller holds.
+//! and that steps of the hardware's own and hv's, relabeling, giving the hardware memory and
+//! taking it back, and each VM instruction keep it, given the fragments that the caller holds.
 
 use vstd::prelude::*;
 
 use super::*;
+use crate::hardware::Labels;
 
 verus! {
 
@@ -150,6 +151,86 @@ pub(super) proof fn lemma_claim_holds(
     ensures
         holds(t, ws, rs, cs.insert(vmcb, ())),
 {
+}
+
+/// Ending the claim of one of hv's VMCBs, to a safe state, keeps what the machine's invariant
+/// keeps, without the claim.
+pub(super) proof fn lemma_unclaim_holds(
+    s: State,
+    t: State,
+    vmcb: PhysAddr,
+    ws: Map<CpuId, Map<u32, u64>>,
+    rs: Map<PhysAddr, Owned>,
+    cs: Map<PhysAddr, ()>,
+)
+    requires
+        holds(s, ws, rs, cs),
+        t.safe(),
+        t == (State { labels: Labels { vmcbs: s.labels.vmcbs.remove(vmcb), ..s.labels }, ..s }),
+    ensures
+        holds(t, ws, rs, cs.remove(vmcb)),
+{
+    assert forall|c: CpuId| #[trigger] ws.contains_key(c) implies t.cpus.contains_key(c)
+        && written_ok(t, c, ws[c]) by {
+        assert forall|f: u32| #[trigger] ws[c].contains_key(f) implies field_ok(
+            t,
+            c,
+            f,
+            ws[c][f],
+        ) by {
+            assert(field_ok(s, c, f, ws[c][f]));
+        }
+    }
+    assert forall|b: PhysAddr| #[trigger] cs.remove(vmcb).contains_key(b) implies t.labels.vmcbs.contains(
+        b,
+    ) by {
+        assert(s.labels.vmcbs.contains(b));
+    }
+}
+
+/// Taking back the region of a VMCS that's active on no processor, as its receipt in `rs` says,
+/// to a safe state, keeps what the machine's invariant keeps, without the receipt.
+pub(super) proof fn lemma_reclaim_holds(
+    s: State,
+    t: State,
+    base: PhysAddr,
+    ws: Map<CpuId, Map<u32, u64>>,
+    rs: Map<PhysAddr, Owned>,
+    cs: Map<PhysAddr, ()>,
+)
+    requires
+        holds(s, ws, rs, cs),
+        rs.contains_key(base),
+        rs[base].active is None,
+        t.safe(),
+        t == (State { owned: s.owned.remove(base), vmcss: s.vmcss.remove(base), ..s }),
+    ensures
+        holds(t, ws, rs.remove(base), cs),
+{
+    assert forall|c: CpuId| #[trigger] ws.contains_key(c) implies t.cpus.contains_key(c)
+        && written_ok(t, c, ws[c]) by {
+        assert forall|f: u32| #[trigger] ws[c].contains_key(f) implies field_ok(
+            t,
+            c,
+            f,
+            ws[c][f],
+        ) by {
+            assert(field_ok(s, c, f, ws[c][f]));
+            let v = s.cpus[c].current_vmcs()->Some_0;
+            assert(s.vmcss[v].active == Some(c));
+            assert(v != base);
+        }
+    }
+    let rs2 = rs.remove(base);
+    assert forall|b: PhysAddr| #[trigger] rs2.contains_key(b) implies t.owned.contains_key(b)
+        && t.owned[b] == rs2[b].region by {
+        assert(rs.contains_key(b));
+    }
+    assert forall|v: PhysAddr| #[trigger]
+        t.vmcss.contains_key(v) && t.vmcss[v].active is Some implies rs2.contains_key(v)
+        && rs2[v].active == t.vmcss[v].active by {
+        assert(s.vmcss.contains_key(v));
+    }
 }
 
 /// What the machine's invariant keeps holds when hv starts, with nothing written, given, or

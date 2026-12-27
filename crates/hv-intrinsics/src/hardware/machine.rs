@@ -11,11 +11,14 @@
 //! instruction's wrapper, prove that T1 holds and that the instruction keeps it, and keep the
 //! fields that the processor wrote to its current VMCS since it loaded it (`Core::written`). A
 //! [`Handle`] reaches the invariant without a `Core`: for the instructions that change nothing
-//! that a processor counts on, for giving the hardware memory, and for claiming VMCBs.
+//! that a processor counts on, for giving the hardware memory and taking it back, and for
+//! claiming VMCBs and ending the claims.
 //!
 //! The hardware owns the regions that hv gives it ([`Handle::give`]), and each one's [`Receipt`]
-//! says so, and where it may be active as a VMCS. A [`Claim`] says that a page is one of hv's
-//! VMCBs (`Labels`), which hv keeps writing, and an SVM guest may run on.
+//! says so, and where it may be active as a VMCS; hv takes back a VMCS's region that's active
+//! nowhere with the receipt ([`Handle::reclaim`]). A [`Claim`] says that a page is one of hv's
+//! VMCBs (`Labels`), which hv keeps writing, and an SVM guest may run on, until hv ends it
+//! ([`Handle::unclaim`]).
 
 use core::sync::atomic::AtomicU32;
 
@@ -24,9 +27,7 @@ use vstd::open_atomic_invariant;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsToRaw;
 use vstd::resource::Loc;
-use vstd::resource::map::{
-    GhostMapAuth, GhostPersistentPointsTo, GhostPersistentSubmap, GhostPointsTo, GhostSubmap,
-};
+use vstd::resource::map::{GhostMapAuth, GhostPointsTo, GhostSubmap};
 
 use hv_hwspec::addr::PhysAddr;
 
@@ -188,8 +189,7 @@ pub open spec fn holds(
     &&& claims_ok(s, cs)
 }
 
-/// The token, with the authorities over the ghost maps, and the persistent submap of hv's VMCBs
-/// that each `Claim` is a piece of.
+/// The token, with the authorities over the ghost maps.
 pub tracked struct Machine {
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
@@ -200,8 +200,6 @@ pub tracked struct Machine {
     tracked regions: GhostMapAuth<PhysAddr, Owned>,
     #[allow(dead_code)]
     tracked claims: GhostMapAuth<PhysAddr, ()>,
-    #[allow(dead_code)]
-    tracked all: GhostPersistentSubmap<PhysAddr, ()>,
 }
 
 impl Machine {
@@ -211,9 +209,22 @@ impl Machine {
         &&& self.cpus.id() == k.cpus
         &&& self.regions.id() == k.regions
         &&& self.claims.id() == k.claims
-        &&& self.all.id() == k.claims
-        &&& self.all@ == self.claims@
         &&& holds(self.hw@, self.cpus@, self.regions@, self.claims@)
+    }
+
+    /// Catches the token up with the hardware (`Hardware::sync`).
+    proof fn sync(tracked &mut self)
+        requires
+            old(self).ok(ids()),
+        ensures
+            final(self).ok(ids()),
+            final(self).cpus == old(self).cpus,
+            final(self).regions == old(self).regions,
+            final(self).claims == old(self).claims,
+    {
+        let ghost s = self.hw@;
+        self.hw.sync();
+        proofs::lemma_env_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
     }
 
     /// Ends processor `c`'s leases, but that of the root of the guest that it runs, if it runs
@@ -228,6 +239,7 @@ impl Machine {
             final(self).regions == old(self).regions,
             final(self).claims == old(self).claims,
     {
+        self.sync();
         let ghost s = self.hw@;
         self.hw.release(c);
         proofs::lemma_relabel_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
@@ -471,6 +483,7 @@ impl Handle {
         let tracked receipt;
         open_atomic_invariant!(self.inv.borrow() => m => {
             proof {
+                m.sync();
                 let s = m.hw@;
                 let rs = m.regions@;
                 let region = Region { purpose, size };
@@ -489,11 +502,56 @@ impl Handle {
         Tracked(receipt)
     }
 
+    /// Takes back the region of a VMCS that's active on no processor, whose receipt hv gives up
+    /// (`Hardware::reclaim`), and returns the permission to it. The region stops being a VMCS.
+    pub fn reclaim(&self, Tracked(receipt): Tracked<Receipt>) -> (perm: Tracked<PointsToRaw>)
+        requires
+            receipt.region().purpose == Purpose::Vmcs,
+            receipt.active() is None,
+        ensures
+            perm@.is_range(receipt.base() as int, receipt.region().size as int),
+            perm@.provenance() == physical(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(self);
+            use_type_invariant(&receipt);
+        }
+        let tracked perm;
+        open_atomic_invariant!(self.inv.borrow() => m => {
+            proof {
+                let s = m.hw@;
+                let rs = m.regions@;
+                let base = receipt.base();
+                receipt.pt.agree(&m.regions);
+                assert(s.owned.contains_key(base) && s.owned[base] == rs[base].region);
+                assert(!s.in_use(base)) by {
+                    if s.vmcss.contains_key(base) && s.vmcss[base].active is Some {
+                        assert(rs[base].active == s.vmcss[base].active);
+                    }
+                }
+                assert forall|c: CpuId| #[trigger]
+                    s.cpus.contains_key(c) && !(s.cpus[c].activity is Firmware) implies s.cpus[c].current_vmcs()
+                    != Some(base) by {
+                    if s.cpus[c].current_vmcs() == Some(base) {
+                        assert(s.vmcss.contains_key(base) && s.vmcss[base].active == Some(c));
+                    }
+                }
+                crate::hardware::isolation::proofs::lemma_reclaim(s, base);
+                perm = m.hw.reclaim(base);
+                m.regions.delete_points_to(receipt.pt);
+                proofs::lemma_reclaim_holds(s, m.hw@, base, m.cpus@, rs, m.claims@);
+            }
+        });
+        Tracked(perm)
+    }
+
     /// Labels the page at physical address `vmcb` as one of hv's VMCBs (`Labels`), and returns
     /// the claim.
     ///
-    /// Trusted: the page holds no frame of hv's guests' tables, and never will (docs/TRUSTED.md,
-    /// "hv's steps without the hardware's token").
+    /// Trusted: hv holds the page for a VMCB that isn't claimed already, and the page holds no
+    /// frame of hv's guests' tables (`Hardware::unclaimed`; docs/TRUSTED.md, "hv's steps without
+    /// the hardware's token"). hv's steps keep it so until the claim ends (`unclaim`).
     pub fn claim(&self, Ghost(vmcb): Ghost<PhysAddr>) -> (claim: Tracked<Claim>)
         ensures
             claim@.vmcb() == vmcb,
@@ -502,26 +560,43 @@ impl Handle {
         proof {
             use_type_invariant(self);
         }
-        let tracked mut claim = None;
+        let tracked claim;
+        open_atomic_invariant!(self.inv.borrow() => m => {
+            proof {
+                m.sync();
+                let s = m.hw@;
+                m.hw.unclaimed(vmcb);
+                m.hw.claim(vmcb);
+                proofs::lemma_relabel_holds(s, m.hw@, m.cpus@, m.regions@, m.claims@);
+                proofs::lemma_claim_holds(m.hw@, vmcb, m.cpus@, m.regions@, m.claims@);
+                assert(!m.claims@.contains_key(vmcb));
+                let tracked pt = m.claims.insert(vmcb, ());
+                claim = Claim { pt };
+            }
+        });
+        Tracked(claim)
+    }
+
+    /// Ends `claim`, as when the control block that held its VMCB goes, which no processor runs:
+    /// the page stops being one of hv's VMCBs (`Labels`).
+    pub fn unclaim(&self, Tracked(claim): Tracked<Claim>)
+        no_unwind
+    {
+        proof {
+            use_type_invariant(self);
+            use_type_invariant(&claim);
+        }
         open_atomic_invariant!(self.inv.borrow() => m => {
             proof {
                 let s = m.hw@;
-                m.hw.claim(vmcb);
-                proofs::lemma_relabel_holds(s, m.hw@, m.cpus@, m.regions@, m.claims@);
-                let tracked pt;
-                if m.claims@.contains_key(vmcb) {
-                    let tracked mut all = m.all.duplicate();
-                    pt = all.split_points_to(vmcb);
-                } else {
-                    proofs::lemma_claim_holds(m.hw@, vmcb, m.cpus@, m.regions@, m.claims@);
-                    let tracked p = m.claims.insert(vmcb, ()).persist();
-                    pt = p.duplicate();
-                    m.all.combine_points_to(p);
-                }
-                claim = Some(Claim { pt });
+                let cs = m.claims@;
+                let vmcb = claim.vmcb();
+                claim.pt.agree(&m.claims);
+                m.hw.unclaim(vmcb);
+                m.claims.delete_points_to(claim.pt);
+                proofs::lemma_unclaim_holds(s, m.hw@, vmcb, m.cpus@, m.regions@, cs);
             }
         });
-        Tracked(claim.tracked_unwrap())
     }
 }
 
@@ -562,11 +637,11 @@ impl Receipt {
     }
 }
 
-/// A page that's one of hv's VMCBs (`Labels`), for good.
+/// A page that's one of hv's VMCBs (`Labels`), until hv ends the claim (`Handle::unclaim`).
 pub tracked struct Claim {
     // Only ghost code reads it, and plain builds erase ghost code.
     #[allow(dead_code)]
-    tracked pt: GhostPersistentPointsTo<PhysAddr, ()>,
+    tracked pt: GhostPointsTo<PhysAddr, ()>,
 }
 
 impl Claim {
@@ -578,15 +653,6 @@ impl Claim {
     /// The page's physical address.
     pub closed spec fn vmcb(self) -> PhysAddr {
         self.pt.key()
-    }
-
-    /// Another claim of the same page.
-    pub proof fn duplicate(tracked &self) -> (tracked r: Claim)
-        ensures
-            r.vmcb() == self.vmcb(),
-    {
-        use_type_invariant(self);
-        Claim { pt: self.pt.duplicate() }
     }
 }
 
@@ -1248,14 +1314,13 @@ pub unsafe fn start(tables: u64, size: u64) -> (r: (Core, Aps, Tracked<PointsToR
         let ws = Map::new(hw@.cpus.dom(), |c: CpuId| Map::<u32, u64>::empty());
         let tracked (cpus, mut sub) = GhostMapAuth::<CpuId, Map<u32, u64>>::new(ws);
         let tracked (regions, _) = GhostMapAuth::<PhysAddr, Owned>::new(Map::empty());
-        let tracked (claims, csub) = GhostMapAuth::<PhysAddr, ()>::new(Map::empty());
-        let tracked all = csub.persist();
+        let tracked (claims, _) = GhostMapAuth::<PhysAddr, ()>::new(Map::empty());
         let k = Ids { cpus: cpus.id(), regions: regions.id(), claims: claims.id() };
         fix_ids(k);
         proofs::lemma_booted_holds(hw@, bsp, tables, size as nat, ws);
         token = sub.split_points_to(bsp);
         aps = sub;
-        let tracked m = Machine { hw, cpus, regions, claims, all };
+        let tracked m = Machine { hw, cpus, regions, claims };
         inv = vstd::modes::tracked_static_ref(AtomicInvariant::new(k, m, MACHINE_NS));
     }
     let core = Core { inv: Tracked(inv), cpu: Ghost(bsp), token: Tracked(token) };

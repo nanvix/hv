@@ -249,4 +249,42 @@ pub proof fn lemma_give(s: State, t: State, base: PhysAddr, region: Region)
     admit();
 }
 
+/// Labeling a page that holds no frame of the tables as one of hv's VMCBs keeps a safe state
+/// safe.
+pub proof fn lemma_claim(s: State, vmcb: PhysAddr)
+    requires
+        s.safe(),
+        forall|a: PhysAddr|
+            vmcb <= a < vmcb + PAGE ==> !s.labels.tables.contains(#[trigger] frame_number(a)),
+    ensures
+        (State { labels: Labels { vmcbs: s.labels.vmcbs.insert(vmcb), ..s.labels }, ..s }).safe(),
+{
+    admit();
+}
+
+/// Ending a page's label as one of hv's VMCBs keeps a safe state safe, though a processor may
+/// still run an SVM guest on it, as far as the state tells: the label lags the guest's #VMEXIT
+/// until a VM instruction's environment steps take it.
+pub proof fn lemma_unclaim(s: State, vmcb: PhysAddr)
+    requires
+        s.safe(),
+    ensures
+        (State { labels: Labels { vmcbs: s.labels.vmcbs.remove(vmcb), ..s.labels }, ..s }).safe(),
+{
+    admit();
+}
+
+/// Taking back a region that the hardware no longer uses (`State::reclaimable`) keeps a safe
+/// state safe.
+pub proof fn lemma_reclaim(s: State, base: PhysAddr)
+    requires
+        s.safe(),
+        s.owned.contains_key(base),
+        s.reclaimable(base),
+    ensures
+        (State { owned: s.owned.remove(base), vmcss: s.vmcss.remove(base), ..s }).safe(),
+{
+    admit();
+}
+
 } // verus!
