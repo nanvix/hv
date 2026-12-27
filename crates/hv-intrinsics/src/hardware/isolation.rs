@@ -13,12 +13,16 @@
 
 use vstd::prelude::*;
 
+use self::nested::{npt_root_ok, svm_tlb_ok};
+use self::walks::{ept_root_ok, tlb_ok};
 use super::*;
 use hv_hwspec::addr::{GuestPhysAddr, frame_number};
 use hv_hwspec::ept::{EptResult, ept_phys_addr, ept_walk};
 use hv_hwspec::svm::npt::{NptResult, npt_phys_addr, npt_walk};
 
+pub mod nested;
 pub mod proofs;
+pub mod walks;
 
 verus! {
 
@@ -99,50 +103,76 @@ impl State {
             self.labels.leased.contains((r, c)) ==> self.labels.roots.contains(r)
     }
 
-    /// Whether each processor that runs a guest runs it on a root that it leases, with controls
+    /// Whether processor `c`, if it runs a guest, runs it on a root that it leases, with controls
     /// that the model takes in: under VMX, modeled controls, EPT among them; under SVM, nested
-    /// paging with an ASID other than 0, and one of hv's VMCBs (`Labels`).
-    pub open spec fn guests_ok(self) -> bool {
-        forall|c: CpuId| #[trigger]
-            self.cpus.contains_key(c) ==> match self.cpus[c].activity {
-                Activity::Guest => match self.cpus[c].current_vmcs() {
-                    Some(v) => {
-                        let controls = self.vmcss[v].controls();
-                        &&& controls_modeled(controls)
-                        &&& self.labels.leased.contains((Root::Ept(controls.eptp), c))
-                    },
-                    None => false,
+    /// paging with an ASID other than 0, and one of hv's VMCBs (`Labels`). A processor that waits
+    /// for a start-up IPI, or runs the AP trampoline, is outside VMX operation.
+    pub open spec fn guest_ok(self, c: CpuId) -> bool {
+        let p = self.cpus[c];
+        match p.activity {
+            Activity::Guest => match p.current_vmcs() {
+                Some(v) => {
+                    let controls = self.vmcss[v].controls();
+                    &&& controls_modeled(controls)
+                    &&& self.labels.leased.contains((Root::Ept(controls.eptp), c))
                 },
-                Activity::SvmGuest { vmcb, controls, .. } => {
-                    &&& controls.nested
-                    &&& controls.asid != 0
-                    &&& self.labels.leased.contains((Root::Npt(controls.ncr3), c))
-                    &&& self.labels.vmcbs.contains(vmcb)
-                },
-                _ => true,
-            }
+                None => false,
+            },
+            Activity::SvmGuest { vmcb, controls, .. } => {
+                &&& controls.nested
+                &&& controls.asid != 0
+                &&& self.labels.leased.contains((Root::Npt(controls.ncr3), c))
+                &&& self.labels.vmcbs.contains(vmcb)
+            },
+            Activity::WaitForSipi | Activity::Starting { .. } => p.vmx is None,
+            _ => true,
+        }
     }
 
-    /// Whether each root's walks read only the tables' frames, and translate only to addresses
-    /// outside them.
+    /// Whether the walks from root `r` read only entries in the tables' frames, and translate to
+    /// no address in them (`walks::ept_root_ok`, `nested::npt_root_ok`).
+    pub open spec fn root_ok(self, r: Root) -> bool {
+        match r {
+            Root::Ept(eptp) => ept_root_ok(self.mem, self.ept_caps, self.labels.tables, eptp),
+            Root::Npt(ncr3) => npt_root_ok(self.mem, self.npt_caps, self.labels.tables, ncr3),
+        }
+    }
+
+    /// Whether each root's walks keep within the tables' frames (`root_ok`).
     pub open spec fn roots_ok(self) -> bool {
-        &&& forall|r: Root, m: PhysMem, gpa: GuestPhysAddr, a: PhysAddr|
-            #![trigger self.walk_reaches(m, r, gpa, a)]
-            self.labels.roots.contains(r) && agree_on(self.mem, m, self.labels.tables) ==> (
-            self.walk_reaches(m, r, gpa, a) == self.walk_reaches(self.mem, r, gpa, a))
-        &&& forall|r: Root, gpa: GuestPhysAddr, a: PhysAddr|
-            #![trigger self.walk_reaches(self.mem, r, gpa, a)]
-            self.labels.roots.contains(r) && self.walk_reaches(self.mem, r, gpa, a)
-                ==> !self.labels.tables.contains(frame_number(a))
+        forall|r: Root| #[trigger] self.labels.roots.contains(r) ==> self.root_ok(r)
     }
 
-    /// Whether no guest that a processor runs, with what it caches, may write a word of the
-    /// tables' frames but with the value that it holds.
-    pub open spec fn cached_ok(self) -> bool {
-        forall|c: CpuId, a: PhysAddr, v: u64| #[trigger]
-            self.guest_writes(c, a, v) && self.cpus.contains_key(c) && self.labels.tables.contains(
-                frame_number(a),
-            ) ==> v == (self.mem)(a)
+    /// Whether what processor `c` caches for guests keeps within the tables' frames: what it
+    /// caches under the EPTRTA of each EPT that it leases (`walks::tlb_ok`), and, once out of the
+    /// firmware, what it caches for SVM guests (`nested::svm_tlb_ok`). So no guest that it runs
+    /// writes the tables, which keep their walks.
+    pub open spec fn cached_ok(self, c: CpuId) -> bool {
+        let p = self.cpus[c];
+        &&& forall|eptp: u64| #[trigger]
+            self.labels.leased.contains((Root::Ept(eptp), c)) ==> tlb_ok(
+                self.mem,
+                self.ept_caps,
+                self.labels.tables,
+                p.tlb,
+                eptp,
+            )
+        &&& !(p.activity is Firmware) ==> svm_tlb_ok(
+            self.mem,
+            self.npt_caps,
+            self.labels.tables,
+            p.svm_tlb,
+        )
+    }
+
+    /// Whether processor `c` runs guests as `guest_ok` says, and caches as `cached_ok` does.
+    pub open spec fn cpu_ok(self, c: CpuId) -> bool {
+        self.guest_ok(c) && self.cached_ok(c)
+    }
+
+    /// Whether each processor is as `cpu_ok` says.
+    pub open spec fn cpus_ok(self) -> bool {
+        forall|c: CpuId| #![trigger self.cpu_ok(c)] self.cpus.contains_key(c) ==> self.cpu_ok(c)
     }
 
     /// Whether no page of hv's VMCBs holds a word of the tables' frames.
@@ -164,11 +194,10 @@ impl State {
     #[verifier::opaque]
     pub open spec fn aux(self) -> bool {
         &&& self.labels_ok()
-        &&& self.guests_ok()
         &&& self.roots_ok()
-        &&& self.cached_ok()
         &&& self.owned_ok()
         &&& self.vmcbs_ok()
+        &&& self.cpus_ok()
     }
 
     /// The invariant that `machine` keeps of the hardware's state.

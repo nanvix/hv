@@ -7,8 +7,13 @@
 
 use vstd::prelude::*;
 
+use self::env::{env_step_at, lemma_env_trace};
+use self::state::*;
 use super::super::*;
 use super::*;
+
+mod env;
+mod state;
 
 verus! {
 
@@ -19,7 +24,10 @@ pub proof fn lemma_booted_safe(s: State, bsp: CpuId, tables: PhysAddr, size: nat
     ensures
         s.safe(),
 {
-    admit();
+    assert forall|c: CpuId| #![trigger s.cpu_ok(c)] s.cpus.contains_key(c) implies s.cpu_ok(c) by {
+        lemma_no_mappings_ok(s.mem, s.ept_caps, s.npt_caps, s.labels.tables);
+    }
+    lemma_aux_intro(s);
 }
 
 /// Steps of the hardware's own and hv's without the token keep a safe state safe, and keep what
@@ -32,7 +40,14 @@ pub proof fn lemma_env_steps(s: State, t: State)
         t.safe(),
         s.env_keeps(t),
 {
-    admit();
+    let trace = choose|trace: Seq<State>| #[trigger]
+        trace.len() > 0 && trace[0] == s && trace.last() == t && forall|i: int|
+            #![trigger trace[i]]
+            0 <= i < trace.len() - 1 ==> trace[i].environment(trace[i + 1]);
+    assert forall|i: int| 0 <= i < trace.len() - 1 implies #[trigger] env_step_at(trace, i) by {
+        assert(trace[i].environment(trace[i + 1]));
+    }
+    lemma_env_trace(trace, trace.len() - 1);
 }
 
 /// VMXON keeps a safe state safe.
@@ -43,7 +58,10 @@ pub proof fn lemma_vmxon(s: State, t: State, c: CpuId, region: PhysAddr, r: Resu
     ensures
         t.safe(),
 {
-    admit();
+    match r {
+        Ok(()) => lemma_host_step(s, t, c),
+        Err(fail) => lemma_vm_failed(s, t, c, fail),
+    }
 }
 
 /// VMXOFF keeps a safe state safe.
@@ -54,7 +72,16 @@ pub proof fn lemma_vmxoff(s: State, t: State, c: CpuId, r: Result<(), VmFail>)
     ensures
         t.safe(),
 {
-    admit();
+    match r {
+        Ok(()) => {
+            let u = State { mem: s.mem, ..t };
+            lemma_host_step(s, u, c);
+            lemma_aux(s);
+            lemma_tables_kept(s, t, |a: PhysAddr| false);
+            lemma_mem_transfer(u, t);
+        },
+        Err(fail) => lemma_vm_failed(s, t, c, fail),
+    }
 }
 
 /// Whether the VMCS at `v` isn't active on a processor other than `c`.
@@ -73,7 +100,16 @@ pub proof fn lemma_vmclear(s: State, t: State, c: CpuId, v: PhysAddr, r: Result<
     ensures
         t.safe(),
 {
-    admit();
+    match r {
+        Ok(()) => {
+            let u = State { mem: s.mem, ..t };
+            lemma_host_step(s, u, c);
+            lemma_aux(s);
+            lemma_tables_kept(s, t, |a: PhysAddr| v <= a < v + PAGE);
+            lemma_mem_transfer(u, t);
+        },
+        Err(fail) => lemma_vm_failed(s, t, c, fail),
+    }
 }
 
 /// VMPTRLD of a VMCS that isn't active on another processor keeps a safe state safe.
@@ -85,7 +121,10 @@ pub proof fn lemma_vmptrld(s: State, t: State, c: CpuId, v: PhysAddr, r: Result<
     ensures
         t.safe(),
 {
-    admit();
+    match r {
+        Ok(()) => lemma_host_step(s, t, c),
+        Err(fail) => lemma_vm_failed(s, t, c, fail),
+    }
 }
 
 /// VMREAD keeps a safe state safe.
@@ -96,7 +135,9 @@ pub proof fn lemma_vmread(s: State, t: State, c: CpuId, r: Result<u64, VmFail>)
     ensures
         t.safe(),
 {
-    admit();
+    if let Err(fail) = r {
+        lemma_vm_failed(s, t, c, fail);
+    }
 }
 
 /// VMWRITE keeps a safe state safe.
@@ -114,7 +155,10 @@ pub proof fn lemma_vmwrite(
     ensures
         t.safe(),
 {
-    admit();
+    match r {
+        Ok(()) => lemma_current_written(s, t, c),
+        Err(fail) => lemma_vm_failed(s, t, c, fail),
+    }
 }
 
 /// INVEPT keeps a safe state safe.
@@ -132,7 +176,10 @@ pub proof fn lemma_invept(
     ensures
         t.safe(),
 {
-    admit();
+    match r {
+        Ok(()) => lemma_host_step(s, t, c),
+        Err(fail) => lemma_vm_failed(s, t, c, fail),
+    }
 }
 
 /// INVVPID keeps a safe state safe.
@@ -151,7 +198,10 @@ pub proof fn lemma_invvpid(
     ensures
         t.safe(),
 {
-    admit();
+    match r {
+        Ok(()) => lemma_host_step(s, t, c),
+        Err(fail) => lemma_vm_failed(s, t, c, fail),
+    }
 }
 
 /// A VM entry keeps a safe state safe if the current VMCS's controls are within the model and
@@ -168,7 +218,16 @@ pub proof fn lemma_vm_entry(s: State, t: State, c: CpuId, resume: bool, r: Resul
     ensures
         t.safe(),
 {
-    admit();
+    if let Some(v) = s.cpus[c].current_vmcs() {
+        if r == Ok::<VmxEntry, VmFail>(VmxEntry::Exited) {
+            let f = s.vmcss[v].fields;
+            assert(controls_of(t.vmcss[v].fields) == controls_of(f));
+            lemma_cached_evicts(s, t, c);
+            lemma_one_cpu(s, t, c);
+        } else {
+            lemma_current_written(s, t, c);
+        }
+    }
 }
 
 /// A VMRUN keeps a safe state safe if the VMCB's controls turn on nested paging, with an ASID
@@ -193,7 +252,23 @@ pub proof fn lemma_svm_entry(
     ensures
         t.safe(),
 {
-    admit();
+    let p = s.cpus[c];
+    match r {
+        SvmEntry::Gated => lemma_host_step(s, t, c),
+        SvmEntry::Exited => {
+            let u = State { mem: s.mem, ..t };
+            assert(svm_tlb_evicts(p.svm_tlb, u.cpus[c].svm_tlb));
+            lemma_cached_evicts(s, u, c);
+            lemma_one_cpu(s, u, c);
+            lemma_aux(s);
+            lemma_tables_kept(
+                s,
+                t,
+                |a: PhysAddr| p.hsave_pa <= a < p.hsave_pa + PAGE || vmcb <= a < vmcb + PAGE,
+            );
+            lemma_mem_transfer(u, t);
+        },
+    }
 }
 
 /// VMSAVE to one of hv's VMCBs (`Labels`), or to a region of a page or more that the hardware
@@ -206,7 +281,9 @@ pub proof fn lemma_vmsave(s: State, t: State, c: CpuId, vmcb: PhysAddr)
     ensures
         t.safe(),
 {
-    admit();
+    lemma_aux(s);
+    lemma_tables_kept(s, t, |a: PhysAddr| vmcb + VMCB_SAVE <= a < vmcb + PAGE);
+    lemma_mem_transfer(s, t);
 }
 
 /// CLGI keeps a safe state safe.
@@ -217,7 +294,7 @@ pub proof fn lemma_clgi(s: State, t: State, c: CpuId)
     ensures
         t.safe(),
 {
-    admit();
+    lemma_host_step(s, t, c);
 }
 
 /// Ending a processor's leases, but that of the root of the guest that it runs, keeps a safe
@@ -228,7 +305,13 @@ pub proof fn lemma_release(s: State, c: CpuId)
     ensures
         s.released(c).safe(),
 {
-    admit();
+    let t = s.released(c);
+    lemma_aux(s);
+    lemma_t1_transfer(s, t);
+    assert forall|d: CpuId| #![trigger t.cpu_ok(d)] t.cpus.contains_key(d) implies t.cpu_ok(d) by {
+        assert(s.cpu_ok(d));
+    }
+    lemma_aux_intro(t);
 }
 
 /// Giving the hardware a region that holds no frame of the tables keeps a safe state safe, though
@@ -246,7 +329,51 @@ pub proof fn lemma_give(s: State, t: State, base: PhysAddr, region: Region)
     ensures
         t.safe(),
 {
-    admit();
+    let u = State { owned: s.owned.insert(base, region), ..s };
+    lemma_aux(s);
+    lemma_t1_transfer(s, u);
+    assert forall|b: PhysAddr, a: PhysAddr| #[trigger]
+        u.owned.contains_key(b) && b <= a < b + u.owned[b].size implies !u.labels.tables.contains(
+        #[trigger] frame_number(a),
+    ) by {
+        if b != base {
+            assert(s.owned.contains_key(b));
+        }
+    }
+    assert forall|d: CpuId| #![trigger u.cpu_ok(d)] u.cpus.contains_key(d) implies u.cpu_ok(d) by {
+        assert(s.cpu_ok(d));
+    }
+    lemma_aux_intro(u);
+    lemma_mem_transfer(u, t);
+}
+
+/// A failed VMX instruction keeps a safe state safe.
+proof fn lemma_vm_failed(s: State, t: State, c: CpuId, fail: VmFail)
+    requires
+        s.safe(),
+        s.vm_failed(t, c, fail),
+    ensures
+        t.safe(),
+{
+    if fail == VmFail::Valid {
+        lemma_current_written(s, t, c);
+    }
+}
+
+/// A step of hv's that writes only fields of the current VMCS keeps a safe state safe.
+proof fn lemma_current_written(s: State, t: State, c: CpuId)
+    requires
+        s.safe(),
+        s.hosts(c),
+        s.cpus[c].current_vmcs() matches Some(v) && t == s.with_vmcs(
+            v,
+            Vmcs { fields: t.vmcss[v].fields, ..s.vmcss[v] },
+        ),
+    ensures
+        t.safe(),
+{
+    assert(s.cpus.insert(c, s.cpus[c]) =~= s.cpus);
+    lemma_host_step(s, t, c);
 }
 
 } // verus!
