@@ -389,9 +389,10 @@ pub(crate) fn invept_root(root: u64) -> bool {
 
 /// INVEPT of `kind`, with EPT pointer `eptp`, on the CPU that runs this, through hv's handle on the
 /// hardware, which needs no `Core`: it runs on the NMI path too, where the CPU's processor may be
-/// in use.
+/// in use, even inside one of the machine's atomic blocks. It's the NMI path's only use of the
+/// machine.
 fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail> {
-    // Trusted premise (`Handle::invept`): the ghost CPU is the one that runs this
-    // (docs/TRUSTED.md, "The machine").
+    // Trusted premises (`Handle::invept`): the ghost CPU is the one that runs this, and the NMI
+    // path reaches the machine only here (docs/TRUSTED.md, "The machine").
     percpu::handle().invept(kind, eptp, Ghost::assume_new())
 }

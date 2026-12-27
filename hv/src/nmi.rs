@@ -21,8 +21,12 @@
 //! keeps the CPU from entering until its run loop takes it. `hv_vp::signal::window` models this and proves that,
 //! with the rewind, a CPU never enters while it holds a signal whose kick it acknowledged. The
 //! restart assumes that the NMI's handling leaves the current VMCS and `vm_enter`'s frame alone:
-//! no request that the handler serves may load, clear, or write a VMCS. The shootdown's INVEPT
-//! touches no VMCS, and a rewound entry runs on the TLB that it flushed.
+//! no request that the handler serves may load or clear a VMCS, or write one but for the
+//! VM-instruction error field, which a failed INVEPT sets and entry doesn't read. The shootdown's
+//! INVEPT touches nothing else of a VMCS, and a rewound entry runs on the TLB that it flushed. It's
+//! the handler's only use of hv's hold on the hardware (`hv_intrinsics::hardware::machine`), whose
+//! invariant it opens even where the code that it interrupts holds it open, which docs/TRUSTED.md
+//! ("The machine") argues is sound.
 //!
 //! The VMX trampoline runs two short spans of hv's code with the guest's IA32_SPEC_CTRL: in the
 //! entry window, after it loads the guest's value, and after an exit, until it restores hv's. An

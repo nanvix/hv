@@ -363,7 +363,9 @@ impl Handle {
     /// Invalidates the translations derived from EPT that `kind` names, on processor `c`
     /// (`hardware::invept`).
     ///
-    /// Trusted: `c` is this processor (docs/TRUSTED.md, "The machine").
+    /// Trusted: `c` is this processor (docs/TRUSTED.md, "The machine"). hv's NMI handler calls it
+    /// even where the code that it interrupts holds the invariant open, which that section argues
+    /// is sound.
     pub fn invept(&self, kind: InveptType, eptp: u64, Ghost(c): Ghost<CpuId>) -> (r: Result<
         (),
         VmFail,

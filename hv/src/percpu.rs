@@ -357,7 +357,8 @@ unsafe impl Sync for Machine {}
 static MACHINE: Machine = Machine(UnsafeCell::new(None));
 
 /// A handle on hv's hold on the hardware, for the code that runs on any CPU without the CPU's
-/// `Core`, such as the NMI handler's INVEPT (`shootdown`).
+/// `Core`, such as the NMI handler's INVEPT (`shootdown`), the NMI path's only use of it, which may
+/// come inside one of the hold's atomic blocks (docs/TRUSTED.md, "The machine").
 pub fn handle() -> Handle {
     // SAFETY: `install_bsp` set it before anything else ran, and nothing writes it again.
     let handle = unsafe { *MACHINE.0.get() };

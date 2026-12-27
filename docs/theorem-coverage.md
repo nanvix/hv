@@ -134,7 +134,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   premises ([TRUSTED.md](TRUSTED.md#the-machine)), hv-svm's ASIDs among them (`Hardware::stands`): proving
   hv-ept's and hv-partition's statements over hv-intrinsics' model would discharge the first, and linking
   hv-hwspec's model of the SVM TLB, against which `hv_svm::asid::proofs` proves the ASIDs' scheme, to the token's
-  caches would discharge `stands`.
+  caches would discharge `stands`. hv's NMI handler opens the machine's invariant for its INVEPT even where the code
+  that it interrupts holds it open, which Verus's masks don't see; [TRUSTED.md](TRUSTED.md#the-machine) argues that
+  that's sound, given that the NMI path reaches the machine only there.
 
 ## T2: hv integrity
 
