@@ -29,7 +29,7 @@ fn real_mode(caps: &Caps, choice: &Choice) -> Vmcs {
         host: host(),
         guest: real_mode_guest(caps, 0x8000, 0),
     };
-    Vmcs::new(0x0040_0000, checked, unchecked())
+    Vmcs::new(checked, unchecked())
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn an_entry_takes_the_processors_controls_and_the_blocks_choices() {
         host: host(),
         guest: real_mode_guest(&caps, 0x8000, 0),
     };
-    assert!(Vmcs::new(0x0040_0000, checked, unchecked()).check(&caps));
+    assert!(Vmcs::new(checked, unchecked()).check(&caps));
     // A nested root that isn't page-aligned, or a tag beyond the VPIDs, gives no EPT or VPID, so
     // the entry fails the checks.
     let a = adopt(&caps, &c, 0x20_0800, 0x1_0000, true);

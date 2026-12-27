@@ -80,7 +80,6 @@ use vstd::set_lib::set_int_range;
 
 #[cfg(verus_keep_ghost)]
 pub mod isolation;
-pub mod legacy;
 pub mod machine;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;

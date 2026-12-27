@@ -54,6 +54,8 @@ struct Fake {
 }
 
 impl RegFile for Fake {
+    type Hold = ();
+
     fn read(&mut self, r: Reg) -> u64 {
         self.held[slot(&r)]
     }
@@ -67,6 +69,7 @@ impl RegFile for Fake {
 
     unsafe fn enter_checked(
         &mut self,
+        _hold: &mut (),
         _launched: bool,
         gprs: &mut Gprs,
         _gate: Option<&AtomicU32>,
@@ -128,6 +131,7 @@ fn enter(
         let prepared = Tracked::assume_new();
         let held = &mut Tracked::assume_new();
         cpu.enter_checked(
+            &mut (),
             vmcs,
             child,
             None,

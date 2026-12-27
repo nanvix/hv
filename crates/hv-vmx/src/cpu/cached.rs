@@ -8,7 +8,10 @@
 //! from an INVEPT of all contexts (`drop_all`), whatever ran on the processor before. The record's
 //! fields are private to this module, so nothing else in hv-vmx can drop a tag, or start afresh.
 
-use hv_intrinsics::vmx::{self, InveptType, InvvpidType, VmFail};
+use hv_intrinsics::hardware::machine::Core;
+#[cfg(verus_only)]
+use hv_intrinsics::vmx;
+use hv_intrinsics::vmx::{InveptType, InvvpidType, VmFail};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
 use hv_virt::flush::spec::{flushed, linear_flushed};
@@ -78,36 +81,36 @@ pub open spec fn executed(f: Flush) -> bool {
     )
 }
 
-/// Drops every translation that the processor caches from EPT, under every EPT root and VPID (INVEPT
-/// all-context), and returns the record that this leaves.
-pub fn drop_all() -> (r: Result<Tracked<Cached>, VmFail>)
+/// Drops every translation that the processor whose hold on the hardware is `core` caches from EPT,
+/// under every EPT root and VPID (INVEPT all-context), and returns the record that this leaves.
+pub fn drop_all(core: &Core) -> (r: Result<Tracked<Cached>, VmFail>)
     ensures
         r matches Ok(c) ==> c@.roots() == Set::<u64>::empty() && c@.vp_tags() == Set::<
             u64,
         >::empty(),
         r is Ok ==> executed(Flush::All),
 {
-    vmx::invept(InveptType::AllContext, 0)?;
+    core.invept(InveptType::AllContext, 0)?;
     Ok(Tracked(Cached { roots: Set::empty(), vp_tags: Set::empty() }))
 }
 
-/// Drops the translations that `f` names, and their tags from the processor's record, `c`: INVEPT and
-/// INVVPID single-context, falling back to all-context for a tag that they can't name, and INVEPT
-/// all-context, which drops the translations under every EPT root and VPID. A fallback drops more
-/// than `f` names, while the record keeps the tags that `f` doesn't name, as hv-virt's exact update
-/// says: it remains an upper bound.
-pub fn flush(Tracked(c): Tracked<&mut Cached>, f: Flush) -> (r: Result<(), VmFail>)
+/// Drops the translations that `f` names, and their tags from the record, `c`, of the processor whose
+/// hold on the hardware is `core`: INVEPT and INVVPID single-context, falling back to all-context
+/// for a tag that they can't name, and INVEPT all-context, which drops the translations under every
+/// EPT root and VPID. A fallback drops more than `f` names, while the record keeps the tags that `f`
+/// doesn't name, as hv-virt's exact update says: it remains an upper bound.
+pub fn flush(core: &Core, Tracked(c): Tracked<&mut Cached>, f: Flush) -> (r: Result<(), VmFail>)
     ensures
         r is Ok ==> final(c).roots() == flushed(old(c).roots(), f),
         r is Ok ==> final(c).vp_tags() == linear_flushed(old(c).vp_tags(), f),
         r is Ok ==> executed(f),
 {
     let named = match f {
-        Flush::Partition(tag) => tag & 0xfff == 0 && vmx::invept(
+        Flush::Partition(tag) => tag & 0xfff == 0 && core.invept(
             InveptType::SingleContext,
             tag | 0x1e,
         ).is_ok(),
-        Flush::Vp(tag) => 0 < tag && tag <= 0xffff && vmx::invvpid(
+        Flush::Vp(tag) => 0 < tag && tag <= 0xffff && core.invvpid(
             InvvpidType::SingleContext,
             tag as u16,
             0,
@@ -116,8 +119,8 @@ pub fn flush(Tracked(c): Tracked<&mut Cached>, f: Flush) -> (r: Result<(), VmFai
     };
     if !named {
         match f {
-            Flush::Vp(_) => vmx::invvpid(InvvpidType::AllContext, 0, 0)?,
-            _ => vmx::invept(InveptType::AllContext, 0)?,
+            Flush::Vp(_) => core.invvpid(InvvpidType::AllContext, 0, 0)?,
+            _ => core.invept(InveptType::AllContext, 0)?,
         }
     }
     proof {

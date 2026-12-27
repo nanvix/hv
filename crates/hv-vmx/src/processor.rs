@@ -35,8 +35,10 @@ use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::caps::VmxCaps;
 #[cfg(verus_only)]
 use hv_hwspec::vmx::controls::VmcsControls;
-use hv_intrinsics::hardware::legacy::vmptrld;
-use hv_intrinsics::vmx::vmclear;
+use hv_intrinsics::hardware::machine::Receipt;
+#[cfg(verus_only)]
+use hv_intrinsics::hardware::{PAGE, Purpose};
+use hv_intrinsics::vmx::VmFail;
 use hv_spec::exit as model;
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
@@ -64,7 +66,9 @@ use vstd::prelude::*;
 
 use crate::block::Block;
 use crate::checks::{controls, guest, host};
-use crate::cpu::{Cpu, cached, copy_host, stall};
+#[cfg(verus_only)]
+use crate::cpu::machine_active;
+use crate::cpu::{Cpu, Hold, cached, copy_host, stall};
 use crate::exits;
 use crate::run;
 #[cfg(verus_only)]
@@ -75,6 +79,7 @@ use crate::view;
 use crate::vmcs;
 #[cfg(verus_only)]
 use crate::vmcs::Vmcs;
+use crate::vmcs::VmcsRegion;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -157,10 +162,203 @@ pub ghost enum Gave {
     Unkept(hv_hwspec::vmx::guest::VmcsGuest, hv_hwspec::vmx::guest::VmcsGuest, run::Exit),
 }
 
+/// Clears the VMCS in `region`, which is active nowhere or on the processor whose hold on the
+/// hardware is `hold`, there (VMCLEAR): the VMCS is then active nowhere.
+///
+/// # Safety
+///
+/// As for `hardware::vmclear`.
+unsafe fn clear_region(hold: &mut Hold, region: &mut VmcsRegion) -> (r: Result<(), VmFail>)
+    requires
+        old(region).spec_cpu() is None || old(region).spec_cpu() == Some(old(hold).index),
+    ensures
+        final(hold).index == old(hold).index,
+        final(region).spec_base() == old(region).spec_base(),
+        final(region).spec_cpu() == if r is Ok {
+            None
+        } else {
+            old(region).spec_cpu()
+        },
+{
+    proof {
+        use_type_invariant(&*region);
+    }
+    // SAFETY: as the caller guarantees.
+    unsafe { clear_vmcs(hold, region.base, &mut region.cpu, Tracked(region.receipt.borrow_mut())) }
+}
+
+/// Makes the VMCS in `region`, which is active nowhere or on the processor whose hold on the
+/// hardware is `hold`, active and current there (VMPTRLD).
+///
+/// # Safety
+///
+/// As for `hardware::vmptrld`.
+unsafe fn load_region(hold: &mut Hold, region: &mut VmcsRegion) -> (r: Result<(), VmFail>)
+    requires
+        old(region).spec_cpu() is None || old(region).spec_cpu() == Some(old(hold).index),
+    ensures
+        final(hold).index == old(hold).index,
+        final(region).spec_base() == old(region).spec_base(),
+        final(region).spec_cpu() == if r is Ok {
+            Some(old(hold).index)
+        } else {
+            old(region).spec_cpu()
+        },
+{
+    proof {
+        use_type_invariant(&*region);
+    }
+    // SAFETY: as the caller guarantees.
+    unsafe { load_vmcs(hold, region.base, &mut region.cpu, Tracked(region.receipt.borrow_mut())) }
+}
+
+/// `clear_region`'s VMCLEAR, of the VMCS region at `base`, which the hardware owns, as `receipt` says,
+/// and which is active where `cpu` says, which this keeps up to date.
+///
+/// # Safety
+///
+/// As for `hardware::vmclear`.
+unsafe fn clear_vmcs(
+    hold: &mut Hold,
+    base: u64,
+    cpu: &mut Option<u32>,
+    Tracked(receipt): Tracked<&mut Receipt>,
+) -> (r: Result<(), VmFail>)
+    requires
+        old(receipt).base() == base,
+        old(receipt).region().purpose == Purpose::Vmcs,
+        old(receipt).region().size >= PAGE,
+        old(receipt).active() == machine_active(*old(cpu)),
+        *old(cpu) is None || *old(cpu) == Some(old(hold).index),
+    ensures
+        final(hold).index == old(hold).index,
+        final(receipt).base() == base,
+        final(receipt).region() == old(receipt).region(),
+        final(receipt).active() == machine_active(*final(cpu)),
+        *final(cpu) == if r is Ok {
+            None
+        } else {
+            *old(cpu)
+        },
+    no_unwind
+{
+    proof {
+        use_type_invariant(&*hold);
+    }
+    // SAFETY: as the caller guarantees.
+    let r = unsafe { hold.core.vmclear(base, Tracked(&mut *receipt)) };
+    if let Ok(()) = r {
+        *cpu = None;
+    }
+    r
+}
+
+/// `load_region`'s VMPTRLD, of the VMCS region at `base`, which the hardware owns, as `receipt` says, and
+/// which is active where `cpu` says, which this keeps up to date.
+///
+/// # Safety
+///
+/// As for `hardware::vmptrld`.
+unsafe fn load_vmcs(
+    hold: &mut Hold,
+    base: u64,
+    cpu: &mut Option<u32>,
+    Tracked(receipt): Tracked<&mut Receipt>,
+) -> (r: Result<(), VmFail>)
+    requires
+        old(receipt).base() == base,
+        old(receipt).region().purpose == Purpose::Vmcs,
+        old(receipt).region().size >= PAGE,
+        old(receipt).active() == machine_active(*old(cpu)),
+        *old(cpu) is None || *old(cpu) == Some(old(hold).index),
+    ensures
+        final(hold).index == old(hold).index,
+        final(receipt).base() == base,
+        final(receipt).region() == old(receipt).region(),
+        final(receipt).active() == machine_active(*final(cpu)),
+        *final(cpu) == if r is Ok {
+            Some(old(hold).index)
+        } else {
+            *old(cpu)
+        },
+    no_unwind
+{
+    proof {
+        use_type_invariant(&*hold);
+    }
+    let index = hold.index;
+    // SAFETY: as the caller guarantees.
+    let r = unsafe { hold.core.vmptrld(base, Tracked(&mut *receipt)) };
+    if let Ok(()) = r {
+        *cpu = Some(index);
+    }
+    r
+}
+
 impl Cpu {
     /// `Processor::cpu`.
     pub open(crate) spec fn id(&self) -> nat {
-        self.index as nat
+        self.hold.index as nat
+    }
+
+    /// Makes the VMCS in `region`, which is active nowhere or on this processor, active and current
+    /// here (VMPTRLD), for runs from a VMCS shadow of the caller's (`run_shadow`).
+    ///
+    /// # Safety
+    ///
+    /// As for `hardware::vmptrld`.
+    pub unsafe fn vmptrld(&mut self, region: &mut VmcsRegion) -> (r: Result<(), VmFail>)
+        requires
+            old(region).spec_cpu() matches Some(c) ==> c as nat == old(self).id(),
+        ensures
+            final(self).id() == old(self).id(),
+            final(region).spec_base() == old(region).spec_base(),
+            final(region).spec_cpu() == if r is Ok {
+                Some(old(self).id() as u32)
+            } else {
+                old(region).spec_cpu()
+            },
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let base = region.base;
+        // SAFETY: as the caller guarantees.
+        let r = unsafe { load_region(&mut self.hold, region) };
+        if r.is_ok() {
+            self.current = Some(base);
+        }
+        r
+    }
+
+    /// Clears the VMCS in `region`, which is active nowhere or on this processor, here (VMCLEAR):
+    /// the VMCS is then active nowhere, as a block's is when it's made (`Block::new`).
+    ///
+    /// # Safety
+    ///
+    /// As for `hardware::vmclear`.
+    pub unsafe fn vmclear(&mut self, region: &mut VmcsRegion) -> (r: Result<(), VmFail>)
+        requires
+            old(region).spec_cpu() matches Some(c) ==> c as nat == old(self).id(),
+        ensures
+            final(self).id() == old(self).id(),
+            final(region).spec_base() == old(region).spec_base(),
+            final(region).spec_cpu() == if r is Ok {
+                None
+            } else {
+                old(region).spec_cpu()
+            },
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let base = region.base;
+        // SAFETY: as the caller guarantees.
+        let r = unsafe { clear_region(&mut self.hold, region) };
+        if r.is_ok() && self.current == Some(base) {
+            self.current = None;
+        }
+        r
     }
 
     /// `Processor::gave_up_on`.
@@ -377,14 +575,15 @@ impl Cpu {
         held: &mut Tracked<Held>,
     ) -> (outcome: Result<run::Exit, run::NotRun>)
         requires
-            old(self).current == Some(old(block).vmcs.region),
+            old(self).current == Some(old(block).region.base),
             old(block).vmcs.checked.host == old(self).host,
             old(block).vmcs.checked.controls.eptp == vmcs::spec::ept_pointer(check@.root()),
             old(block).vmcs.checked.controls.io_bitmaps(),
             old(block).vmcs.checked.controls.msr_bitmaps(),
             old(block).filter.named_by(old(block).vmcs.checked.controls),
         ensures
-            *final(self) == (Cpu { soft: final(self).soft, ..*old(self) }),
+            *final(self) == (Cpu { soft: final(self).soft, hold: final(self).hold, ..*old(self) }),
+            final(self).hold.index == old(self).hold.index,
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
@@ -429,6 +628,7 @@ impl Cpu {
         let outcome = unsafe {
             run::run(
                 &self.caps,
+                &mut self.hold,
                 &mut block.vmcs,
                 &block.filter,
                 self.gate,
@@ -1018,7 +1218,7 @@ impl Cpu {
                 } else {
                     refused::Refusal::Reported
                 };
-                let instruction_info = match run::instruction_info() {
+                let instruction_info = match run::instruction_info(&self.hold.core) {
                     Ok(v) => Some(v as u32),
                     Err(_) => None,
                 };
@@ -1364,20 +1564,20 @@ impl Processor for Cpu {
         proof {
             use_type_invariant(&*self);
         }
-        let region = block.vmcs.region;
-        if block.cpu.is_none() {
-            // SAFETY: the block's region is a VMCS region of hv's (`Block::new`), active nowhere.
-            if unsafe { vmclear(region) }.is_err() {
+        let region = block.region.base;
+        if block.region.cpu.is_none() {
+            // SAFETY: the block's region is a VMCS region of hv's, active nowhere, which the
+            // hardware owns (`VmcsRegion::new`).
+            if unsafe { clear_region(&mut self.hold, &mut block.region) }.is_err() {
                 stall();
             }
             block.vmcs.launched = false;
         }
         // SAFETY: the region is a VMCS region of hv's, inactive or active on this processor.
 
-        if unsafe { vmptrld(region) }.is_err() {
+        if unsafe { load_region(&mut self.hold, &mut block.region) }.is_err() {
             stall();
         }
-        block.cpu = Some(self.index);
         self.current = Some(region);
         proof {
             assert(block.guest().regs =~= old(block).guest().regs);
@@ -1392,13 +1592,12 @@ impl Processor for Cpu {
         proof {
             use_type_invariant(&*self);
         }
-        let region = block.vmcs.region;
+        let region = block.region.base;
         // SAFETY: the block's region is a VMCS region of hv's, active on this processor.
-        if unsafe { vmclear(region) }.is_err() {
+        if unsafe { clear_region(&mut self.hold, &mut block.region) }.is_err() {
             stall();
         }
         block.vmcs.launched = false;
-        block.cpu = None;
         block.launched = false;
         if self.current == Some(region) {
             self.current = None;
@@ -1510,7 +1709,7 @@ impl Processor for Cpu {
         proof {
             use_type_invariant(&*self);
         }
-        if cached::flush(Tracked(self.cached.borrow_mut()), f).is_err() {
+        if cached::flush(&self.hold.core, Tracked(self.cached.borrow_mut()), f).is_err() {
             stall();
         }
     }

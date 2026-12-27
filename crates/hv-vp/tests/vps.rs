@@ -146,6 +146,8 @@ impl Blocks<Block> for Host {
         b
     }
 
+    fn retire(_: Block) {}
+
     fn forced() -> Intercepts {
         Intercepts {
             external_interrupt: false,

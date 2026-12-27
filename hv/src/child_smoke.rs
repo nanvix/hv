@@ -55,6 +55,7 @@ use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vmx::run::SMOKE_HALT;
+use hv_vmx::vmcs::VmcsRegion;
 use hv_vp::child::calls::Calls;
 use hv_vp::child::fetch::Port;
 use hv_vp::child::{ApicBus, Host, Stop, Windows};
@@ -221,6 +222,10 @@ impl<B: ControlBlock> Blocks<B> for Image {
         stop::fatal(|| error!("child: the smoke builds its blocks itself"))
     }
 
+    fn retire(_: B) {
+        stop::fatal(|| error!("child: the smoke's VPs never go"))
+    }
+
     fn forced() -> Intercepts {
         stop::fatal(|| error!("child: the smoke builds its blocks itself"))
     }
@@ -328,12 +333,24 @@ impl SmokeBackend for Vmx {
         // SAFETY: the bitmaps don't change from now on, and they're in hv's image, at this address.
         let filter = unsafe { Filter::new(&*bitmaps, physical(bitmaps as u64)) };
         [&raw mut VMCS, &raw mut LOOP_VMCS].map(|region| {
-            // SAFETY: as the caller guarantees, no CPU uses the VP's VMCS region yet.
+            // SAFETY: as the caller guarantees, no CPU uses the VP's VMCS region yet, and this is
+            // its only write before the bootstrap processor gives it to the hardware.
             unsafe { (*region).0[0] = vmx.caps().revision() };
+            // SAFETY: the region is a frame of hv's image, which starts with the revision
+            // identifier, and which nothing else uses from now on. Trusted premise
+            // (`Handle::give`, through `VmcsRegion::new`): the permission covers the frame's 4 KiB
+            // at its physical address, with the provenance of physical addresses, and the frame is
+            // the VP's own, which nothing else in hv reaches, and which the bootstrap processor
+            // gives the hardware once, as it calls this once (docs/TRUSTED.md, "The machine").
+            let region = unsafe {
+                VmcsRegion::new(
+                    &percpu::handle(),
+                    physical(region as u64),
+                    Tracked::assume_new(),
+                )
+            };
             let (host, _) = vmx.host();
-            // SAFETY: the region is the VP's VMCS region, which starts with the revision
-            // identifier, and no other block uses it.
-            unsafe { Block::new(vmx.caps(), host, physical(region as u64), &filter, true) }
+            Block::new(vmx.caps(), host, region, &filter, true)
         })
     }
 
