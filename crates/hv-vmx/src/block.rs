@@ -16,6 +16,9 @@
 use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
+use hv_intrinsics::hardware::machine::Handle;
+#[cfg(verus_only)]
+use hv_intrinsics::hardware::{PAGE, physical};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
@@ -31,6 +34,7 @@ use hv_virt::guest::proofs::{lemma_regs, lemma_regs_wf};
 use hv_virt::guest::spec::{Guest, regs};
 use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use vstd::prelude::*;
+use vstd::raw_ptr::PointsToRaw;
 
 use crate::caps::Caps;
 use crate::filter::Filter;
@@ -282,6 +286,19 @@ impl Block {
             },
     {
         self.region
+    }
+
+    /// Retires the block, whose VMCS is active nowhere, and takes its region back from the
+    /// hardware, through `handle`: returns the permission to the region's frame
+    /// (`VmcsRegion::reclaim`), which hv may then use for anything.
+    pub fn retire(self, handle: &Handle) -> (perm: Tracked<PointsToRaw>)
+        requires
+            self.placement().cpu is None,
+        ensures
+            perm@.is_range(self.placement().id as int, PAGE as int),
+            perm@.provenance() == physical(),
+    {
+        self.region.reclaim(handle)
     }
 
     /// An entry ran since the block was last cleared (`Placement::launched`).

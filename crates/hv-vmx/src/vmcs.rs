@@ -112,13 +112,13 @@ pub struct VmcsRegion {
 }
 
 impl VmcsRegion {
-    /// The hardware owns the region, a 4-KByte frame at least, as a VMCS's, which is active on the
-    /// CPU that `cpu` names, if any.
+    /// The hardware owns the region, a 4-KByte frame, as a VMCS's, which is active on the CPU that
+    /// `cpu` names, if any.
     #[verifier::type_invariant]
     pub open(crate) spec fn inv(&self) -> bool {
         &&& self.receipt@.base() == self.base
         &&& self.receipt@.region().purpose == Purpose::Vmcs
-        &&& self.receipt@.region().size >= PAGE
+        &&& self.receipt@.region().size == PAGE
         &&& self.receipt@.active() == machine_active(self.cpu)
     }
 
@@ -163,6 +163,21 @@ impl VmcsRegion {
             b == self.spec_base(),
     {
         self.base
+    }
+
+    /// Takes the region back from the hardware, through `handle`, with its VMCS active nowhere, and
+    /// returns the permission to the frame (`Handle::reclaim`). The region stops being a VMCS's.
+    pub fn reclaim(self, handle: &Handle) -> (perm: Tracked<PointsToRaw>)
+        requires
+            self.spec_cpu() is None,
+        ensures
+            perm@.is_range(self.spec_base() as int, PAGE as int),
+            perm@.provenance() == physical(),
+    {
+        proof {
+            use_type_invariant(&self);
+        }
+        handle.reclaim(self.receipt)
     }
 }
 
