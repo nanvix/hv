@@ -39,7 +39,7 @@ use crate::percpu::PerCpu;
 use crate::ports::space::ChildFormat;
 use crate::svm::Wiring;
 use crate::world::{self, Frames, World};
-use crate::{mitigation, root, svm, vmx};
+use crate::{mitigation, percpu, root, svm, vmx};
 
 /// A virtualization backend, as hv's glue uses it.
 pub trait Backend: Sized + 'static {
@@ -78,6 +78,10 @@ pub trait Backend: Sized + 'static {
     ///
     /// `region` is a frame that the caller just took from hv's pool for the block.
     unsafe fn fresh(children: &Self::Children, region: u64) -> Self::Block;
+
+    /// Lets go of a child's VP's control block that no CPU runs, before its frame goes back to
+    /// hv's pool (`hv_vp::vps::Blocks::retire`), and of what it holds of the hardware with it.
+    fn retire(block: Self::Block);
 
     /// The children's statics for this backend: the directory of their VPs and their blocks'
     /// shared parts.
@@ -187,6 +191,11 @@ impl Backend for Vmx {
     unsafe fn fresh(children: &world::Children, region: u64) -> Block {
         // SAFETY: as the caller guarantees.
         unsafe { world::vmx_fresh(children, region) }
+    }
+
+    fn retire(_: Block) {
+        // The block holds nothing of the hardware's yet: hv-vmx's blocks don't give their VMCS
+        // regions to the hardware.
     }
 
     fn world() -> &'static World<Self> {
@@ -308,6 +317,10 @@ impl Backend for Svm {
     unsafe fn fresh(children: &world::svm::Children, region: u64) -> hv_svm::block::Block {
         // SAFETY: as the caller guarantees.
         unsafe { world::svm::fresh(children, region) }
+    }
+
+    fn retire(block: hv_svm::block::Block) {
+        block.retire(percpu::handle());
     }
 
     fn world() -> &'static World<Self> {

@@ -221,6 +221,10 @@ impl<B: ControlBlock> Blocks<B> for Image {
         stop::fatal(|| error!("child: the smoke builds its blocks itself"))
     }
 
+    fn retire(_: B) {
+        stop::fatal(|| error!("child: the smoke's VPs never go"))
+    }
+
     fn forced() -> Intercepts {
         stop::fatal(|| error!("child: the smoke builds its blocks itself"))
     }

@@ -91,6 +91,10 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
         unsafe { K::fresh(parts, region) }
     }
 
+    fn retire(b: K::Block) {
+        K::retire(b);
+    }
+
     fn forced() -> Intercepts {
         match children::<K>() {
             Some(parts) => K::forced(parts),

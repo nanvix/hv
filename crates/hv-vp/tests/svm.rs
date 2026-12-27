@@ -173,6 +173,8 @@ impl Blocks<SvmBlock> for Host {
         SvmBlock(b)
     }
 
+    fn retire(_: SvmBlock) {}
+
     fn forced() -> Intercepts {
         Intercepts {
             external_interrupt: false,
