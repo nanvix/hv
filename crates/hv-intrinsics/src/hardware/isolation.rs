@@ -105,8 +105,10 @@ impl State {
 
     /// Whether processor `c`, if it runs a guest, runs it on a root that it leases, with controls
     /// that the model takes in: under VMX, modeled controls, EPT among them; under SVM, nested
-    /// paging with an ASID other than 0, and one of hv's VMCBs (`Labels`). A processor that waits
-    /// for a start-up IPI, or runs the AP trampoline, is outside VMX operation.
+    /// paging with an ASID other than 0, and a VMCB that holds no frame of the tables, as hv's
+    /// VMCBs don't (`Labels`), though it may stop being one of them while the state lags the
+    /// guest's #VMEXIT. A processor that waits for a start-up IPI, or runs the AP trampoline, is
+    /// outside VMX operation.
     pub open spec fn guest_ok(self, c: CpuId) -> bool {
         let p = self.cpus[c];
         match p.activity {
@@ -122,7 +124,10 @@ impl State {
                 &&& controls.nested
                 &&& controls.asid != 0
                 &&& self.labels.leased.contains((Root::Npt(controls.ncr3), c))
-                &&& self.labels.vmcbs.contains(vmcb)
+                &&& forall|a: PhysAddr|
+                    vmcb <= a < vmcb + PAGE ==> !self.labels.tables.contains(
+                        #[trigger] frame_number(a),
+                    )
             },
             Activity::WaitForSipi | Activity::Starting { .. } => p.vmx is None,
             _ => true,
@@ -143,10 +148,17 @@ impl State {
         forall|r: Root| #[trigger] self.labels.roots.contains(r) ==> self.root_ok(r)
     }
 
+    /// Whether what processor `c` caches for SVM guests under ASID `asid` keeps within the tables'
+    /// frames (`nested::svm_tlb_ok`).
+    pub open spec fn asid_ok(self, c: CpuId, asid: u32) -> bool {
+        svm_tlb_ok(self.mem, self.npt_caps, self.labels.tables, self.cpus[c].svm_tlb, asid)
+    }
+
     /// Whether what processor `c` caches for guests keeps within the tables' frames: what it
-    /// caches under the EPTRTA of each EPT that it leases (`walks::tlb_ok`), and, once out of the
-    /// firmware, what it caches for SVM guests (`nested::svm_tlb_ok`). So no guest that it runs
-    /// writes the tables, which keep their walks.
+    /// caches under the EPTRTA of each EPT that it leases (`walks::tlb_ok`), and what it caches
+    /// for SVM guests under the ASID of the SVM guest that it runs, once VMRUN has entered it, and
+    /// under each ASID that hv has committed it to a VMRUN with (`asid_ok`), the only ASIDs whose
+    /// mappings it may use. So no guest that it runs writes the tables, which keep their walks.
     pub open spec fn cached_ok(self, c: CpuId) -> bool {
         let p = self.cpus[c];
         &&& forall|eptp: u64| #[trigger]
@@ -157,12 +169,12 @@ impl State {
                 p.tlb,
                 eptp,
             )
-        &&& !(p.activity is Firmware) ==> svm_tlb_ok(
-            self.mem,
-            self.npt_caps,
-            self.labels.tables,
-            p.svm_tlb,
+        &&& p.activity matches Activity::SvmGuest { entered: true, controls, .. } ==> self.asid_ok(
+            c,
+            controls.asid,
         )
+        &&& forall|asid: u32| #[trigger]
+            self.labels.committed.contains((c, asid)) ==> self.asid_ok(c, asid)
     }
 
     /// Whether processor `c` runs guests as `guest_ok` says, and caches as `cached_ok` does.
@@ -232,6 +244,7 @@ impl State {
         &&& t.owned == self.owned
         &&& t.labels.leased == self.labels.leased
         &&& t.labels.vmcbs == self.labels.vmcbs
+        &&& t.labels.committed == self.labels.committed
         &&& t.ept_caps == self.ept_caps
         &&& t.npt_caps == self.npt_caps
         &&& t.vmcss.dom() == self.vmcss.dom()

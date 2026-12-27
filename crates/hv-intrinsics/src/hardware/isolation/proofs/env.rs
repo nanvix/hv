@@ -161,19 +161,21 @@ proof fn lemma_caches_ok(s: State, t: State, c: CpuId)
             lemma_tlb_fill_ok(s.mem, s.ept_caps, tables, vmx_context(controls), p.tlb, q.tlb, eptp);
         }
     }
-    if !(q.activity is Firmware) {
-        if svm_tlb_evicts(p.svm_tlb, q.svm_tlb) {
-            lemma_svm_tlb_evicts_ok(s.mem, s.npt_caps, tables, p.svm_tlb, q.svm_tlb);
-        } else if let Activity::SvmGuest { controls, .. } = p.activity {
-            lemma_leased_root(s, Root::Npt(controls.ncr3), c);
-            lemma_svm_tlb_fill_ok(
-                s.mem,
-                s.npt_caps,
-                tables,
-                svm_context(controls),
-                p.svm_tlb,
-                q.svm_tlb,
-            );
+    if svm_tlb_evicts(p.svm_tlb, q.svm_tlb) {
+        if let Activity::SvmGuest { entered: true, controls, .. } = p.activity {
+            lemma_svm_tlb_evicts_ok(s.mem, s.npt_caps, tables, p.svm_tlb, q.svm_tlb, controls.asid);
+        }
+        assert forall|asid: u32| #[trigger]
+            t.labels.committed.contains((c, asid)) implies t.asid_ok(c, asid) by {
+            lemma_svm_tlb_evicts_ok(s.mem, s.npt_caps, tables, p.svm_tlb, q.svm_tlb, asid);
+        }
+    } else if let Activity::SvmGuest { controls, .. } = p.activity {
+        let ctx = svm_context(controls);
+        lemma_leased_root(s, Root::Npt(controls.ncr3), c);
+        lemma_svm_tlb_fill_ok(s.mem, s.npt_caps, tables, ctx, p.svm_tlb, q.svm_tlb, controls.asid);
+        assert forall|asid: u32| #[trigger]
+            t.labels.committed.contains((c, asid)) implies t.asid_ok(c, asid) by {
+            lemma_svm_tlb_fill_ok(s.mem, s.npt_caps, tables, ctx, p.svm_tlb, q.svm_tlb, asid);
         }
     }
 }
@@ -265,7 +267,7 @@ proof fn lemma_vmx_exit(s: State, t: State, c: CpuId)
 }
 
 /// A #VMEXIT keeps a safe state safe, and keeps what `State::env_keeps` names: it writes only the
-/// guest's VMCB, one of hv's.
+/// guest's VMCB, which holds no frame of the tables.
 proof fn lemma_svm_exit(s: State, t: State, c: CpuId)
     requires
         s.safe(),

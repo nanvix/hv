@@ -79,7 +79,7 @@ pub proof fn lemma_no_mappings_ok(
 )
     ensures
         forall|eptp: u64| #[trigger] tlb_ok(mem, ept_caps, tables, no_mappings(), eptp),
-        svm_tlb_ok(mem, npt_caps, tables, no_svm_mappings()),
+        forall|asid: u32| #[trigger] svm_tlb_ok(mem, npt_caps, tables, no_svm_mappings(), asid),
 {
     reveal(tlb_ok);
     reveal(svm_tlb_ok);
@@ -245,8 +245,12 @@ pub proof fn lemma_mem_transfer(s: State, t: State)
         ) by {
             lemma_tlb_ok_transfer(s.mem, t.mem, s.ept_caps, tables, p.tlb, eptp);
         }
-        if !(p.activity is Firmware) {
-            lemma_svm_tlb_ok_transfer(s.mem, t.mem, s.npt_caps, tables, p.svm_tlb);
+        if let Activity::SvmGuest { entered: true, controls, .. } = p.activity {
+            lemma_svm_tlb_ok_transfer(s.mem, t.mem, s.npt_caps, tables, p.svm_tlb, controls.asid);
+        }
+        assert forall|asid: u32| #[trigger]
+            t.labels.committed.contains((c, asid)) implies t.asid_ok(c, asid) by {
+            lemma_svm_tlb_ok_transfer(s.mem, t.mem, s.npt_caps, tables, p.svm_tlb, asid);
         }
     }
     lemma_aux_intro(t);
@@ -272,8 +276,9 @@ pub proof fn lemma_cpus_step(s: State, t: State)
     lemma_aux_intro(t);
 }
 
-/// What processor `c` caches stays as `State::aux` wants it if it only evicts mappings, and stays
-/// out of the firmware.
+/// What processor `c` caches stays as `State::aux` wants it if it only evicts mappings, and, if
+/// it ends in an SVM guest that VMRUN has entered, keeps the guest's ASID's mappings within the
+/// tables' frames.
 pub proof fn lemma_cached_evicts(s: State, t: State, c: CpuId)
     requires
         s.aux(),
@@ -284,7 +289,10 @@ pub proof fn lemma_cached_evicts(s: State, t: State, c: CpuId)
         t.labels == s.labels,
         tlb_evicts(s.cpus[c].tlb, t.cpus[c].tlb),
         svm_tlb_evicts(s.cpus[c].svm_tlb, t.cpus[c].svm_tlb),
-        !(t.cpus[c].activity is Firmware) ==> !(s.cpus[c].activity is Firmware),
+        t.cpus[c].activity matches Activity::SvmGuest { entered: true, controls, .. } ==> t.asid_ok(
+            c,
+            controls.asid,
+        ),
     ensures
         t.cached_ok(c),
 {
@@ -301,8 +309,11 @@ pub proof fn lemma_cached_evicts(s: State, t: State, c: CpuId)
     ) by {
         lemma_tlb_evicts_ok(s.mem, s.ept_caps, s.labels.tables, p.tlb, q.tlb, eptp);
     }
-    if !(q.activity is Firmware) {
-        lemma_svm_tlb_evicts_ok(s.mem, s.npt_caps, s.labels.tables, p.svm_tlb, q.svm_tlb);
+    assert forall|asid: u32| #[trigger] t.labels.committed.contains((c, asid)) implies t.asid_ok(
+        c,
+        asid,
+    ) by {
+        lemma_svm_tlb_evicts_ok(s.mem, s.npt_caps, s.labels.tables, p.svm_tlb, q.svm_tlb, asid);
     }
 }
 

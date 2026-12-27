@@ -218,6 +218,7 @@ impl Machine {
             old(self).ok(ids()),
         ensures
             final(self).ok(ids()),
+            old(self).hw@.env_keeps(final(self).hw@),
             final(self).cpus == old(self).cpus,
             final(self).regions == old(self).regions,
             final(self).claims == old(self).claims,
@@ -245,6 +246,42 @@ impl Machine {
         proofs::lemma_relabel_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
         let ghost s = self.hw@;
         self.hw.lease(r, c);
+        proofs::lemma_relabel_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
+    }
+
+    /// Commits processor `c` to a VMRUN with ASID `asid` that flushes nothing, as what it caches
+    /// under `asid` keeps within the frames of hv's guests' tables (`Hardware::stands`,
+    /// `Hardware::commit`).
+    proof fn commit(tracked &mut self, c: CpuId, asid: u32)
+        requires
+            old(self).ok(ids()),
+        ensures
+            final(self).ok(ids()),
+            final(self).hw@.labels.committed.contains((c, asid)),
+            final(self).hw@.labels.leased == old(self).hw@.labels.leased,
+            final(self).cpus == old(self).cpus,
+            final(self).regions == old(self).regions,
+            final(self).claims == old(self).claims,
+    {
+        self.sync();
+        let ghost s = self.hw@;
+        self.hw.stands(c, asid);
+        self.hw.commit(c, asid);
+        proofs::lemma_relabel_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
+    }
+
+    /// Ends processor `c`'s commitment to a VMRUN with ASID `asid` (`Hardware::uncommit`).
+    proof fn uncommit(tracked &mut self, c: CpuId, asid: u32)
+        requires
+            old(self).ok(ids()),
+        ensures
+            final(self).ok(ids()),
+            final(self).cpus == old(self).cpus,
+            final(self).regions == old(self).regions,
+            final(self).claims == old(self).claims,
+    {
+        let ghost s = self.hw@;
+        self.hw.uncommit(c, asid);
         proofs::lemma_relabel_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
     }
 }
@@ -1100,15 +1137,18 @@ impl Core {
 
     /// Runs the guest of the VMCB at physical address `vmcb`, one of hv's VMCBs as `claim` says,
     /// whose controls are `controls`: nested paging, on a table that the processor leases until
-    /// its next VMRUN, and an ASID other than 0. The processor's host save area is at the base of
-    /// `hsave`, which the hardware owns for one (`hardware::vmrun_guest`).
+    /// its next VMRUN, and an ASID other than 0. A TLB control other than 01h, which flushes every
+    /// ASID's mappings, commits the processor to the ASID for the VMRUN (`Hardware::stands`). The
+    /// processor's host save area is at the base of `hsave`, which the hardware owns for one
+    /// (`hardware::vmrun_guest`).
     ///
     /// # Safety
     ///
     /// As for `hardware::vmrun_guest`. The VMCB's controls are `controls`, and the processor's
     /// VM_HSAVE_PA is `hsave`'s base, as that wrapper takes them. hv keeps the tables at
-    /// `controls.ncr3` as one of its guests' (docs/TRUSTED.md, "hv's steps without the hardware's
-    /// token").
+    /// `controls.ncr3` as one of its guests', and, unless the TLB control is 01h, what the
+    /// processor caches under the ASID came from walks of those tables since it last flushed them
+    /// (docs/TRUSTED.md, "hv's steps without the hardware's token", and `Hardware::stands`'s row).
     #[allow(clippy::too_many_arguments, reason = "VMRUN's operands, and the claim and ghosts")]
     pub unsafe fn vmrun_guest(
         &mut self,
@@ -1147,6 +1187,9 @@ impl Core {
                 claim.pt.agree(&m.claims);
                 hsave.pt.agree(&m.regions);
                 m.lease(Root::Npt(controls.ncr3), c);
+                if controls.tlb_control != 1 {
+                    m.commit(c, controls.asid);
+                }
             }
             let ghost s = m.hw@;
             let ghost ws = m.cpus@;
@@ -1202,6 +1245,9 @@ impl Core {
                 );
                 self.token.borrow_mut().update(&mut m.cpus, Map::empty());
                 assert(m.cpus@ =~= ws.insert(c, Map::empty()));
+                if controls.tlb_control != 1 {
+                    m.uncommit(c, controls.asid);
+                }
             }
         });
         r

@@ -326,16 +326,19 @@ pub ghost enum Root {
 /// hv's ghost labels on the hardware's memory, which no instruction reads or writes: the roots of
 /// the tables that hv keeps for its guests (`roots`), those of its children's (`children`), the
 /// frames that hold the tables' entries (`tables`), the roots that each processor may be running a
-/// guest on, or about to, which hv keeps as roots (`leased`), and the pages that hv keeps as VMCBs
-/// of its guests, which hold no table's frame (`vmcbs`). T1 (`State::t1`) speaks of them, and only
-/// hv's own steps change them (`State::hv_step`), but for the leases, which only the processors
-/// that hold them change, and the VMCBs, which hv claims and ends the claims of (`machine`).
+/// guest on, or about to, which hv keeps as roots (`leased`), the pages that hv keeps as VMCBs of
+/// its guests, which hold no table's frame (`vmcbs`), and the ASIDs that each processor is about
+/// to VMRUN with, without flushing what it caches under them (`committed`). T1 (`State::t1`)
+/// speaks of them, and only hv's own steps change them (`State::hv_step`), but for the leases and
+/// the commitments, which only the processors that hold them change, and the VMCBs, which hv
+/// claims and ends the claims of (`machine`).
 pub ghost struct Labels {
     pub roots: Set<Root>,
     pub children: Set<Root>,
     pub tables: Set<FrameNumber>,
     pub leased: Set<(Root, CpuId)>,
     pub vmcbs: Set<PhysAddr>,
+    pub committed: Set<(CpuId, u32)>,
 }
 
 /// The state of the hardware: its processors, the VMCSs by the physical addresses of their
@@ -606,6 +609,7 @@ pub open spec fn no_labels() -> Labels {
         tables: Set::empty(),
         leased: Set::empty(),
         vmcbs: Set::empty(),
+        committed: Set::empty(),
     }
 }
 
@@ -1580,8 +1584,8 @@ impl State {
     /// Steps of hv's that the model doesn't take through the token, on any processor: writes to
     /// its registers and MSRs, IPIs, stores to memory that the hardware doesn't own, edits of its
     /// guests' tables among them, and changes to its labels (`Labels`), but the roots that it
-    /// leases and its VMCBs. It keeps the VMCSs, the regions that the hardware owns, and the
-    /// capabilities.
+    /// leases, its VMCBs, and the ASIDs that it commits processors to. It keeps the VMCSs, the
+    /// regions that the hardware owns, and the capabilities.
     ///
     /// The model takes it that these steps keep `safe`, which hv's code doesn't show yet: it's a
     /// premise of T1 (docs/TRUSTED.md, "hv's steps without the hardware's token").
@@ -1592,6 +1596,7 @@ impl State {
         &&& post.npt_caps == self.npt_caps
         &&& post.labels.leased == self.labels.leased
         &&& post.labels.vmcbs == self.labels.vmcbs
+        &&& post.labels.committed == self.labels.committed
         &&& post.cpus.dom() == self.cpus.dom()
         &&& forall|c: CpuId| #[trigger]
             self.cpus.contains_key(c) ==> State::hv_keeps(self.cpus[c], post.cpus[c])
@@ -1963,11 +1968,79 @@ impl Hardware {
         isolation::proofs::lemma_unclaim(s, vmcb);
     }
 
+    /// What processor `c` caches for SVM guests under ASID `asid` keeps within the frames of hv's
+    /// guests' tables (`State::asid_ok`), as `c` is about to VMRUN with `asid` and a TLB_CONTROL
+    /// that flushes nothing.
+    ///
+    /// Trusted: hv's ASIDs give such a VMRUN only an ASID under which what `c` caches came from
+    /// walks of the VMRUN's nested root since `c` last flushed it, and hv's steps keep what its
+    /// edits of the root's tables drop within the tables' frames until every processor that may
+    /// cache it has flushed it (docs/TRUSTED.md, "Hardware models").
+    #[verifier::external_body]
+    pub(crate) proof fn stands(tracked &self, c: CpuId, asid: u32)
+        ensures
+            self@.asid_ok(c, asid),
+    {
+    }
+
+    /// Commits processor `c` to a VMRUN with ASID `asid` that flushes nothing (`Labels`), as what
+    /// it caches under `asid` keeps within the frames of hv's guests' tables (`stands`). hv's steps
+    /// keep it so until the commitment ends (`uncommit`).
+    pub(crate) proof fn commit(tracked &mut self, c: CpuId, asid: u32)
+        requires
+            old(self).wf(),
+            old(self)@.safe(),
+            old(self)@.asid_ok(c, asid),
+        ensures
+            final(self).wf(),
+            final(self)@ == (State {
+                labels: Labels {
+                    committed: old(self)@.labels.committed.insert((c, asid)),
+                    ..old(self)@.labels
+                },
+                ..old(self)@
+            }),
+            final(self)@.safe(),
+    {
+        let ghost s = self.state;
+        self.state = State {
+            labels: Labels { committed: s.labels.committed.insert((c, asid)), ..s.labels },
+            ..s
+        };
+        isolation::proofs::lemma_commit(s, c, asid);
+    }
+
+    /// Ends processor `c`'s commitment to a VMRUN with ASID `asid` that flushes nothing
+    /// (`Labels`), once the VMRUN is over.
+    pub(crate) proof fn uncommit(tracked &mut self, c: CpuId, asid: u32)
+        requires
+            old(self).wf(),
+            old(self)@.safe(),
+        ensures
+            final(self).wf(),
+            final(self)@ == (State {
+                labels: Labels {
+                    committed: old(self)@.labels.committed.remove((c, asid)),
+                    ..old(self)@.labels
+                },
+                ..old(self)@
+            }),
+            final(self)@.safe(),
+    {
+        let ghost s = self.state;
+        self.state = State {
+            labels: Labels { committed: s.labels.committed.remove((c, asid)), ..s.labels },
+            ..s
+        };
+        isolation::proofs::lemma_uncommit(s, c, asid);
+    }
+
     /// Catches the token's state up with the hardware's, through the steps of the hardware's own,
     /// and hv's without the token, since the token last changed (`State::environment_steps`), as
     /// the wrappers of the VM instructions do before their own step. The labels in the state
-    /// that it catches up with are hv's, as of this step, for the trusted steps that read them
-    /// (`lease`, `unclaimed`, `avoids_tables`).
+    /// that it catches up with are hv's, as of this step, and its processors' caches are the
+    /// hardware's, for the trusted steps that read them (`lease`, `unclaimed`, `avoids_tables`,
+    /// `stands`).
     ///
     /// Trusted: the hardware's state is one that such steps reach (docs/TRUSTED.md, "The
     /// machine").

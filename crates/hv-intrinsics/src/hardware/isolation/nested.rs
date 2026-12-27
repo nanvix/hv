@@ -5,9 +5,9 @@
 //! cache of them, for a set of frames, the tables' (`Labels`): a walk from a root reads only
 //! entries in those frames, which set their accessed flags, and their dirty flags if they map a
 //! page, and translates to no address in them (`npt_root_ok`); and so does a walk that resumes
-//! from a cached nested mapping, and a cached guest-linear mapping reaches no frame of them
-//! (`svm_tlb_ok`). So no guest writes them, not even by the walks' updates of those flags, and
-//! memories that agree on them walk alike.
+//! from a nested mapping cached under an ASID, and a guest-linear mapping cached under it reaches
+//! no frame of them (`svm_tlb_ok`). So no guest writes them, not even by the walks' updates of
+//! those flags, and memories that agree on them walk alike.
 
 use vstd::prelude::*;
 
@@ -126,19 +126,21 @@ pub open spec fn npt_root_ok(
         npt_walk_ok(mem, caps, tables, gpa, npt_levels(caps), ncr3, Perms::all())
 }
 
-/// Whether what `tlb` caches keeps within the frames in `tables`: each nested mapping translates
-/// as `nested_ok` says, and each guest-linear mapping reaches a frame outside them.
+/// Whether what `tlb` caches under ASID `asid` keeps within the frames in `tables`: each nested
+/// mapping translates as `nested_ok` says, and each guest-linear mapping reaches a frame outside
+/// them.
 #[verifier::opaque]
 pub open spec fn svm_tlb_ok(
     mem: PhysMem,
     caps: NptCaps,
     tables: Set<FrameNumber>,
     tlb: SvmTlbState,
+    asid: u32,
 ) -> bool {
     &&& forall|d: NestedCached| #[trigger]
-        tlb.nested.contains(d) ==> nested_ok(mem, caps, tables, d)
+        tlb.nested.contains(d) && d.asid == asid ==> nested_ok(mem, caps, tables, d)
     &&& forall|e: LinearCached| #[trigger]
-        tlb.linear.contains(e) ==> !tables.contains(frame_number(e.frame))
+        tlb.linear.contains(e) && e.asid == asid ==> !tables.contains(frame_number(e.frame))
 }
 
 /// A nested walk that reads only entries in `tables` reads the same entries in memories that
@@ -296,30 +298,44 @@ pub proof fn lemma_npt_root_transfer(
     }
 }
 
-/// What a processor caches for guests keeps within `tables` in memories that agree on them, if it
-/// does in one.
+/// What a processor caches for guests under ASID `asid` keeps within `tables` in memories that
+/// agree on them, if it does in one.
 pub proof fn lemma_svm_tlb_ok_transfer(
     m1: PhysMem,
     m2: PhysMem,
     caps: NptCaps,
     tables: Set<FrameNumber>,
     tlb: SvmTlbState,
+    asid: u32,
 )
     requires
         agree_on(m1, m2, tables),
-        svm_tlb_ok(m1, caps, tables, tlb),
+        svm_tlb_ok(m1, caps, tables, tlb, asid),
     ensures
-        svm_tlb_ok(m2, caps, tables, tlb),
+        svm_tlb_ok(m2, caps, tables, tlb, asid),
 {
     reveal(svm_tlb_ok);
-    assert forall|d: NestedCached| #[trigger] tlb.nested.contains(d) implies nested_ok(
-        m2,
-        caps,
-        tables,
-        d,
-    ) by {
+    assert forall|d: NestedCached| #[trigger]
+        tlb.nested.contains(d) && d.asid == asid implies nested_ok(m2, caps, tables, d) by {
         lemma_nested_ok_transfer(m1, m2, caps, tables, d);
     }
+}
+
+/// What a processor that caches nothing for guests caches keeps within any frames, under any ASID.
+pub proof fn lemma_svm_tlb_empty_ok(
+    mem: PhysMem,
+    caps: NptCaps,
+    tables: Set<FrameNumber>,
+    tlb: SvmTlbState,
+    asid: u32,
+)
+    requires
+        forall|d: NestedCached| !(#[trigger] tlb.nested.contains(d)),
+        forall|e: LinearCached| !(#[trigger] tlb.linear.contains(e)),
+    ensures
+        svm_tlb_ok(mem, caps, tables, tlb, asid),
+{
+    reveal(svm_tlb_ok);
 }
 
 /// A nested walk that reached nested mapping `c` for one address, and that continues below `c`'s
@@ -455,7 +471,7 @@ pub proof fn lemma_nested_fill(
     requires
         npt_may_cache(mem, caps, tlb.nested, ctx, c),
         npt_root_ok(mem, caps, tables, ctx.ncr3),
-        svm_tlb_ok(mem, caps, tables, tlb),
+        svm_tlb_ok(mem, caps, tables, tlb, ctx.asid),
     ensures
         nested_ok(mem, caps, tables, c),
 {
@@ -514,7 +530,7 @@ pub proof fn lemma_npt_translate_outside(
     requires
         npt_may_translate(mem, caps, tlb.nested, ctx, gpa, r),
         npt_root_ok(mem, caps, tables, ctx.ncr3),
-        svm_tlb_ok(mem, caps, tables, tlb),
+        svm_tlb_ok(mem, caps, tables, tlb, ctx.asid),
     ensures
         npt_lands_outside(r, gpa, tables),
 {
@@ -534,8 +550,9 @@ pub proof fn lemma_npt_translate_outside(
     }
 }
 
-/// A fill in context `ctx` keeps what a processor caches for guests within `tables`, if the walks
-/// from `ctx`'s N_CR3 and what it caches keep within them.
+/// A fill in context `ctx` keeps what a processor caches for guests under ASID `asid` within
+/// `tables`, if the walks from `ctx`'s N_CR3, what it caches under `ctx`'s ASID, and what it
+/// caches under `asid` keep within them.
 pub proof fn lemma_svm_tlb_fill_ok(
     mem: PhysMem,
     caps: NptCaps,
@@ -543,13 +560,15 @@ pub proof fn lemma_svm_tlb_fill_ok(
     ctx: SvmTlbContext,
     pre: SvmTlbState,
     post: SvmTlbState,
+    asid: u32,
 )
     requires
         svm_tlb_fill(mem, caps, ctx, pre, post),
         npt_root_ok(mem, caps, tables, ctx.ncr3),
-        svm_tlb_ok(mem, caps, tables, pre),
+        svm_tlb_ok(mem, caps, tables, pre, ctx.asid),
+        svm_tlb_ok(mem, caps, tables, pre, asid),
     ensures
-        svm_tlb_ok(mem, caps, tables, post),
+        svm_tlb_ok(mem, caps, tables, post, asid),
 {
     if exists|c: NestedCached| #[trigger]
         npt_may_cache(mem, caps, pre.nested, ctx, c) && post == (SvmTlbState {
@@ -579,19 +598,20 @@ pub proof fn lemma_svm_tlb_fill_ok(
     }
 }
 
-/// An eviction keeps what a processor caches for guests within `tables`.
+/// An eviction keeps what a processor caches for guests under ASID `asid` within `tables`.
 pub proof fn lemma_svm_tlb_evicts_ok(
     mem: PhysMem,
     caps: NptCaps,
     tables: Set<FrameNumber>,
     pre: SvmTlbState,
     post: SvmTlbState,
+    asid: u32,
 )
     requires
         svm_tlb_evicts(pre, post),
-        svm_tlb_ok(mem, caps, tables, pre),
+        svm_tlb_ok(mem, caps, tables, pre, asid),
     ensures
-        svm_tlb_ok(mem, caps, tables, post),
+        svm_tlb_ok(mem, caps, tables, post, asid),
 {
     reveal(svm_tlb_ok);
 }
@@ -610,7 +630,7 @@ pub proof fn lemma_svm_may_access_outside(
     requires
         svm_may_access(mem, caps, tlb, ctx, a, kind),
         npt_root_ok(mem, caps, tables, ctx.ncr3),
-        svm_tlb_ok(mem, caps, tables, tlb),
+        svm_tlb_ok(mem, caps, tables, tlb, ctx.asid),
     ensures
         !tables.contains(frame_number(a)),
 {
@@ -649,7 +669,7 @@ pub proof fn lemma_npt_walk_may_write_keeps(
     requires
         npt_walk_may_write(mem, caps, tlb.nested, ctx, a, v),
         npt_root_ok(mem, caps, tables, ctx.ncr3),
-        svm_tlb_ok(mem, caps, tables, tlb),
+        svm_tlb_ok(mem, caps, tables, tlb, ctx.asid),
     ensures
         v == mem(a),
 {

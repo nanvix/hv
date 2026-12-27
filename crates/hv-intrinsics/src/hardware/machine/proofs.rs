@@ -181,9 +181,8 @@ pub(super) proof fn lemma_unclaim_holds(
             assert(field_ok(s, c, f, ws[c][f]));
         }
     }
-    assert forall|b: PhysAddr| #[trigger] cs.remove(vmcb).contains_key(b) implies t.labels.vmcbs.contains(
-        b,
-    ) by {
+    assert forall|b: PhysAddr| #[trigger]
+        cs.remove(vmcb).contains_key(b) implies t.labels.vmcbs.contains(b) by {
         assert(s.labels.vmcbs.contains(b));
     }
 }
@@ -826,10 +825,11 @@ pub(super) proof fn lemma_invvpid_after(
     }
 }
 
-/// A VMRUN of one of hv's VMCBs, with nested paging on a table that the processor leases and an
-/// ASID other than 0, and with a host save area that the hardware owns, after steps of the
-/// hardware's own and hv's, keeps what the machine's invariant keeps, with nothing written on the
-/// processor.
+/// A VMRUN of one of hv's VMCBs, with nested paging on a table that the processor leases, an
+/// ASID other than 0, and a TLB control that flushes every ASID's mappings, or an ASID that hv
+/// has committed the processor to, and with a host save area that the hardware owns, after steps
+/// of the hardware's own and hv's, keeps what the machine's invariant keeps, with nothing written
+/// on the processor.
 pub(super) proof fn lemma_svm_entry_after(
     s: State,
     t: State,
@@ -850,6 +850,7 @@ pub(super) proof fn lemma_svm_entry_after(
         controls.nested,
         controls.asid != 0,
         s.labels.leased.contains((Root::Npt(controls.ncr3), c)),
+        controls.tlb_control == 1 || s.labels.committed.contains((c, controls.asid)),
         cs.contains_key(vmcb),
         rs.contains_key(hsave),
         rs[hsave].region.purpose == Purpose::HostSave,
