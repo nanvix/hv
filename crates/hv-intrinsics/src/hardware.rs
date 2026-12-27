@@ -329,7 +329,7 @@ pub ghost enum Root {
 /// guest on, or about to, which hv keeps as roots (`leased`), and the pages that hv keeps as VMCBs
 /// of its guests, which hold no table's frame (`vmcbs`). T1 (`State::t1`) speaks of them, and only
 /// hv's own steps change them (`State::hv_step`), but for the leases, which only the processors
-/// that hold them change, and the VMCBs, which only grow (`machine`).
+/// that hold them change, and the VMCBs, which hv claims and ends the claims of (`machine`).
 pub ghost struct Labels {
     pub roots: Set<Root>,
     pub children: Set<Root>,
@@ -1635,14 +1635,18 @@ impl State {
     }
 
     /// Whether the region that the hardware owns at `base` may go back to hv: the hardware no
-    /// longer uses it, as the AP trampoline's page between starts, or, for a VMCS, it's inactive.
-    /// Tables, GDTs, and the other regions that the hardware only reads (`Purpose::Read`) don't go
-    /// back yet.
+    /// longer uses it, as the AP trampoline's page between starts, or, for a VMCS, it's inactive,
+    /// and no processor out of the firmware has it as its current VMCS. The firmware's processors
+    /// are left out, as in `owns_vmx_structures`: the model leaves their state open (`booted`),
+    /// and no VMCS of hv's is current on one, since hv executes VM instructions only on the
+    /// processors that it started. Tables, GDTs, and the other regions that the hardware only
+    /// reads (`Purpose::Read`) don't go back yet.
     pub open spec fn reclaimable(self, base: PhysAddr) -> bool {
         match self.owned[base].purpose {
             Purpose::Table | Purpose::Read | Purpose::Descriptors => false,
             Purpose::Vmcs => !self.in_use(base) && forall|c: CpuId| #[trigger]
-                self.cpus.contains_key(c) ==> self.cpus[c].current_vmcs() != Some(base),
+                self.cpus.contains_key(c) && !(self.cpus[c].activity is Firmware)
+                    ==> self.cpus[c].current_vmcs() != Some(base),
             _ => !self.in_use(base),
         }
     }
@@ -1893,16 +1897,34 @@ impl Hardware {
     {
     }
 
-    /// Labels the page at `vmcb` as a VMCB of hv's guests (`Labels`), which an SVM guest may run
-    /// on, though hv keeps writing it.
+    /// The page at `vmcb`, which hv is about to claim as one of its VMCBs (`claim`), isn't one
+    /// already, and holds no frame of hv's guests' tables.
     ///
-    /// Trusted: the page holds no frame of hv's guests' tables, and never will (docs/TRUSTED.md,
-    /// "hv's steps without the hardware's token").
+    /// Trusted: hv claims a page only while it holds it for a VMCB, which isn't claimed already,
+    /// and hv gives no frame of its guests' tables (docs/TRUSTED.md, "hv's steps without the
+    /// hardware's token").
     #[verifier::external_body]
+    pub(crate) proof fn unclaimed(tracked &self, vmcb: PhysAddr)
+        ensures
+            !self@.labels.vmcbs.contains(vmcb),
+            forall|a: PhysAddr|
+                vmcb <= a < vmcb + PAGE ==> !self@.labels.tables.contains(
+                    #[trigger] frame_number(a),
+                ),
+    {
+    }
+
+    /// Labels the page at `vmcb`, which holds no frame of hv's guests' tables, as a VMCB of hv's
+    /// guests (`Labels`), which an SVM guest may run on, though hv keeps writing it. While it's
+    /// one, hv's steps keep it from holding a frame of the tables (`State::hv_step`).
     pub(crate) proof fn claim(tracked &mut self, vmcb: PhysAddr)
         requires
             old(self).wf(),
             old(self)@.safe(),
+            forall|a: PhysAddr|
+                vmcb <= a < vmcb + PAGE ==> !old(self)@.labels.tables.contains(
+                    #[trigger] frame_number(a),
+                ),
         ensures
             final(self).wf(),
             final(self)@ == (State {
@@ -1910,6 +1932,52 @@ impl Hardware {
                 ..old(self)@
             }),
             final(self)@.safe(),
+    {
+        let ghost s = self.state;
+        self.state = State {
+            labels: Labels { vmcbs: s.labels.vmcbs.insert(vmcb), ..s.labels },
+            ..s
+        };
+        isolation::proofs::lemma_claim(s, vmcb);
+    }
+
+    /// Ends the label of the page at `vmcb` as a VMCB of hv's guests (`Labels`), as when the
+    /// control block that held it goes, and the page may then hold a frame of the tables.
+    pub(crate) proof fn unclaim(tracked &mut self, vmcb: PhysAddr)
+        requires
+            old(self).wf(),
+            old(self)@.safe(),
+        ensures
+            final(self).wf(),
+            final(self)@ == (State {
+                labels: Labels { vmcbs: old(self)@.labels.vmcbs.remove(vmcb), ..old(self)@.labels },
+                ..old(self)@
+            }),
+            final(self)@.safe(),
+    {
+        let ghost s = self.state;
+        self.state = State {
+            labels: Labels { vmcbs: s.labels.vmcbs.remove(vmcb), ..s.labels },
+            ..s
+        };
+        isolation::proofs::lemma_unclaim(s, vmcb);
+    }
+
+    /// Catches the token's state up with the hardware's, through the steps of the hardware's own,
+    /// and hv's without the token, since the token last changed (`State::environment_steps`), as
+    /// the wrappers of the VM instructions do before their own step. The labels in the state
+    /// that it catches up with are hv's, as of this step, for the trusted steps that read them
+    /// (`lease`, `unclaimed`, `avoids_tables`).
+    ///
+    /// Trusted: the hardware's state is one that such steps reach (docs/TRUSTED.md, "The
+    /// machine").
+    #[verifier::external_body]
+    pub(crate) proof fn sync(tracked &mut self)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            old(self)@.environment_steps(final(self)@),
     {
         unimplemented!()
     }

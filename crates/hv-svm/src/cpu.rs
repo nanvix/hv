@@ -8,9 +8,11 @@
 //! IA32_DEBUGCTL at 0; and keeping A20 masking off (`disable_a20_masking`). The processor also
 //! keeps the mitigations of speculative-execution attacks that hv's policy chose for it, from which
 //! it makes each run's `Switch` for the VMRUN trampoline, and its guest ASIDs (`asid`), with the
-//! cell through which hv's NMI handler asks it for a flush of every ASID.
+//! cell through which hv's NMI handler asks it for a flush of every ASID. It executes CLGI, VMSAVE,
+//! and VMRUN through its hold on the hardware (hv-intrinsics' `machine::Core`), with the hardware's
+//! receipt for its host save area and the claim on its host VMCB.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_guest::regs::Features;
 #[cfg(verus_keep_ghost)]
@@ -19,13 +21,18 @@ use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_intrinsics::cpu::cpuid;
+use hv_intrinsics::hardware::SvmControls;
+use hv_intrinsics::hardware::machine::{Claim, Core, Receipt};
+#[cfg(verus_only)]
+use hv_intrinsics::hardware::{PAGE, Purpose, physical};
 use hv_intrinsics::msr;
-use hv_intrinsics::svm::{Switch, clgi};
+use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch};
 use hv_virt::flush::{Flush, Refreshed};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::held::Held;
 use vstd::prelude::*;
+use vstd::raw_ptr::PointsToRaw;
 
 #[cfg(verus_only)]
 use crate::asid::Slot;
@@ -115,14 +122,30 @@ pub ghost struct Setting {
     pub times: nat,
 }
 
-/// A processor with SVM enabled: its capabilities, the physical address of its host save area,
-/// the mitigations around its guest runs, none until hv's policy chooses them, its guest ASIDs,
-/// the cell in which hv's NMI handler asks it for a flush of every ASID (`take_flush_request`),
-/// whether VM_CR.R_INIT read back set (`r_init`), and its record of the runs of guests that it made,
-/// to which each VMRUN itself adds its own (`Block::run_raw`).
+/// A processor with SVM enabled: its hold on the hardware, its capabilities, the physical address
+/// of its host save area, with the hardware's receipt for it, and of its host VMCB, with the claim
+/// on it, the mitigations around its guest runs, none until hv's policy chooses them, its guest
+/// ASIDs, the cell in which hv's NMI handler asks it for a flush of every ASID
+/// (`take_flush_request`), whether VM_CR.R_INIT read back set (`r_init`), and its record of the
+/// runs of guests that it made, to which each VMRUN itself adds its own (`Block::run_raw`).
 pub struct Cpu {
+    /// The processor's hold on the hardware (hv-intrinsics' `machine::Core`), through which it
+    /// executes CLGI, VMSAVE, and VMRUN.
+    // Private, as the receipt, the host VMCB, and the claim are, so that only this module's
+    // methods execute those instructions.
+    core: Core,
     pub(crate) caps: Caps,
     pub(crate) hsave: u64,
+    /// The hardware's receipt for the host save area at `hsave`, which `enable` gave it.
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    hsave_receipt: Tracked<Receipt>,
+    /// The physical address of the processor's host VMCB, in which `save_host` stores hv's state.
+    host: u64,
+    /// The claim on the host VMCB.
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    host_claim: Tracked<Claim>,
     // Private, as its count is, so that nothing outside this module changes either without
     // `set_mitigations`.
     mitigations: Mitigations,
@@ -239,12 +262,17 @@ pub tracked struct Vmrun {
 impl Cpu {
     /// The processor's guest ASIDs are always usable (`Pool::wf`), and ones that it has. And hv wrote
     /// the IA32_SPEC_CTRL that its mitigations have, if any, to the MSR (`set_mitigations`), and 0 to
-    /// IA32_DEBUGCTL (`enable`).
+    /// IA32_DEBUGCTL (`enable`). The hardware owns a page at `hsave` for a host save area, and the
+    /// claim is on the host VMCB.
     #[verifier::type_invariant]
     pub closed spec fn inv(&self) -> bool {
         &&& self.asids.wf() && self.asids.spec_last() < self.caps@.nasid
         &&& spec::wrote(self.written@, self.mitigations.spec_ctrl)
         &&& spec::cleared(self.debugctl@)
+        &&& self.hsave_receipt@.base() == self.hsave
+        &&& self.hsave_receipt@.region().purpose == Purpose::HostSave
+        &&& self.hsave_receipt@.region().size >= PAGE
+        &&& self.host_claim@.vmcb() == self.host
     }
 
     /// WRMSR's record of `set_mitigations`' last write of IA32_SPEC_CTRL on the processor, in
@@ -256,6 +284,11 @@ impl Cpu {
     /// WRMSR's record of `enable`'s write of IA32_DEBUGCTL on the processor, in specifications.
     pub closed spec fn spec_debugctl(&self) -> msr::Written {
         self.debugctl@
+    }
+
+    /// The processor's hold on the hardware, in specifications.
+    pub closed spec fn spec_core(&self) -> Core {
+        self.core
     }
 
     /// The processor's SVM capabilities, in specifications.
@@ -298,10 +331,12 @@ impl Cpu {
         self.runs@
     }
 
-    /// The processor is as `old` was, but for the runs that it has made since (`spec_runs`): the same
-    /// cell for its flush requests among the rest, in which hv's NMI handler may ask at any time.
+    /// The processor is as `old` was, but for the runs that it has made since (`spec_runs`), and for
+    /// its hold on the hardware, which is still this processor's: the same cell for its flush
+    /// requests among the rest, in which hv's NMI handler may ask at any time.
     pub closed spec fn ran_since(&self, old: &Cpu) -> bool {
-        *self == (Cpu { runs: self.runs, ..*old })
+        &&& *self == (Cpu { runs: self.runs, core: self.core, ..*old })
+        &&& self.core.cpu() == old.core.cpu()
     }
 
     /// What `ran_since` says of what hv's contracts read of a processor.
@@ -392,14 +427,87 @@ impl Cpu {
         self.times_set = Ghost(self.times_set@ + 1);
     }
 
+    /// Stores hv's state that VMLOAD loads in the processor's host VMCB (VMSAVE), from which the
+    /// trampoline loads it back after each #VMEXIT (`Block::run_raw`).
+    ///
+    /// # Safety
+    ///
+    /// `Core::vmsave`'s conditions: this processor runs it, so it has SVM enabled (`enable`).
+    pub unsafe fn save_host(&self)
+        no_unwind
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        // SAFETY: the caller's, and the host VMCB is a 4-KByte-aligned page of hv's that only this
+        // processor uses, as `enable`'s caller guaranteed.
+        unsafe { self.core.vmsave(self.host, Tracked(self.host_claim.borrow())) };
+    }
+
+    /// Runs the guest of the VMCB at physical address `vmcb`, one of hv's VMCBs as `claim` says,
+    /// whose controls are `controls`, through the trampoline (`Core::vmrun_guest`), with the
+    /// processor's host save area, and hv's state loaded back from its host VMCB after the exit.
+    /// Only the files that docs/TRUSTED.md lists may use its name ("Restricted names"): hv's run
+    /// path (`Block::run_raw`), which adds the guest's run to the processor's runs itself, and
+    /// hv's SVM guest test.
+    ///
+    /// # Safety
+    ///
+    /// As for `Core::vmrun_guest`: the VMCB's controls are `controls`, hv keeps the tables at their
+    /// nested root as one of its guests', and `hardware::vmrun_guest`'s conditions hold, but for
+    /// VM_HSAVE_PA and the host VMCB, which this `Cpu` keeps. This processor runs it, so
+    /// VM_HSAVE_PA holds its host save area's address (`enable`), and its host VMCB holds hv's
+    /// state as `save_host` stored it on this processor, which nothing else writes.
+    #[allow(clippy::too_many_arguments, reason = "VMRUN's operands, and the claim and controls")]
+    pub unsafe fn vmrun_guest(
+        &mut self,
+        gprs: &mut Gprs,
+        vmcb: u64,
+        gate: Option<&AtomicU32>,
+        switch: &mut Switch,
+        kick: Option<&Kick<'_>>,
+        Tracked(claim): Tracked<&Claim>,
+        Ghost(controls): Ghost<SvmControls>,
+    ) -> (e: Entry)
+        requires
+            claim.vmcb() == vmcb,
+            controls.nested,
+            controls.asid != 0,
+        ensures
+            final(self).ran_since(old(self)),
+            final(self).spec_runs() == old(self).spec_runs(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let host = self.host;
+        // SAFETY: the caller's. VM_HSAVE_PA holds the receipt's base, the host save area's
+        // address, which `enable` wrote to it, and the host VMCB is the one at `host`.
+        unsafe {
+            self.core.vmrun_guest(
+                gprs,
+                vmcb,
+                host,
+                gate,
+                switch,
+                kick,
+                Tracked(claim),
+                Ghost(controls),
+                Tracked(self.hsave_receipt.borrow()),
+            )
+        }
+    }
+
     /// Holds NMIs, interrupts, INIT, and SMIs back until the VMRUN (CLGI), once its check has come,
     /// `check`, and returns the VMRUN's permit. An NMI that comes before it may store a flush
     /// request, which the take then sees; one that comes after it waits.
     ///
     /// # Safety
     ///
-    /// `svm::clgi`'s conditions: the processor has SVM enabled (`enable`), and the caller reaches the
-    /// trampoline's VMRUN on every path from here, without waiting on anything.
+    /// `Core::clgi`'s conditions: the processor, which runs this, has SVM enabled (`enable`), and
+    /// the caller reaches the trampoline's VMRUN on every path from here, without waiting on
+    /// anything.
     pub unsafe fn hold_events<'a>(&self, Tracked(check): Tracked<Refreshed<'a>>) -> (permit:
         Tracked<Permit<'a>>)
         requires
@@ -411,7 +519,7 @@ impl Cpu {
             permit@.given() is None,
     {
         // SAFETY: the caller's.
-        unsafe { clgi() };
+        unsafe { self.core.clgi() };
         Tracked(
             Permit { check, cpu: self.asids.spec_cpu(), taken: false, given: None, fresh: false },
         )
@@ -828,10 +936,14 @@ fn check_r_init(vm_cr: u64, cpuid_1_ecx: u32) -> (r: Result<bool, Unusable>)
     Ok(set)
 }
 
-/// Enables SVM on this processor, with its host save area at physical address `hsave`: discovers
-/// its capabilities, sets VM_CR.R_INIT, keeping VM_CR's other bits, sets EFER.SVME, keeping EFER's
-/// other bits, points VM_HSAVE_PA at the area, which VM_HSAVE_PA takes
-/// (`svm::enable::hsave_pa_ok`), and clears IA32_DEBUGCTL. hv keeps that MSR at 0 from then on,
+/// Enables SVM on this processor, whose hold on the hardware is `core`, with its host save area at
+/// physical address `hsave`, which `area` covers, and its host VMCB at physical address `host`:
+/// discovers its capabilities, sets VM_CR.R_INIT, keeping VM_CR's other bits, sets EFER.SVME,
+/// keeping EFER's other bits, gives the area to the hardware for a host save area
+/// (`Handle::give`), points VM_HSAVE_PA at it, which VM_HSAVE_PA takes
+/// (`svm::enable::hsave_pa_ok`), and clears IA32_DEBUGCTL. It claims the host VMCB
+/// (`Handle::claim`), and the processor then keeps the hold, the receipt for the area, and the
+/// claim. Where it can't enable SVM, it gives the hold back. hv keeps that MSR at 0 from then on,
 /// since a run whose `Switch` doesn't move it runs the guest with hv's value: an armed single step
 /// needs BTF clear, and no guest's branches may be recorded (LBR). Only the trampoline writes the
 /// MSR afterwards, and it puts 0 back. R_INIT is set before the processor can run a guest: from
@@ -847,16 +959,26 @@ fn check_r_init(vm_cr: u64, cpuid_1_ecx: u32) -> (r: Result<bool, Unusable>)
 ///
 /// # Safety
 ///
-/// The processor runs at CPL 0 in 64-bit mode, and `hsave` is the physical address of a host save
-/// area that only this processor uses, from now on. No other processor's ASIDs are CPU `index`'s,
-/// and `flush_request` is this processor's own cell. The processor runs on hv's IDT, which handles
-/// #SX, and whose #GP handler resumes at hv-intrinsics' fixups.
-pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool) -> (r: Result<
-    Cpu,
-    Unusable,
->)
+/// The processor runs at CPL 0 in 64-bit mode, and `core` is its hold. `hsave` is the physical
+/// address of a host save area that only this processor uses, from now on, and `host` the
+/// 4-KByte-aligned physical address of a host VMCB of hv's that only this processor uses, which
+/// holds none of hv's guests' tables, and never will (`Handle::claim`). No other processor's ASIDs
+/// are CPU `index`'s, and `flush_request` is this processor's own cell. The processor runs on hv's
+/// IDT, which handles #SX, and whose #GP handler resumes at hv-intrinsics' fixups.
+pub unsafe fn enable(
+    core: Core,
+    hsave: u64,
+    Tracked(area): Tracked<PointsToRaw>,
+    host: u64,
+    index: u32,
+    flush_request: &'static AtomicBool,
+) -> (r: Result<Cpu, (Unusable, Core)>)
+    requires
+        area.is_range(hsave as int, PAGE as int),
+        area.provenance() == physical(),
     ensures
         r matches Ok(cpu) ==> {
+            &&& cpu.spec_core() == core
             &&& cpu.spec_hsave() == hsave
             &&& hv_hwspec::svm::enable::hsave_pa_ok(cpu.spec_caps()@, hsave)
             &&& cpu.spec_asids().spec_cpu() == index
@@ -864,28 +986,39 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             &&& cpu.spec_runs() == Seq::<Run>::empty()
             &&& spec::cleared(cpu.spec_debugctl())
         },
+        r matches Err((_, back)) ==> back == core,
 {
     // SAFETY: the caller guarantees that the processor runs on hv's IDT.
     let facts = unsafe { read_raw() };
     let caps = match discover(&facts) {
         Ok(caps) => caps,
-        Err(missing) => return Err(Unusable::Missing(missing)),
+        Err(missing) => return Err((Unusable::Missing(missing), core)),
     };
     if hsave & 0xfff != 0 || hsave >> caps.svm().phys_width != 0 {
-        Err(Unusable::HostSave)
+        Err((Unusable::HostSave, core))
     } else {
         // SAFETY: discovery found SVM enumerated, and the caller guarantees that the IDT handles
         // #SX.
         let vm_cr = unsafe { set_r_init() };
-        let r_init = check_r_init(vm_cr, facts.cpuid_1_ecx)?;
+        let r_init = match check_r_init(vm_cr, facts.cpuid_1_ecx) {
+            Ok(r_init) => r_init,
+            Err(unusable) => return Err((unusable, core)),
+        };
         // SAFETY: EFER exists on every processor with long mode. Discovery found SVMDIS clear and
         // SVM enumerated, so the write takes SVME (`svm::enable::svme_settable`), which enables the
         // SVM instructions and changes none of hv's running state; the other bits keep their
         // values.
         unsafe { msr::write(EFER, msr::read(EFER) | SVME) };
+        let handle = core.handle();
+        let hsave_receipt = handle.give(
+            Tracked(area),
+            Ghost(hsave),
+            Ghost(Purpose::HostSave),
+            Ghost(PAGE as nat),
+        );
         // SAFETY: VM_HSAVE_PA exists where SVM does, and takes `hsave`, which is aligned and below
         // the maximum physical address; the caller guarantees that its frame is this processor's
-        // own.
+        // own, which the hardware now owns.
         unsafe { msr::write(VM_HSAVE_PA, hsave) };
         // SAFETY: IA32_DEBUGCTL exists on every AMD64 processor (§13.1.1.6), and 0 only turns its
         // branch tracing and recording off, which hv doesn't use.
@@ -899,10 +1032,15 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             verw_selector: 0,
         };
         let asids = Pool::new(index, caps.svm().nasid - 1);
+        let host_claim = handle.claim(Ghost(host));
         Ok(
             Cpu {
+                core,
                 caps,
                 hsave,
+                hsave_receipt,
+                host,
+                host_claim,
                 mitigations,
                 times_set: Ghost(0),
                 written: Tracked(None),

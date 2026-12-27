@@ -14,6 +14,7 @@ use super::complete;
 use crate::block::{Block, GuestBits};
 use crate::exits::Handled;
 use crate::filter::{DEBUGCTL, EFER, EferExits, Filter, Kept, Maps};
+use crate::fixtures::handle;
 use crate::vmcb::Vmcb;
 
 /// EFER's SCE (bit 0), LME (8), LMA (10), and NXE (11): what the tests' VPs may set, and the EFER
@@ -41,6 +42,7 @@ fn block(kept: Kept, efer: u64, child: bool) -> Block {
         page as u64,
         page,
         Tracked::assume_new(),
+        handle(),
         &filter,
         child,
         false,

@@ -23,7 +23,6 @@ use core::sync::atomic::AtomicU32;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::exit::{VMEXIT_INVALID, VMEXIT_SHUTDOWN, save_defined};
-use hv_intrinsics::hardware::legacy::vmrun_guest;
 use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch};
 #[cfg(verus_keep_ghost)]
 use hv_virt::block::ControlBlock;
@@ -104,7 +103,7 @@ pub tracked struct Prepared<'a> {
 
 impl Block {
     /// Executes VMRUN for the block's guest on this processor, through hv-intrinsics' trampoline
-    /// (`hardware::vmrun_guest`), unless `gate` holds a value other than 0, with the mitigations
+    /// (`Cpu::vmrun_guest`), unless `gate` holds a value other than 0, with the mitigations
     /// that `switch` turns on, and kicking this processor itself with `kick`, and returns at the
     /// guest's next #VMEXIT (§15.5, §15.6). The VMCB then holds what `spec::run_frame` allows, and
     /// nothing else of the block changes. The guest's general registers but RAX and RSP, which the
@@ -140,16 +139,13 @@ impl Block {
     ///
     /// # Safety
     ///
-    /// As `vmrun_guest`'s, for the block's VMCB at its physical address, with `host` this
-    /// processor's host VMCB. `debug` is this processor's.
-    #[verifier::external_body]
-    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    /// As `Cpu::vmrun_guest`'s, for the block's VMCB at its physical address, with the controls
+    /// that the block holds there. `debug` is this processor's.
     #[allow(clippy::too_many_arguments, reason = "the VMRUN's, its registers, and what it uses up")]
     unsafe fn run_raw(
         &mut self,
         gprs: &mut Gprs,
         debug: &mut DebugRegs,
-        host: u64,
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         kick: Option<&Kick<'_>>,
@@ -217,9 +213,125 @@ impl Block {
             spec::switch_kept(*old(switch), *final(switch)),
             final(cpu).ran_since(old(cpu)),
     {
-        // SAFETY: the caller's, for the block's VMCB at its physical address.
-        let e = unsafe { vmrun_guest(gprs, self.pa, host, gate, switch, kick) };
-        (e, Tracked::assume_new())
+        proof {
+            use_type_invariant(&*self);
+            proofs::lemma_prepared_controls(prepared, *cpu, *self, *switch);
+        }
+        let ghost (g0, s0, c0) = (*gprs, *switch, *cpu);
+        // SAFETY: the caller's, for the block's VMCB at its physical address, which the block's
+        // claim is on. VMRUN reads in that VMCB the controls that `spec::controls` reads in the
+        // value that the block's permission holds, which is the VMCB's.
+        let e = unsafe {
+            cpu.vmrun_guest(
+                gprs,
+                self.pa,
+                gate,
+                switch,
+                kick,
+                Tracked(self.claim.borrow()),
+                Ghost(spec::controls(self.page()@)),
+            )
+        };
+        let ran = self.after_vmrun(
+            gprs,
+            debug,
+            switch,
+            cpu,
+            e,
+            Ghost(g0),
+            Ghost(s0),
+            Ghost(c0),
+            Tracked(prepared),
+            held,
+        );
+        (e, ran)
+    }
+
+    /// What the VMRUN that `run_raw` just executed through `Cpu::vmrun_guest`, which ended in `e`,
+    /// left of the block, of `gprs` and `debug`, of `switch`, and of this processor, `cpu`, as
+    /// `run_raw` describes it: `g0`, `s0`, and `c0` are `gprs`, `switch`, and `cpu` before it, and
+    /// `prepared` is what it used up. hv-intrinsics' machine says nothing of these, as the VMRUN
+    /// leaves them, so this states it: it touches no hardware, and it gives back the VMRUN's
+    /// record, which verified code can't make.
+    #[verifier::external_body]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    #[allow(clippy::too_many_arguments, reason = "what the VMRUN left, and what it found")]
+    fn after_vmrun(
+        &mut self,
+        gprs: &Gprs,
+        debug: &mut DebugRegs,
+        switch: &Switch,
+        cpu: &mut Cpu,
+        e: Entry,
+        Ghost(g0): Ghost<Gprs>,
+        Ghost(s0): Ghost<Switch>,
+        Ghost(c0): Ghost<Cpu>,
+        Tracked(prepared): Tracked<Prepared<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> (r: Tracked<Option<Vmrun>>)
+        requires
+            prepared.of(c0, *old(self), s0),
+            old(cpu).ran_since(&c0),
+            old(cpu).spec_runs() == c0.spec_runs(),
+        ensures
+            *final(self) == (Block { perm: final(self).perm, ..*old(self) }),
+            final(self).perm@.ptr() == old(self).perm@.ptr(),
+            final(self).perm@.is_init(),
+            regs::passed_on(r@, old(held)@, final(held)@),
+            e is Gated ==> {
+                &&& final(self).page() == old(self).page()
+                &&& final(cpu).spec_runs() == c0.spec_runs()
+                &&& r@ is None
+            },
+            e is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
+            e is Exited ==> (r@ matches Some(v) && {
+                &&& v.cpu() == prepared.permit.cpu()
+                &&& prepared.permit.given() == Some(v.with())
+                &&& v.code() == final(self).page().control.exit_code
+                &&& v.info2() == final(self).page().control.exit_info2
+                &&& v.guest() == prepared.taken.guest()
+                &&& final(cpu).spec_runs() == if v.code() == VMEXIT_INVALID {
+                    c0.spec_runs()
+                } else {
+                    c0.spec_runs().push(regs::run_of(v))
+                }
+                &&& v.code() != VMEXIT_INVALID ==> regs::unwritten(*old(self), v)
+                &&& v.code() != VMEXIT_INVALID ==> regs::found(
+                    c0.spec_caps()@,
+                    old(self).page()@,
+                    g0.regs@,
+                    old(debug).held(),
+                    s0,
+                    v.found(),
+                )
+                &&& save_defined(v.code()) ==> regs::left(
+                    c0.spec_caps()@,
+                    old(self).page()@,
+                    final(self).page()@,
+                    gprs.regs@,
+                    final(debug).held(),
+                    *switch,
+                    v.left(),
+                )
+                &&& v.given() == regs::passed(
+                    c0.spec_caps()@,
+                    old(self).page()@,
+                    g0.regs@,
+                    old(debug).held(),
+                    s0,
+                )
+                &&& v.taken() == regs::passed(
+                    c0.spec_caps()@,
+                    final(self).page()@,
+                    gprs.regs@,
+                    final(debug).held(),
+                    *switch,
+                )
+            }),
+            spec::switch_kept(s0, *switch),
+            final(cpu).ran_since(&c0),
+    {
+        Tracked::assume_new()
     }
 
     /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes,
@@ -249,12 +361,11 @@ impl Block {
     ///
     /// # Safety
     ///
-    /// As `vmrun_guest`'s, for the block's VMCB at its physical address, with `host` this
-    /// processor's host VMCB.
+    /// As `Cpu::vmrun_guest`'s, for the block's VMCB at its physical address, with the controls
+    /// that the block holds there.
     #[allow(clippy::too_many_arguments, reason = "the VMRUN's, what it uses up, and the processor's token")]
     pub(crate) unsafe fn run(
         &mut self,
-        host: u64,
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         kick: Option<&Kick<'_>>,
@@ -320,7 +431,7 @@ impl Block {
         debug.load(&self.dr);
         // SAFETY: the caller's. `debug` is this processor's, as above.
         let (e, ran) = unsafe {
-            self.run_loaded(&mut debug, host, gate, switch, kick, cpu, Tracked(prepared), held)
+            self.run_loaded(&mut debug, gate, switch, kick, cpu, Tracked(prepared), held)
         };
         proof {
             if e is Exited {
@@ -344,7 +455,6 @@ impl Block {
     unsafe fn run_loaded(
         &mut self,
         debug: &mut DebugRegs,
-        host: u64,
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         kick: Option<&Kick<'_>>,
@@ -400,7 +510,7 @@ impl Block {
         let mut gprs = Gprs { regs: self.gprs };
         // SAFETY: the caller's.
         let (e, ran) = unsafe {
-            self.run_raw(&mut gprs, debug, host, gate, switch, kick, cpu, Tracked(prepared), held)
+            self.run_raw(&mut gprs, debug, gate, switch, kick, cpu, Tracked(prepared), held)
         };
         proof {
             let v = ran@;
