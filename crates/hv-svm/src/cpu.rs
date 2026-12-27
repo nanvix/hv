@@ -330,10 +330,12 @@ impl Cpu {
         self.runs@
     }
 
-    /// The processor is as `old` was, but for the runs that it has made since (`spec_runs`): the same
-    /// cell for its flush requests among the rest, in which hv's NMI handler may ask at any time.
+    /// The processor is as `old` was, but for the runs that it has made since (`spec_runs`), and for
+    /// its hold on the hardware, which is still this processor's: the same cell for its flush
+    /// requests among the rest, in which hv's NMI handler may ask at any time.
     pub closed spec fn ran_since(&self, old: &Cpu) -> bool {
-        *self == (Cpu { runs: self.runs, ..*old })
+        &&& *self == (Cpu { runs: self.runs, core: self.core, ..*old })
+        &&& self.core.cpu() == old.core.cpu()
     }
 
     /// What `ran_since` says of what hv's contracts read of a processor.
