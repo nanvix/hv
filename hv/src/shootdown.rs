@@ -35,12 +35,12 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use hv_intrinsics::vmx::{InveptType, invept};
+use hv_intrinsics::vmx::{InveptType, VmFail};
 use hv_shootdown::cpu::{Dispatcher, Tlb};
 use hv_shootdown::partition::{Kick, Purge};
 use hv_virt::flush::{CheckSlot, Loan, Refreshed};
 use hv_vp::shootdown::{self as protocol, Cpus, Shared, Table};
-use vstd::prelude::Tracked;
+use vstd::prelude::{Ghost, Tracked};
 
 use crate::log::error;
 use crate::percpu::{self, MAX_CPUS, PerCpu};
@@ -385,4 +385,13 @@ const EPT_POINTER_LOW: u64 = 0x1e;
 /// A.10, `hv_vmx::caps::discover`).
 pub(crate) fn invept_root(root: u64) -> bool {
     root & 0xfff == 0 && invept(InveptType::SingleContext, root | EPT_POINTER_LOW).is_ok()
+}
+
+/// INVEPT of `kind`, with EPT pointer `eptp`, on the CPU that runs this, through hv's handle on the
+/// hardware, which needs no `Core`: it runs on the NMI path too, where the CPU's processor may be
+/// in use.
+fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail> {
+    // Trusted premise (`Handle::invept`): the ghost CPU is the one that runs this
+    // (docs/TRUSTED.md, "The machine").
+    percpu::handle().invept(kind, eptp, Ghost::assume_new())
 }

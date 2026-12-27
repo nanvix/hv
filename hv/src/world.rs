@@ -34,6 +34,7 @@ use hv_vmx::block::Block;
 use hv_vmx::caps::{Caps, discover};
 use hv_vmx::cpu::{Region, copy_host, read_raw};
 use hv_vmx::filter::{Bitmaps, Filter};
+use hv_vmx::vmcs::VmcsRegion;
 use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::slot::MAX_CPUS;
 use hv_vp::directory::{Directory, MAX_PARTITIONS, Records};
@@ -199,7 +200,8 @@ static mut BITMAPS: Bitmaps = Bitmaps {
 };
 
 /// VMX's `Backend::fresh`: a new control block for a child's VP in the frame at physical address
-/// `region`, from what the children's blocks share (`parts`).
+/// `region`, which it gives the hardware as the block's VMCS region, from what the children's
+/// blocks share (`parts`).
 ///
 /// # Safety
 ///
@@ -212,16 +214,21 @@ pub(crate) unsafe fn vmx_fresh(parts: &Children, region: u64) -> Block {
         vmcs.write(Region([0; 1024]));
         (*vmcs).0[0] = parts.caps.revision();
     }
-    // SAFETY: the region starts with the revision identifier, and no other block uses it.
-    unsafe {
-        Block::new(
-            &parts.caps,
-            copy_host(&parts.host),
-            region,
-            &parts.filter,
-            true,
-        )
-    }
+    // SAFETY: the frame is hv's, and starts with the revision identifier, and the caller took it
+    // from hv's pool for the block, which alone uses it from now on. Trusted premise
+    // (`Handle::give`, through `VmcsRegion::new`): the permission covers the frame's 4 KiB at
+    // `region`, with the provenance of physical addresses, and nothing else uses the frame while
+    // the hardware owns it. Not yet so: the pool takes the frame back when the VP goes, and may
+    // hand it out again, before anything takes the region back from the hardware
+    // (`Block::retire`).
+    let region = unsafe { VmcsRegion::new(&percpu::handle(), region, Tracked::assume_new()) };
+    Block::new(
+        &parts.caps,
+        copy_host(&parts.host),
+        region,
+        &parts.filter,
+        true,
+    )
 }
 
 /// VMX's `Backend::forced`.
