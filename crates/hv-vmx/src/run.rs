@@ -30,7 +30,12 @@ use hv_hwspec::regs::Reg;
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
-use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
+#[cfg(verus_keep_ghost)]
+use hv_intrinsics::hardware::machine::entry_ready;
+use hv_intrinsics::hardware::machine::Core;
+#[cfg(verus_keep_ghost)]
+use hv_intrinsics::vmx;
+use hv_intrinsics::vmx::{Entry, Gprs, Switch, VmFail};
 use hv_intrinsics::{cr, dr, hardware};
 #[cfg(verus_keep_ghost)]
 use hv_virt::block::spec::IA32_XSS;
@@ -41,6 +46,7 @@ use hv_virt::held::keeps;
 use vstd::prelude::*;
 
 use crate::caps::Caps;
+use crate::cpu::Hold;
 use crate::filter::Filter;
 #[cfg(verus_keep_ghost)]
 use crate::vmcs::spec::ept_pointer;
@@ -108,6 +114,16 @@ impl RegFile for CpuRegFile {
         self.runs@
     }
 
+    type Hold = Hold;
+
+    closed spec fn ready(hold: &Hold) -> bool {
+        entry_ready(hold.core.written())
+    }
+
+    closed spec fn kept(old: &Hold, new: &Hold) -> bool {
+        new.index == old.index
+    }
+
     #[verifier::external_body]
     fn read(&mut self, r: Reg) -> u64 {
         match r {
@@ -129,6 +145,7 @@ impl RegFile for CpuRegFile {
     #[verifier::external_body]
     unsafe fn enter_checked(
         &mut self,
+        hold: &mut Hold,
         launched: bool,
         gprs: &mut Gprs,
         gate: Option<&AtomicU32>,
@@ -138,12 +155,13 @@ impl RegFile for CpuRegFile {
         Tracked(_prepared): Tracked<Prepared<'_>>,
         _held: &mut Tracked<Held>,
     ) -> (Result<Entry, VmFail>, Tracked<Option<Exited>>) {
-        // SAFETY: as the caller guarantees.
+        // SAFETY: as the caller guarantees, and the hold's VMCS holds the controls that the entry
+        // needs written, as the caller's `ready` says, which `Core`'s entries require.
         let e = unsafe {
             if launched {
-                hardware::legacy::vmresume(gprs, gate, switch)
+                hold.core.vmresume(gprs, gate, switch)
             } else {
-                hardware::legacy::vmlaunch(gprs, gate, switch)
+                hold.core.vmlaunch(gprs, gate, switch)
             }
         };
         (e, Tracked::assume_new())
@@ -184,15 +202,17 @@ pub open spec fn nmi_cut_short(info: u32) -> bool {
     info & 0x8000_0000 != 0 && (info >> 8) & 7 == 2
 }
 
-/// The VM-instruction error number of the current VMCS, after a VMfailValid (§33.4).
-pub fn instruction_error() -> Result<u64, VmFail> {
-    vmx::vmread(field::INSTRUCTION_ERROR)
+/// The VM-instruction error number of the current VMCS of the processor whose hold on the hardware
+/// is `core`, after a VMfailValid (§33.4).
+pub fn instruction_error(core: &Core) -> Result<u64, VmFail> {
+    core.vmread(field::INSTRUCTION_ERROR)
 }
 
-/// The VM-exit instruction information of the current VMCS (§30.2.5), which `run` doesn't read:
-/// only the log of an unsupported exit needs it (`processor::refused`).
-pub fn instruction_info() -> Result<u64, VmFail> {
-    vmx::vmread(field::EXIT_INSTRUCTION_INFO)
+/// The VM-exit instruction information of the current VMCS of the processor whose hold on the
+/// hardware is `core` (§30.2.5), which `run` doesn't read: only the log of an unsupported exit
+/// needs it (`processor::refused`).
+pub fn instruction_info(core: &Core) -> Result<u64, VmFail> {
+    core.vmread(field::EXIT_INSTRUCTION_INFO)
 }
 
 /// One VM entry as hv prepared it (`run`), which the entry uses up: the record of hv's writes to the
@@ -220,41 +240,47 @@ fn fields_written(c: &VmcsControls) -> (r: bool)
 #[cfg(feature = "test-child")]
 pub const SMOKE_HALT: u64 = 0x15a;
 
-/// Reads the field of the current VMCS whose encoding is `encoding`, as the last VM exit left it,
-/// which `x` says. Trusted (docs/TRUSTED.md).
+/// Reads the field of the current VMCS of the processor whose hold on the hardware is `core` whose
+/// encoding is `encoding`, as the last VM exit left it, which `x` says. Trusted (docs/TRUSTED.md).
 #[verifier::external_body]
-fn read_field(encoding: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<u64, VmFail>)
+fn read_field(core: &Core, encoding: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<
+    u64,
+    VmFail,
+>)
     ensures
         r matches Ok(v) ==> v == x.fields()[encoding] && vmx::gave(encoding, v),
 {
     // The child smoke test's builds only: no processor saves a halted child, whose HLT exits.
     #[cfg(feature = "test-child")]
-    if encoding == field::GUEST_ACTIVITY && vmx::vmread(field::GUEST_RIP) == Ok(SMOKE_HALT) {
+    if encoding == field::GUEST_ACTIVITY && core.vmread(field::GUEST_RIP) == Ok(SMOKE_HALT) {
         return Ok(1);
     }
-    vmx::vmread(encoding)
+    core.vmread(encoding)
 }
 
 /// Reads the field of 32 bits of the current VMCS whose encoding is `encoding` (`read_field`).
-fn read32(encoding: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<u32, VmFail>)
+fn read32(core: &Core, encoding: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<u32, VmFail>)
     ensures
         r matches Ok(v) ==> v == x.fields()[encoding] as u32 && spec::gave32(encoding, v),
 {
-    let v = read_field(encoding, Tracked(x))?;
+    let v = read_field(core, encoding, Tracked(x))?;
     Ok(v as u32)
 }
 
 /// Reads the field of 16 bits of the current VMCS whose encoding is `encoding` (`read_field`).
-fn read16(encoding: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<u16, VmFail>)
+fn read16(core: &Core, encoding: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<u16, VmFail>)
     ensures
         r matches Ok(v) ==> v == x.fields()[encoding] as u16 && spec::gave16(encoding, v),
 {
-    let v = read_field(encoding, Tracked(x))?;
+    let v = read_field(core, encoding, Tracked(x))?;
     Ok(v as u16)
 }
 
 /// Reads guest segment register `index`, in `field`'s order, from the current VMCS.
-fn read_segment(index: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<Segment, VmFail>)
+fn read_segment(core: &Core, index: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<
+    Segment,
+    VmFail,
+>)
     requires
         index < 8,
     ensures
@@ -262,17 +288,20 @@ fn read_segment(index: u32, Tracked(x): Tracked<&Exited>) -> (r: Result<Segment,
 {
     Ok(
         Segment {
-            selector: read16(field::GUEST_ES_SELECTOR + 2 * index, Tracked(x))?,
-            base: read_field(field::GUEST_ES_BASE + 2 * index, Tracked(x))?,
-            limit: read32(field::GUEST_ES_LIMIT + 2 * index, Tracked(x))?,
-            access_rights: read32(field::GUEST_ES_ACCESS_RIGHTS + 2 * index, Tracked(x))?,
+            selector: read16(core, field::GUEST_ES_SELECTOR + 2 * index, Tracked(x))?,
+            base: read_field(core, field::GUEST_ES_BASE + 2 * index, Tracked(x))?,
+            limit: read32(core, field::GUEST_ES_LIMIT + 2 * index, Tracked(x))?,
+            access_rights: read32(core, field::GUEST_ES_ACCESS_RIGHTS + 2 * index, Tracked(x))?,
         },
     )
 }
 
 /// Reads the guest state that a VM exit saved (§30.3) from the current VMCS into `v`, each field
 /// from its own (`spec::read_guest`), as the exit left it (`fields::read_from`).
-fn read_guest(v: &mut Vmcs, Tracked(x): Tracked<&Exited>) -> (r: Result<(), VmFail>)
+fn read_guest(core: &Core, v: &mut Vmcs, Tracked(x): Tracked<&Exited>) -> (r: Result<
+    (),
+    VmFail,
+>)
     ensures
         spec::kept(*old(v), *final(v)),
         *final(v) == (Vmcs { checked: final(v).checked, unchecked: final(v).unchecked, ..*old(v) }),
@@ -281,58 +310,58 @@ fn read_guest(v: &mut Vmcs, Tracked(x): Tracked<&Exited>) -> (r: Result<(), VmFa
     proof {
         reveal(spec::guest_read);
     }
-    v.checked.guest.cr0 = read_field(field::GUEST_CR0, Tracked(x))?;
-    v.checked.guest.cr3 = read_field(field::GUEST_CR3, Tracked(x))?;
-    v.checked.guest.cr4 = read_field(field::GUEST_CR4, Tracked(x))?;
-    v.checked.guest.dr7 = read_field(field::GUEST_DR7, Tracked(x))?;
-    v.unchecked.rsp = read_field(field::GUEST_RSP, Tracked(x))?;
-    v.checked.guest.rip = read_field(field::GUEST_RIP, Tracked(x))?;
-    v.checked.guest.rflags = read_field(field::GUEST_RFLAGS, Tracked(x))?;
-    v.checked.guest.es = read_segment(0, Tracked(x))?;
-    v.checked.guest.cs = read_segment(1, Tracked(x))?;
-    v.checked.guest.ss = read_segment(2, Tracked(x))?;
-    v.checked.guest.ds = read_segment(3, Tracked(x))?;
-    v.checked.guest.fs = read_segment(4, Tracked(x))?;
-    v.checked.guest.gs = read_segment(5, Tracked(x))?;
-    v.checked.guest.ldtr = read_segment(6, Tracked(x))?;
-    v.checked.guest.tr = read_segment(7, Tracked(x))?;
-    v.checked.guest.gdtr_base = read_field(field::GUEST_GDTR_BASE, Tracked(x))?;
-    v.checked.guest.gdtr_limit = read32(field::GUEST_GDTR_LIMIT, Tracked(x))?;
-    v.checked.guest.idtr_base = read_field(field::GUEST_IDTR_BASE, Tracked(x))?;
-    v.checked.guest.idtr_limit = read32(field::GUEST_IDTR_LIMIT, Tracked(x))?;
-    v.checked.guest.debugctl = read_field(field::GUEST_DEBUGCTL, Tracked(x))?;
-    v.unchecked.guest_sysenter_cs = read32(field::GUEST_SYSENTER_CS, Tracked(x))?;
-    v.checked.guest.sysenter_esp = read_field(field::GUEST_SYSENTER_ESP, Tracked(x))?;
-    v.checked.guest.sysenter_eip = read_field(field::GUEST_SYSENTER_EIP, Tracked(x))?;
-    v.checked.guest.pat = read_field(field::GUEST_PAT, Tracked(x))?;
-    v.checked.guest.efer = read_field(field::GUEST_EFER, Tracked(x))?;
-    v.checked.guest.activity = read32(field::GUEST_ACTIVITY, Tracked(x))?;
-    v.checked.guest.interruptibility = read32(field::GUEST_INTERRUPTIBILITY, Tracked(x))?;
-    v.checked.guest.pending_debug = read_field(field::GUEST_PENDING_DEBUG, Tracked(x))?;
-    v.checked.guest.pdpte0 = read_field(field::GUEST_PDPTE0, Tracked(x))?;
-    v.checked.guest.pdpte1 = read_field(field::GUEST_PDPTE1, Tracked(x))?;
-    v.checked.guest.pdpte2 = read_field(field::GUEST_PDPTE2, Tracked(x))?;
-    v.checked.guest.pdpte3 = read_field(field::GUEST_PDPTE3, Tracked(x))?;
+    v.checked.guest.cr0 = read_field(core, field::GUEST_CR0, Tracked(x))?;
+    v.checked.guest.cr3 = read_field(core, field::GUEST_CR3, Tracked(x))?;
+    v.checked.guest.cr4 = read_field(core, field::GUEST_CR4, Tracked(x))?;
+    v.checked.guest.dr7 = read_field(core, field::GUEST_DR7, Tracked(x))?;
+    v.unchecked.rsp = read_field(core, field::GUEST_RSP, Tracked(x))?;
+    v.checked.guest.rip = read_field(core, field::GUEST_RIP, Tracked(x))?;
+    v.checked.guest.rflags = read_field(core, field::GUEST_RFLAGS, Tracked(x))?;
+    v.checked.guest.es = read_segment(core, 0, Tracked(x))?;
+    v.checked.guest.cs = read_segment(core, 1, Tracked(x))?;
+    v.checked.guest.ss = read_segment(core, 2, Tracked(x))?;
+    v.checked.guest.ds = read_segment(core, 3, Tracked(x))?;
+    v.checked.guest.fs = read_segment(core, 4, Tracked(x))?;
+    v.checked.guest.gs = read_segment(core, 5, Tracked(x))?;
+    v.checked.guest.ldtr = read_segment(core, 6, Tracked(x))?;
+    v.checked.guest.tr = read_segment(core, 7, Tracked(x))?;
+    v.checked.guest.gdtr_base = read_field(core, field::GUEST_GDTR_BASE, Tracked(x))?;
+    v.checked.guest.gdtr_limit = read32(core, field::GUEST_GDTR_LIMIT, Tracked(x))?;
+    v.checked.guest.idtr_base = read_field(core, field::GUEST_IDTR_BASE, Tracked(x))?;
+    v.checked.guest.idtr_limit = read32(core, field::GUEST_IDTR_LIMIT, Tracked(x))?;
+    v.checked.guest.debugctl = read_field(core, field::GUEST_DEBUGCTL, Tracked(x))?;
+    v.unchecked.guest_sysenter_cs = read32(core, field::GUEST_SYSENTER_CS, Tracked(x))?;
+    v.checked.guest.sysenter_esp = read_field(core, field::GUEST_SYSENTER_ESP, Tracked(x))?;
+    v.checked.guest.sysenter_eip = read_field(core, field::GUEST_SYSENTER_EIP, Tracked(x))?;
+    v.checked.guest.pat = read_field(core, field::GUEST_PAT, Tracked(x))?;
+    v.checked.guest.efer = read_field(core, field::GUEST_EFER, Tracked(x))?;
+    v.checked.guest.activity = read32(core, field::GUEST_ACTIVITY, Tracked(x))?;
+    v.checked.guest.interruptibility = read32(core, field::GUEST_INTERRUPTIBILITY, Tracked(x))?;
+    v.checked.guest.pending_debug = read_field(core, field::GUEST_PENDING_DEBUG, Tracked(x))?;
+    v.checked.guest.pdpte0 = read_field(core, field::GUEST_PDPTE0, Tracked(x))?;
+    v.checked.guest.pdpte1 = read_field(core, field::GUEST_PDPTE1, Tracked(x))?;
+    v.checked.guest.pdpte2 = read_field(core, field::GUEST_PDPTE2, Tracked(x))?;
+    v.checked.guest.pdpte3 = read_field(core, field::GUEST_PDPTE3, Tracked(x))?;
     Ok(())
 }
 
 /// Reads what the last VM exit reported from the current VMCS, each field from its own
 /// (`spec::read`), as the exit left it (`spec::exit_in`).
-fn read_exit(Tracked(x): Tracked<&Exited>) -> (r: Result<Exit, VmFail>)
+fn read_exit(core: &Core, Tracked(x): Tracked<&Exited>) -> (r: Result<Exit, VmFail>)
     ensures
         r matches Ok(e) ==> spec::read(e) && e == spec::exit_in(x.fields()),
 {
     Ok(
         Exit {
-            reason: read32(field::EXIT_REASON, Tracked(x))?,
-            qualification: read_field(field::EXIT_QUALIFICATION, Tracked(x))?,
-            instruction_length: read32(field::EXIT_INSTRUCTION_LENGTH, Tracked(x))?,
-            interruption_info: read32(field::EXIT_INTERRUPTION_INFO, Tracked(x))?,
-            interruption_error_code: read32(field::EXIT_INTERRUPTION_ERROR_CODE, Tracked(x))?,
-            idt_vectoring_info: read32(field::IDT_VECTORING_INFO, Tracked(x))?,
-            idt_vectoring_error_code: read32(field::IDT_VECTORING_ERROR_CODE, Tracked(x))?,
-            guest_physical: read_field(field::GUEST_PHYSICAL_ADDRESS, Tracked(x))?,
-            guest_linear: read_field(field::GUEST_LINEAR_ADDRESS, Tracked(x))?,
+            reason: read32(core, field::EXIT_REASON, Tracked(x))?,
+            qualification: read_field(core, field::EXIT_QUALIFICATION, Tracked(x))?,
+            instruction_length: read32(core, field::EXIT_INSTRUCTION_LENGTH, Tracked(x))?,
+            interruption_info: read32(core, field::EXIT_INTERRUPTION_INFO, Tracked(x))?,
+            interruption_error_code: read32(core, field::EXIT_INTERRUPTION_ERROR_CODE, Tracked(x))?,
+            idt_vectoring_info: read32(core, field::IDT_VECTORING_INFO, Tracked(x))?,
+            idt_vectoring_error_code: read32(core, field::IDT_VECTORING_ERROR_CODE, Tracked(x))?,
+            guest_physical: read_field(core, field::GUEST_PHYSICAL_ADDRESS, Tracked(x))?,
+            guest_linear: read_field(core, field::GUEST_LINEAR_ADDRESS, Tracked(x))?,
         },
     )
 }
@@ -402,6 +431,9 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// loads the ones that hv set since the root last ran, after the root's own come back from a
 /// child's (module docs). A gated entry leaves the soft registers in `vmcs` as they were.
 ///
+/// The VMX instructions go through `hold`, the processor's hold on the hardware, which keeps hv's
+/// index of the processor.
+///
 /// `check` is the CPU's check that what it caches under the root that the shadow's EPT pointer
 /// names is current (T4). A run uses it up, whether or not the guest ran. `held` says what the
 /// processor holds in the registers that hv switches itself, which the guest finds, and then what
@@ -418,6 +450,7 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 #[allow(clippy::too_many_arguments, reason = "the entry's, what it uses up, and the processor's token")]
 pub unsafe fn run(
     caps: &Caps,
+    hold: &mut Hold,
     vmcs: &mut Vmcs,
     filter: &Filter,
     gate: Option<&AtomicU32>,
@@ -430,6 +463,7 @@ pub unsafe fn run(
     requires
         old(vmcs).checked.controls.eptp == ept_pointer(check.root()),
     ensures
+        final(hold).spec_index() == old(hold).spec_index(),
         spec::kept(*old(vmcs), *final(vmcs)),
         r is Ok ==> hv_hwspec::vmx::entry::vm_entry_checks_pass(
             caps@,
@@ -502,7 +536,7 @@ pub unsafe fn run(
     // SAFETY: the caller guarantees that the VMCS is current, returns its exits to hv, and confines
     // the guest; the check above guarantees that the entry passes the modeled checks.
     let (entered, Tracked(exited)) = unsafe {
-        let written = match write_fields(vmcs, Tracked(check)) {
+        let written = match write_fields(hold, vmcs, Tracked(check)) {
             Ok(written) => written,
             Err(failed) => return Err(NotRun::Failed(failed)),
         };
@@ -517,7 +551,7 @@ pub unsafe fn run(
         proof {
             proofs::lemma_prepared(prepared);
         }
-        soft.enter_checked(vmcs, child, gate, switch, caps, filter, Tracked(prepared), held)
+        soft.enter_checked(hold, vmcs, child, gate, switch, caps, filter, Tracked(prepared), held)
     };
     match entered {
         Ok(Entry::Exited) => {},
@@ -525,14 +559,14 @@ pub unsafe fn run(
         Err(failed) => return Err(NotRun::Failed(failed)),
     }
     let tracked x = exited.tracked_unwrap();
-    let exit = match read_exit(Tracked(&x)) {
+    let exit = match read_exit(&hold.core, Tracked(&x)) {
         Ok(exit) => exit,
         Err(failed) => return Err(NotRun::Failed(failed)),
     };
     if exit.reason & 0x8000_0000 == 0 {
         vmcs.launched = true;
     }
-    if let Err(failed) = read_guest(vmcs, Tracked(&x)) {
+    if let Err(failed) = read_guest(&hold.core, vmcs, Tracked(&x)) {
         return Err(NotRun::Failed(failed));
     }
     let ghost read = *vmcs;

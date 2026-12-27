@@ -63,7 +63,7 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
         } else {
             old.reg_view(k)
         }
-    &&& new.vmcs.region == old.vmcs.region && new.vmcs.launched == old.vmcs.launched
+    &&& new.region == old.region && new.vmcs.launched == old.vmcs.launched
     &&& new.vmcs.checked.controls == old.vmcs.checked.controls
     &&& new.vmcs.checked.guest.activity == old.vmcs.checked.guest.activity
     &&& same_blocking(
@@ -78,7 +78,7 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.vmcs.unchecked.tsc_offset == old.vmcs.unchecked.tsc_offset
     &&& new.filter == old.filter && new.timer == old.timer && new.spec_ctrl == old.spec_ctrl
     &&& new.nested_root == old.nested_root && new.vp_tag == old.vp_tag
-    &&& new.cpu == old.cpu && new.launched == old.launched && new.child == old.child
+    &&& new.launched == old.launched && new.child == old.child
     &&& new.vmcs.soft_set == match soft_name(r) {
         Some(q) => old.vmcs.soft_set | bit(q),
         None => old.vmcs.soft_set,
@@ -282,8 +282,8 @@ impl Block {
     /// Where the block stands (`ControlBlock::placement`): its VMCS's address names it.
     pub open(crate) spec fn placed(&self) -> Placement {
         Placement {
-            id: self.vmcs.region,
-            cpu: match self.cpu {
+            id: self.region.base,
+            cpu: match self.region.cpu {
                 Some(cpu) => Some(cpu as nat),
                 None => None,
             },
