@@ -394,25 +394,35 @@ pub open spec fn msr_refused(regs: Regs, info: ExitInfo) -> Regs {
     handled::raised(regs, handled::GP_VECTOR, Some(0))
 }
 
+/// The general register of a MOV to or from CR8, in the processor's encoding (0 for RAX, 1 for RCX,
+/// and so on), that the qualification of the exit that `info` reports names (hv-hwspec's
+/// `vmx::exit_info::cr_access`), as `handled::cr::cr_effect` reads it.
+pub open spec fn cr8_gpr(info: ExitInfo) -> nat {
+    hv_hwspec::vmx::exit_info::cr_access(field(info.qualification, 0, pow2(64)) as u64).gpr as nat
+}
+
 /// The value that a MOV to CR8 writes, from the general register that the exit reports with
-/// `info`. world-switch defines it.
+/// `info` (`cr8_gpr`): the register's low 32 bits outside 64-bit mode, as for any control register
+/// (`handled::cr::source`).
 #[verifier::opaque]
 pub open spec fn cr8_source(regs: Regs, info: ExitInfo) -> u64 {
-    arbitrary::<spec_fn(Regs, ExitInfo) -> u64>()(regs, info)
+    handled::cr::source(regs, cr8_gpr(info))
 }
 
 /// A VP's state after a MOV from CR8 gives `value`: the general register that the exit reports
-/// with `info` holds it, and RIP is past the instruction. world-switch defines it.
+/// with `info` (`cr8_gpr`) holds it, and hv completes the instruction (`handled::completed`): the
+/// delivery that the exit cut short, if any, waits, and RIP is past the instruction, whose length
+/// `info` reports.
 #[verifier::opaque]
 pub open spec fn cr8_read(regs: Regs, value: nat, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(nat, Regs, nat, ExitInfo) -> Regs>()(0, regs, value, info)
+    handled::completed(regs.insert(handled::cr::gpr(cr8_gpr(info)), value as int), info)
 }
 
-/// A VP's state after hv completes its MOV to CR8: RIP is past the instruction, whose length
-/// `info` reports. world-switch defines it.
+/// A VP's state after hv completes its MOV to CR8 (`handled::completed`): the delivery that the
+/// exit cut short, if any, waits, and RIP is past the instruction, whose length `info` reports.
 #[verifier::opaque]
 pub open spec fn cr8_written(regs: Regs, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(2, regs, info)
+    handled::completed(regs, info)
 }
 
 /// A VP's state after its load `mov`, `len` bytes long, reads `value` from its xAPIC page: the
