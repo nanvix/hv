@@ -22,9 +22,10 @@
 //! an INIT or a SIPI that hv owes the root's vCPU (`Host::reopen`), and the mark of another VP's
 //! TLB flush (`HeldBus::is_stale`). The plan finds the rest. Whatever comes later closes the gate
 //! again, which the entry checks last. `signal::window` proves this order for what hv owes the
-//! root. The first plan's opening matters too: a dispatch names its CPU in the VP's slot well
-//! before it plans, and without it, a kick that comes meanwhile would hold back an entry that has
-//! what it came for.
+//! root, and the run's log shows that the run follows it: each planned entry asks for a look of its
+//! own, before its check and its plan (`steps::looked`). The first plan's opening matters too: a
+//! dispatch names its CPU in the VP's slot well before it plans, and without it, a kick that comes
+//! meanwhile would hold back an entry that has what it came for.
 //!
 //! Every event that hv was about to deliver stays pending across the return: a delivery to redo in
 //! the record, or an asserted event in the host's set. The VMM gets the windows that it asked
@@ -210,8 +211,8 @@ use runs::{on_own, ran_own};
 use steps::Steps;
 #[cfg(verus_keep_ghost)]
 use steps::{
-    Did, Entered, Made, Own, Phase, Point, Reach, Step, displaced, may_be_page, opening, passes,
-    returns,
+    Did, Entered, Made, Own, Phase, Point, Reach, Step, displaced, looked, may_be_page, opening,
+    passes, returns,
 };
 
 verus! {
@@ -2411,10 +2412,18 @@ pub trait Host<B: ControlBlock>: fetch::Port {
 
     /// Before each plan, opens the CPU's entry gate if a kick closed it, and then looks whether hv
     /// owes the root anything on this CPU: an NMI, or an INIT or a SIPI for its vCPU
-    /// (`signal::window`'s `Clear` and `Look`). True if it owes nothing, so that the VP may enter.
-    /// Otherwise the run ends, and the root's run loop takes what it's owed. A wrong answer would
-    /// only make the root wait, so no theorem needs one.
-    fn reopen(&mut self) -> bool;
+    /// (`signal::window`'s `Clear` and `Look`). True if it owes nothing, so that the VP may enter,
+    /// and then it adds itself to the run's log, `calls`, which asks for that before each entry's
+    /// check and plan (`steps::looked`). Otherwise the run ends, and the root's run loop takes what
+    /// it's owed. A wrong answer would only make the root wait, so no theorem needs one.
+    fn reopen(&mut self, calls: &mut Tracked<Calls>) -> (r: bool)
+        ensures
+            final(calls)@.made() == if r {
+                old(calls)@.made().push(Call::Reopen)
+            } else {
+                old(calls)@.made()
+            },
+    ;
 
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM. Only
     /// an MSR that a policy can hold is covered (`spec::handleable`).
@@ -3427,12 +3436,14 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
 /// Completes the stage B VP's vLAPIC access `access` of `len` bytes, of block `block`, whose outcome
 /// is `o` (`spec::vlapic_access`): a read's value goes to general register `gpr` for a MOV from CR8
 /// or a load from the xAPIC page, and to EDX:EAX otherwise, and a read or a write completes the
-/// instruction. Any other outcome leaves the block as it was. A ready block stays ready.
+/// instruction (`spec::access_answered`). Any other outcome leaves the block as it was. A ready
+/// block stays ready.
 fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, gpr: u8, len: u8)
     requires
         gpr < 16,
     ensures
         final(block).guest() == spec::vlapic_access(old(block).guest(), access, o, gpr, len),
+        spec::access_answered(*old(block), *final(block), access, o, gpr, len),
         final(block).placement() == old(block).placement(),
         !(o is Read || o is Written) ==> *final(block) == *old(block),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
@@ -3450,7 +3461,15 @@ fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, g
                 block.set_reg(Reg::Gpr(0), value & 0xffff_ffff);
                 block.set_reg(Reg::Gpr(2), value >> 32);
             }
+            let ghost mid = *block;
             complete(block, len);
+            proof {
+                if access is Cr8Read || access is PageRead {
+                    assert(spec::gpr_answered(before, mid, *block, gpr, value, len));
+                } else {
+                    assert(spec::msr_answered(before, mid, *block, value, len));
+                }
+            }
         },
         Outcome::Written(_) => complete(block, len),
         _ => {},
@@ -3488,7 +3507,8 @@ proof fn lemma_unclaimed<B: ControlBlock>(a: Accessed<B>)
 /// send's last entry of the sender's side, if the send held it (`HeldBus::send_ipi`). `info` is the
 /// exit that the entry on `cpu` returned (`returned`), and an access to the xAPIC page is the
 /// instruction's own, not one of an event's delivery. The access is the next step of the run
-/// (`steps`), which is at that exit, with the run page's vector and the phase that `at` gives.
+/// (`steps`), which is at that exit, with the run page's vector and the phase that `at` gives, and
+/// with the guest that hv keeps a ready block's (`record::spec::child_guest`).
 #[allow(clippy::too_many_arguments, reason = "the VP, its bus, the access and its MOV, and its ghost state")]
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>, K: Kick>(
@@ -3508,6 +3528,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
 ) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
     requires
         old(rec).apic,
+        child_guest(*old(rec)),
         gpr < 16,
         reports(info, old(rec).block.exit_report()),
         info.exit.described(old(rec).block.exit_report()),
@@ -4070,7 +4091,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
         old(pic).carried == spec_pic_of(rec.redo, rec.redo_pic),
         bus.of_side(old(last)@),
         old(steps)@.ends(*rec, old(pic).left, Phase::Out, None),
-        old(calls)@.made() == old(steps)@.calls().push(Call::Refresh),
+        old(calls)@.made() == looked(old(steps)@.calls()).push(Call::Refresh),
     ensures
         r is None ==> final(steps)@ == old(steps)@ && final(calls)@ == old(calls)@,
         r matches Some((plan, windows, _, _, _)) ==> {
@@ -4197,7 +4218,7 @@ proof fn planned<B: ControlBlock>(
     ensures
         r.first() == steps.first(),
         r.on() == steps.on(),
-        r.calls() == steps.calls().push(Call::Refresh).push(Call::Windows(w)),
+        r.calls() == looked(steps.calls()).push(Call::Refresh).push(Call::Windows(w)),
         r.entries() == steps.entries(),
         r.ends(rec, pic.left, Phase::Planned { plan, carried: pic.carried }, None),
 {
@@ -5650,6 +5671,9 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 None
             };
             let h = if let Some((access, gpr)) = apic {
+                proof {
+                    lemma_child_guest(*rec, caps);
+                }
                 let (outcome, receivers, _) = vlapic_access::<P, _, _, _>(
                     rec,
                     bus,
@@ -6149,6 +6173,9 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         Exit::NestedFault { gpa, access, final_translation: true, reserved: false, .. },
         true,
     ) = (disposition, info.exit, rec.apic) {
+        proof {
+            lemma_child_guest(*rec, cpu.caps());
+        }
         page::page_exit::<P, _, _>(
             rec,
             host,
@@ -6733,10 +6760,17 @@ fn before_entry<'a, B: ControlBlock, H: Host<B>>(
     // run. The run opens it before it looks for what ends it, and before the plan, which finds the
     // rest. A VP that another VP's TLB flush marked leaves its run, which the flush waits for, and
     // drops its translations at its next dispatch, which takes the mark.
-    if !host.reopen() || bus.is_stale() {
+    if !host.reopen(calls) {
         proof {
             unplanned(start, *rec, left, pic.left);
             steps@ = returned_early(steps@, *rec, pic.left, Reach::Unasked);
+        }
+        return Err(Stop::Interrupted);
+    }
+    if bus.is_stale(calls) {
+        proof {
+            unplanned(start, *rec, left, pic.left);
+            steps@ = returned_early(steps@, *rec, pic.left, Reach::Opened);
         }
         return Err(Stop::Interrupted);
     }
@@ -6751,7 +6785,7 @@ fn before_entry<'a, B: ControlBlock, H: Host<B>>(
     ) else {
         proof {
             unplanned(start, *rec, left, pic.left);
-            steps@ = returned_early(steps@, *rec, pic.left, Reach::Unasked);
+            steps@ = returned_early(steps@, *rec, pic.left, Reach::Looked);
         }
         return Err(Stop::Interrupted);
     };
@@ -6802,7 +6836,7 @@ proof fn returned_early<B: ControlBlock>(
     reach: Reach,
 ) -> (r: Steps<B>)
     requires
-        reach is Unasked || reach is Checked,
+        !(reach is Planned || reach is Gated),
         steps.ends(rec, left, Phase::Out, None),
     ensures
         r.first() == steps.first(),
