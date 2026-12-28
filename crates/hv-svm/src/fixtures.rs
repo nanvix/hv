@@ -1,8 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A processor, and a filter's decisions for the accesses that its MSRPM intercepts whatever a
-//! policy says, for the unit tests.
+//! A processor, a filter's decisions for the accesses that its MSRPM intercepts whatever a policy
+//! says, and a handle on the machine, for the unit tests.
+
+use hv_intrinsics::hardware::machine::{Handle, start};
 
 use crate::caps::Raw;
 use crate::filter::{EferExits, Kept};
@@ -43,3 +45,11 @@ pub const KEPT: Kept = Kept {
     },
     debugctl_write: true,
 };
+
+/// A handle on the machine, for the claims of the tests' blocks.
+pub fn handle() -> Handle {
+    // SAFETY: only ghost values come out of it, which the tests don't use, and its code touches no
+    // hardware.
+    let (core, _, _) = unsafe { start(0, 0) };
+    core.handle()
+}

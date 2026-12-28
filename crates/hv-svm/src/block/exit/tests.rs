@@ -19,7 +19,7 @@ use vstd::prelude::Tracked;
 use super::Route;
 use crate::block::{Block, GuestBits};
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, handle};
 use crate::step::{Armed, BS, TF, arm};
 use crate::vmcb::Vmcb;
 
@@ -55,6 +55,7 @@ fn block(exceptions: u32) -> (Block, *mut Vmcb) {
         page as u64,
         page,
         Tracked::assume_new(),
+        handle(),
         &filter,
         false,
         false,

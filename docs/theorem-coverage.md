@@ -71,7 +71,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 
 | Theorem | Proved on main | Deferred to v2 | Open |
 |---|---|---|---|
-| [T1, T10](#t1-and-t10-children-and-their-memory) | One owner per frame; children's EPTs, and their NPTs under SVM (M8), as the hardware walks them; the partition calls; map, unmap, and protect, with large pages; failed maps; where hv finds a child's memory, without the table's lock and with it | — | T4's gaps |
+| [T1, T10](#t1-and-t10-children-and-their-memory) | One owner per frame; children's EPTs, and their NPTs under SVM (M8), as the hardware walks them; the partition calls; map, unmap, and protect, with large pages; failed maps; where hv finds a child's memory, without the table's lock and with it; T1 at every boundary of a VM instruction, in hv-intrinsics' model of the hardware (#2196) | — | T4's gaps; that hv's steps between its VM instructions keep the machine's invariant, which is trusted |
 | [T2](#t2-hv-integrity) | hv's frames never change after boot, and only root RAM is deposited or shared; the root's EPT or NPT, and the root's DMA through VT-d's or AMD-Vi's identity domain, reach none of them; deposits, withdrawals, hides, and the drain; the boot frame table, from what boot reads of the platform; that hv takes every IOMMU and every reserved region that the DMAR or the IVRS lists, and the IOMMUs' bring-up, on both vendors; that hv's check of the DMAR passes only where that lists each of the processor's own VT-d units that has a device there (#3122); that no access of the root's to the SMI command port goes out as the root made it (#3123), and that hv sends no SMI for the root's IPIs (#3217); that before hv starts the root, it has sent every other processor an INIT, and each one that the MADT marks as enabled runs hv | — | That the firmware started no processor that the MADT doesn't mark as enabled (#3146); that the root runs on its own tables ([T4](#t4-unmap-and-tlb-safety)), the firmware's word on its SMI handlers (#3121), that no register that a handler changes is one that hv goes on with (#3123), and the boot inputs' raw reads, are trusted |
 | [T3](#t3-root-confinement) | The root's EPT or NPT, with its memory types; the root policies for CPUID, MSRs, ports, control registers, and MTRRs, and that they confine the root in the model, on each backend; that hv takes every sleep register that the FADT names; what the root's VP sees of each exit, and that hv's dispatcher makes an MSR or port access for it only as the policies answer; the ICR's confinement; that the processor runs the root with hv's block, under SVM as the block is at the VMRUN: its intercepts, its filters, and the tables that it names, and that a guest then exits where its intercepts and filters say, by hv-hwspec's models, and a child at each access to a port; in hv's block, CR0.NW and CR0.NE kept hv's, with CR4.CET where the root's CPUID view hides CET, and EFER.SVME under SVM; the lock bits' check, which fails closed, and the one of the features with which an Intel processor writes memory by itself (#3158); the root's DMA, as in T2; hidden PCI functions, in the ports' decision and in their ECAM pages; the virtualized IOMMU's regions; where a guest's writes land, over provisionally approved hardware models and a trace of the CPUs' writes | The test machine (#2053); runs on AMD hardware (#2073); ENCLS on a processor that offers ENCLS exiting (#2111) | That the platform's only sleep registers are the FADT's, where it has them (#3085), is trusted |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol: an unmap returns once every CPU shows the new generation, or another partition; coverage, the quarantine, and the pool side; the assembly, and T4 next to T7; what a CPU may cache while hv changes a table (O1), and that a flush follows its generation (O2), for EPT and NPT; guests' and devices' writes; the IOMMUs' caches, drains, and DMA in flight, for VT-d and AMD-Vi; the machine's invariant (`system_ok`), from the start of the run loop and through each hold of the table's lock, while other CPUs run children, over traces that trusted rows vouch for; SVM's ASID pool; that a flush in hv's record of the CPUs' tags is one that the processor made, or under SVM, one of the pool's; that a stale VP enters with its tag flushed, in that record, and each VP's own VPID; that each entry uses up its CPU's latest check of what it caches, and that a child's VP enters on the child's own tables, and only while the child has it | — | Review of boot's order; that the flush rule is the right one for a VP's VPID, which stays argued by decision (#2602); that the root runs on its own tables, that a CPU's check is of the partition that it then enters, what changes the model's state, and what changes memory while no CPU holds the table's lock, are trusted |
@@ -92,6 +92,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | Each word of a child's page tables that TranslateGva's walk asks for is loaded at the host address where the child's address space maps it, with read access, given that hv's load reads the word at its address, which the row of `DirectRam::load_ram` says | hv-partition `guest::SpaceMemory::read` (`SpaceMemory::gave`), `ports::HostRam::load_ram` (`ports::spec::readable_at`) |
 | The partition calls, and the memory calls for pages of either size, are steps of the model | hv-partition `Partitions::create_partition`, `finalize_partition`, `delete_partition`, `get_property`, `set_property`, `map_gpa`, `unmap_gpa`, `protect_gpa`, `query_gpa`, `map_large_rep`, `unmap_large_rep`, `protect_large_rep` |
 | T1 and T10 hold in every state that the model's steps reach | hv-spec `theorems::proofs::lemma_inv_t1`, `lemma_inv_t10`; `system::proofs::lemma_init`, `lemma_next` |
+| T1 holds at every boundary of a VM instruction, in hv-intrinsics' model of the hardware: each instruction's wrapper requires that T1 holds, and that the instruction keeps it after whatever steps the hardware and hv take meanwhile without the hardware's token, and each call meets that, given the premises that `docs/TRUSTED.md` names ("The machine", and "hv's steps without the hardware's token") | hv-intrinsics `hardware::State::inv`, `t1`; the wrappers `hardware::vmxon`, `vmxoff`, `vmclear`, `vmptrld`, `vmread`, `vmwrite`, `vmlaunch`, `vmresume`, `invept`, `invvpid`, `vmrun_guest`, `vmsave`, `clgi`; `hardware::machine::start`, `Core`, `Handle` (`machine::holds`) |
 
 - **On main.** hv-mm proves that its frame table is the model's frame map, with one owner per frame, so a shared
   frame names exactly one child, and that each share, unshare, deposit, withdraw, take, and release is the model's
@@ -109,12 +110,34 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   takes both formats (`Space<F: ChildFormat>`, #1606, with NPT's instance in #1859), and under SVM the partition
   table holds the children's NPTs (#1916) and children (#1972), so the calls above carry the same proofs there.
   Each entry of a child's VP runs on its own child's tables ([T4](#t4-unmap-and-tlb-safety)'s table).
+  T1 also holds at every boundary of a VM instruction, in hv-intrinsics' model of the hardware, though a hypercall
+  or an exit that hv handles isn't atomic, and other CPUs run children meanwhile (#2196). Each wrapper of a VM
+  instruction requires that T1 holds, and that the instruction keeps it after whatever steps the hardware and hv take
+  meanwhile without the hardware's token (`State::env_then`). hv executes them only through `hardware::machine`,
+  whose atomic invariant around the token keeps `State::safe`: T1, with what keeps it across those steps. Each guest
+  runs with controls that the model takes in, on a root that its CPU leases; each root's walks read only the frames
+  that hold the tables, and land outside them; no guest writes those frames, the hardware owns none of them, and no
+  VMCB of hv's holds one. The callers in hv-vmx, hv-svm, and hv's glue pass each instruction the regions that they
+  gave the hardware (`Receipt`) and the VMCBs that they claimed (`Claim`), and end both as hv-vp retires a VP's
+  block (`Blocks::retire`): hv-vmx takes the VMCS's region back, and hv-svm ends the VMCB's claim. Under SVM, a
+  VMRUN that flushes nothing runs its guest on what its CPU caches under the guest's ASID, so the machine commits the
+  CPU to that ASID for the VMRUN (`Labels::committed`), on the trusted word (`Hardware::stands`) that what it caches
+  there came from walks of the guest's tables since it last flushed them. hv-spec's `lemma_next` stays: it proves T1
+  at the model's steps, which are coarser.
 - **Open.** Stale translations are T4's. A call's input, and the instructions that hv fetches, hv reads at the address
   that `lookup_in` finds (above), which trusted rows vouch for. T1 and T10 quantify
   over children only, and a partition's DMA reaches only through domains that it owns, so their DMA sides concern
   children's devices, which v0 doesn't give: in v0 they hold vacuously. The root's devices may reach child RAM by design
   (owner decision); T2 keeps them from hv's frames, and T3 within what the root may reach. The adapters from
-  hv-partition's ports to hv-ept are trusted wiring, approved as routine.
+  hv-partition's ports to hv-ept are trusted wiring, approved as routine. T1 at the VM instructions takes it on trust
+  that hv's stores and label edits between them, its edits of the tables among them, keep `State::safe` (its writes to
+  its registers and MSRs, and its IPIs, keep it by proof: `isolation::proofs::lemma_hv_reg_step`), and so do the
+  machine's other premises ([TRUSTED.md](TRUSTED.md#the-machine)), hv-svm's ASIDs among them (`Hardware::stands`):
+  proving hv-ept's and hv-partition's statements over hv-intrinsics' model would discharge the first, and linking
+  hv-hwspec's model of the SVM TLB, against which `hv_svm::asid::proofs` proves the ASIDs' scheme, to the token's caches
+  would discharge `stands`. hv's NMI handler opens the machine's invariant for its INVEPT even where the code that it
+  interrupts holds it open, which Verus's masks don't see; [TRUSTED.md](TRUSTED.md#the-machine) argues that that's
+  sound, given that the NMI path reaches the machine only there.
 
 ## T2: hv integrity
 
@@ -2074,7 +2097,8 @@ returns, under the premises that stand below, under "Not proved", "Trusted", and
   TRUSTED.md's restricted names), and that the code that it checks comes from no source that it doesn't read (#1102,
   with #1180's fix for a guarded match arm's binding, and #1198, which reads an item under an attribute that may be a
   macro's, and every attribute's own tokens, as the macro's input), xtask-build-test. It checks the same of VMRUN: only
-  hv-intrinsics' SVM wrapper and hv-svm's `Block::run_raw` name it, but for a test guest (#3035). A test checks each
+  hv-intrinsics' SVM wrapper, the machine's `Core` and hv-svm's `Cpu`, which wrap it, and hv-svm's `Block::run_raw`
+  name it, but for a test guest (#3035). A test checks each
   VMCS field encoding in `vmcs::field` against a second transcription of the SDM's
   (#1110), xtask-build-test. hv-vmx's adoption of the entry split, vmx-enable: a run keeps hv's CR0 and CR4 bits and
   states what an entry and an exit leave of the shadow (#1152), an exit's guest state is put in the view's form (#1153),

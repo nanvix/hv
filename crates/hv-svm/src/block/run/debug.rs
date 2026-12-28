@@ -11,7 +11,7 @@
 //! A guest's DR7.GD survives the #VMEXIT, so the first MOV of a debug register after it raises a
 //! general-detect #DB before it runs, which hv's exception handler resumes.
 
-use hv_intrinsics::dr;
+use hv_intrinsics::{dr, hardware};
 use vstd::prelude::*;
 
 verus! {
@@ -70,7 +70,7 @@ impl DebugRegs {
             final(self).held() == old(self).held().update(n as int, v),
         no_unwind
     {
-        dr::write_dr(n, v)
+        hardware::write_dr(n, v)
     }
 
     /// Loads `want` into DR0 to DR3, each only where the processor holds another value, since a MOV

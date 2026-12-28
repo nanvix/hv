@@ -790,9 +790,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         assert forall|q: nat| q < after.phases@.len() implies #[trigger] after.writers@[q].value()
             == after.words(q) by {
             if q != p {
-                assert(after.writers@[q] == before.writers@[q] && after.words(q) == before.words(
-                    q,
-                ));
+                // Two steps: the requires' trigger is only in the first conjunct, so a solver that
+                // refutes the second one first may never consider it.
+                assert(after.writers@[q] == before.writers@[q]);
+                assert(after.words(q) == before.words(q));
             }
         }
     }
