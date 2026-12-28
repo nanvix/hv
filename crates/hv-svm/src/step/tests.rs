@@ -14,7 +14,7 @@ use vstd::prelude::Tracked;
 use super::{Armed, BS, Finished, TF, arm, disarm, finish};
 use crate::block::{Block, GuestBits};
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, handle};
 use crate::vmcb::Vmcb;
 
 const NONE: Intercepts = Intercepts {
@@ -59,6 +59,7 @@ fn block(x: Intercepts) -> Block {
         page as u64,
         page,
         Tracked::assume_new(),
+        handle(),
         &filter,
         false,
         false,

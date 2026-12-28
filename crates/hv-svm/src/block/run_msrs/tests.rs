@@ -13,7 +13,7 @@ use vstd::prelude::Tracked;
 
 use crate::block::{Block, GuestBits};
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, handle};
 use crate::vmcb::Vmcb;
 
 /// A block over a zeroed VMCB, which the test leaks, and the VMCB, on a processor that virtualizes
@@ -34,6 +34,7 @@ fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
         page as u64,
         page,
         perm,
+        handle(),
         &filter,
         false,
         spec_ctrl_virtualized,

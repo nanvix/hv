@@ -2952,6 +2952,10 @@ impl Blocks<Block> for Heap {
         unreachable!()
     }
 
+    fn retire(_: Block) {
+        unreachable!()
+    }
+
     fn forced() -> Intercepts {
         unreachable!()
     }

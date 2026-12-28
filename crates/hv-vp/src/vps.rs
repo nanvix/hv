@@ -21,7 +21,7 @@
 use alloc::vec::Vec;
 use vstd::pervasive::unreached;
 use vstd::prelude::*;
-use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_mut_write};
+use vstd::raw_ptr::{PointsTo, ptr_mut_read, ptr_mut_write};
 
 use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::register::register_name as name;
@@ -2293,10 +2293,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 Ok(())
             },
             Err(back) => {
-                // The slot gives the record back, which holds the VP's token.
+                // The slot gives the record back, which holds the VP's token, and its block, which
+                // no CPU runs, goes before its frames do.
                 let Tracked(mut perm) = back;
                 let page = M::exec_page::<Record<B>>(record_at);
-                let root = ptr_mut_ref(page, Tracked(&mut perm)).take_root();
+                let mut record = ptr_mut_read(page, Tracked(&mut perm));
+                let root = record.take_root();
+                M::retire(record.block);
                 release_frames(frames, p, t);
                 proof {
                     assert(frames@ =~= fbefore);
@@ -2402,7 +2405,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let _ = crate::apic::store(lock, history, None, Tracked(&mut seal));
             claim.put_seal(Tracked(seal));
         }
-        let _ = s.discard(claim, mk, wm);
+        let (at, Tracked(mut perm)) = s.discard(claim, mk, wm);
+        // The block, which no CPU runs, goes before its frames do.
+        let record = ptr_mut_read(M::exec_page::<Record<B>>(at), Tracked(&mut perm));
+        M::retire(record.block);
         proof {
             let q = p as nat;
             assert(before.owns_frame(q, owned[0], i as nat));

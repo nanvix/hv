@@ -18,7 +18,7 @@ use vstd::prelude::Tracked;
 
 use super::{Record, Shared, VPID, policy};
 use crate::backend::{RootBackend, Svm};
-use crate::percpu::MAX_CPUS;
+use crate::percpu::{self, MAX_CPUS};
 use crate::svm::Wiring;
 use crate::{mitigation, vmx};
 
@@ -87,11 +87,14 @@ pub(crate) fn block(index: usize, runner: &mut Runner<Wiring>, record: &Record<F
     };
     let virtualized = svm.features & SPEC_CTRL_VIRT != 0;
     // The page is zeros, as a frame of zeros is the form that `Block::new` takes, and hv reaches it
-    // at its linear address, through which only this block accesses it from now on.
+    // at its linear address, through which only this block accesses it from now on. Trusted
+    // premise (`Handle::claim`, through `Block::new`): the page, in hv's image, never holds a frame
+    // of hv's guests' tables.
     let mut block = Block::new(
         pa,
         vmcb,
         Tracked::assume_new(),
+        percpu::handle(),
         &record.filter,
         false,
         virtualized,

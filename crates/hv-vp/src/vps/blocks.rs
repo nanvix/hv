@@ -111,6 +111,14 @@ pub trait Blocks<B: ControlBlock> {
             b.guest().filter == Self::filter().view(),
     ;
 
+    /// Lets go of control block `b`, a child's VP's that no CPU runs, as its VP goes, before its
+    /// frame goes back to hv's pool (DeleteVp, or a CreateVp that fails): what hv's glue holds for
+    /// it of the hardware goes with it (hv-svm's claim on its VMCB, hv-vmx's VMCS region).
+    fn retire(b: B)
+        requires
+            b.placement().cpu is None,
+    ;
+
     /// The exits that hv's CPUs force on, which hv checked at boot that its CPUs allow together
     /// with the exits that a child needs, and that the CPUs have every VP tag that a child's VP
     /// takes (`tags`).
