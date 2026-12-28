@@ -15,10 +15,16 @@
 use hv_hwspec::vmx::controls::VmcsControls;
 pub use hv_hwspec::vmx::entry::Vmcs as Checked;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
+use hv_intrinsics::hardware::machine::{Handle, Receipt};
+#[cfg(verus_only)]
+use hv_intrinsics::hardware::{PAGE, Purpose, physical};
 use vstd::prelude::*;
+use vstd::raw_ptr::PointsToRaw;
 
 use crate::caps::{Caps, PROC2_ENCLS, PROC2_NATIVE, PROC2_USER_WAIT};
 use crate::checks::vm_entry_checks_pass;
+#[cfg(verus_only)]
+use crate::cpu::machine_active;
 
 pub mod field;
 #[cfg(verus_keep_ghost)]
@@ -94,10 +100,89 @@ pub fn soft_dr(n: u8) -> (bit: u8)
     }
 }
 
+/// A VMCS region of hv's, which the hardware owns: its physical address, which names the VMCS
+/// (`base`), and the CPU on which the VMCS is active, if any, by hv's index (`cpu`).
+pub struct VmcsRegion {
+    pub(crate) base: u64,
+    pub(crate) cpu: Option<u32>,
+    /// The receipt for the region, which says where the VMCS is active (`cpu::machine_active`).
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    pub(crate) receipt: Tracked<Receipt>,
+}
+
+impl VmcsRegion {
+    /// The hardware owns the region, a 4-KByte frame, as a VMCS's, which is active on the CPU that
+    /// `cpu` names, if any.
+    #[verifier::type_invariant]
+    pub open(crate) spec fn inv(&self) -> bool {
+        &&& self.receipt@.base() == self.base
+        &&& self.receipt@.region().purpose == Purpose::Vmcs
+        &&& self.receipt@.region().size == PAGE
+        &&& self.receipt@.active() == machine_active(self.cpu)
+    }
+
+    /// The region's physical address, in specifications.
+    pub open(crate) spec fn spec_base(&self) -> u64 {
+        self.base
+    }
+
+    /// The CPU on which the VMCS is active, if any, in specifications.
+    pub open(crate) spec fn spec_cpu(&self) -> Option<u32> {
+        self.cpu
+    }
+
+    /// Gives the 4-KByte frame at physical address `base`, which `perm` covers, to the hardware,
+    /// through `handle`, as a VMCS's region, active nowhere.
+    ///
+    /// # Safety
+    ///
+    /// The frame is hv's and starts with the VMCS revision identifier (`Caps::revision`), and
+    /// nothing else uses it while the hardware owns it.
+    pub unsafe fn new(handle: &Handle, base: u64, Tracked(perm): Tracked<PointsToRaw>) -> (r:
+        VmcsRegion)
+        requires
+            perm.is_range(base as int, PAGE as int),
+            perm.provenance() == physical(),
+        ensures
+            r.spec_base() == base,
+            r.spec_cpu() is None,
+    {
+        let receipt = handle.give(
+            Tracked(perm),
+            Ghost(base),
+            Ghost(Purpose::Vmcs),
+            Ghost(PAGE as nat),
+        );
+        VmcsRegion { base, cpu: None, receipt }
+    }
+
+    /// The region's physical address.
+    pub fn base(&self) -> (b: u64)
+        ensures
+            b == self.spec_base(),
+    {
+        self.base
+    }
+
+    /// Takes the region back from the hardware, through `handle`, with its VMCS active nowhere, and
+    /// returns the permission to the frame (`Handle::reclaim`). The region stops being a VMCS's.
+    pub fn reclaim(self, handle: &Handle) -> (perm: Tracked<PointsToRaw>)
+        requires
+            self.spec_cpu() is None,
+        ensures
+            perm@.is_range(self.spec_base() as int, PAGE as int),
+            perm@.provenance() == physical(),
+    {
+        proof {
+            use_type_invariant(&self);
+        }
+        handle.reclaim(self.receipt)
+    }
+}
+
 /// hv's copy of a VMCS.
 pub struct Vmcs {
-    /// The physical address of the VMCS region, which names the VMCS.
-    pub region: u64,
     pub checked: Checked,
     pub unchecked: Unchecked,
     /// The guest's general-purpose registers by number. RSP's slot is unused: the VMCS holds RSP.
@@ -114,15 +199,14 @@ pub struct Vmcs {
 }
 
 impl Vmcs {
-    /// A clear VMCS in the region at `region`, with these fields and the guest's registers zeroed.
-    pub fn new(region: u64, checked: Checked, unchecked: Unchecked) -> (v: Vmcs)
+    /// A clear VMCS, with these fields and the guest's registers zeroed.
+    pub fn new(checked: Checked, unchecked: Unchecked) -> (v: Vmcs)
         ensures
-            v.region == region && v.checked == checked && v.unchecked == unchecked,
+            v.checked == checked && v.unchecked == unchecked,
             v.soft_set == 0,
             !v.launched,
     {
         Vmcs {
-            region,
             checked,
             unchecked,
             gprs: [0;16],

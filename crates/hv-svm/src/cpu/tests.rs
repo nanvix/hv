@@ -44,9 +44,16 @@ impl Cpu {
 fn with_request(m: Mitigations, request: &'static AtomicBool) -> Cpu {
     let caps = discover(&NPT).unwrap();
     let asids = Pool::new(0, caps.svm().nasid - 1);
+    // SAFETY: only ghost values come out of it, which the tests don't use, and its code touches no
+    // hardware.
+    let (core, _, _) = unsafe { hv_intrinsics::hardware::machine::start(0, 0) };
     Cpu {
+        core,
         caps,
         hsave: 0x1000,
+        hsave_receipt: Tracked::assume_new(),
+        host: 0x2000,
+        host_claim: Tracked::assume_new(),
         mitigations: m,
         times_set: Ghost::assume_new(),
         written: Tracked::assume_new(),

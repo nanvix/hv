@@ -31,10 +31,12 @@ pub open spec fn syscall_named(m: Seq<u64>) -> SyscallMsrs {
 }
 
 impl Block {
-    /// The permission reaches the VMCB, which holds a value.
+    /// The permission reaches the VMCB, which holds a value, and the claim is on the VMCB's
+    /// physical address.
     #[verifier::type_invariant]
     pub(super) open spec fn inv(self) -> bool {
-        self.perm@.ptr() == self.vmcb && self.perm@.is_init()
+        &&& self.perm@.ptr() == self.vmcb && self.perm@.is_init()
+        &&& self.claim@.vmcb() == self.pa
     }
 
     /// The VMCB's physical address, which names it to the processor.
