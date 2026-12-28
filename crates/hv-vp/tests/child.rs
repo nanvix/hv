@@ -2878,6 +2878,15 @@ fn the_vmm_gets_the_exit_of_its_nmi_window_and_not_of_hvs_own() {
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
     assert!(rec.block.nmi_window, "hv's window for its NMI");
     assert!(rec.block.injected.is_empty());
+    // A stage B VP's NMI window is hv's the same way, unlike its interrupt window.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0), Run::exit(IO, 1)]);
+    rec.block.set_blocking(false, true);
+    let mut local = x2apic(&[]);
+    local.nmi = true;
+    stage_b(&mut rec, &hv, Some(local));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert!(rec.block.nmi_window, "hv's window for the APIC side's NMI");
+    assert!(rec.block.injected.is_empty());
 }
 
 #[test]

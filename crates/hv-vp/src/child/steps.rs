@@ -552,10 +552,10 @@ pub open spec fn among(w: Windows, e: Exit) -> bool {
 
 /// Entry plan `plan`, which hv planned from record `rec` as `l` says, and which leaves the run page's
 /// PIC vector `left`, opens hv's windows and the VMM's, `w` (`opening`), and `vmms` are the ones whose
-/// exits are the VMM's (`theirs`): in stage A, those of the plan that hv made of the VP's events
-/// (`Planned::plan`); in stage B, those of the plan that it made of the APIC side, and the VMM's
-/// interrupt window, which is for its PIC alone, only once the vLAPIC accepts the PIC's interrupts and
-/// the run page's vector went.
+/// exits are the VMM's (`theirs`). hv's windows are those of its base plan: in stage A, the plan that
+/// it made of the VP's events (`Planned::plan`); in stage B, the plan that it made of the APIC side.
+/// The VMM's are `w`, but in stage B, its interrupt window, which is for its PIC alone, counts only
+/// once the vLAPIC accepts the PIC's interrupts and the run page's vector went.
 pub open spec fn opens<B: ControlBlock>(
     l: Late<B>,
     w: Windows,
