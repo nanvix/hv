@@ -11,7 +11,7 @@ use hv_virt::guest::{Owned, Reg};
 use super::*;
 use crate::caps::discover;
 use crate::filter::{Bitmaps, Filter};
-use crate::fixtures::{NESTED, host};
+use crate::fixtures::{NESTED, host, region};
 
 /// A block under nested VMX whose filter intercepts COM1's data port and no covered MSR.
 fn block() -> Block {
@@ -23,10 +23,8 @@ fn block() -> Block {
     bitmaps.io[0x3f8 / 64] = 1 << (0x3f8 % 64);
     let bitmaps: &'static Bitmaps = Box::leak(bitmaps);
     // SAFETY: the test never hands the filter or the block to a processor.
-    unsafe {
-        let filter = Filter::new(bitmaps, 0x30_0000);
-        Block::new(&caps, host(), 0x40_0000, &filter, false)
-    }
+    let filter = unsafe { Filter::new(bitmaps, 0x30_0000) };
+    Block::new(&caps, host(), region(0x40_0000), &filter, false)
 }
 
 /// An exit for `reason` with qualification `qualification` and an instruction 2 bytes long.

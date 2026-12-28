@@ -12,7 +12,9 @@
 //! valid for an entry: the entry checks (`entry`) decide that before each entry. The block reaches
 //! its VMCB through a permission, which its type invariant ties to the VMCB's address, so no block
 //! method needs a precondition to reach it; a setter that hands the permission to a call is
-//! `no_unwind`, as Verus asks of such a call.
+//! `no_unwind`, as Verus asks of such a call. It also holds the claim on its VMCB's physical
+//! address (hv-intrinsics' `machine::Claim`), which its runs hand the processor
+//! (`Cpu::vmrun_guest`), until the block retires (`Block::retire`).
 //!
 //! The rest of the view lives where the entries need it:
 //! - in the VMCB, which the setters write and nothing else changes: the TSC offset, the addresses
@@ -46,6 +48,7 @@ use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::regs::vmload_loads;
+use hv_intrinsics::hardware::machine::{Claim, Handle};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
@@ -106,6 +109,11 @@ pub struct Block {
     /// The VMCB where hv reaches it, and the permission to reach it.
     vmcb: *mut Vmcb,
     perm: Tracked<PointsTo<Vmcb>>,
+    /// The claim on the VMCB, which says that it's one of hv's (hv-intrinsics' `machine::Claim`),
+    /// for its runs (`Cpu::vmrun_guest`).
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    claim: Tracked<Claim>,
     /// The general registers by number, but RAX (0) and RSP (4), which the VMCB holds.
     gprs: [u64; 16],
     /// DR0 to DR3.
@@ -325,11 +333,15 @@ impl Block {
     /// whether the VP is a child's, for good, `spec_ctrl_virtualized` whether the processor
     /// virtualizes IA32_SPEC_CTRL, and `bits` the bits of IA32_SPEC_CTRL and IA32_EFER that the
     /// VP's guest may set (`spec::Block::spec_ctrl_bits`, `Block::efer_bits`). The VP's value of
-    /// IA32_SPEC_CTRL starts at 0.
+    /// IA32_SPEC_CTRL starts at 0. The block claims its VMCB's page as one of hv's VMCBs through
+    /// `handle`, hv's handle on the hardware (`Handle::claim`), whose premise its caller keeps:
+    /// the page holds no frame of hv's guests' tables, and won't until the claim ends (`retire`).
+    #[allow(clippy::too_many_arguments, reason = "the VMCB's, the claim's, and the VP's")]
     pub fn new(
         pa: u64,
         vmcb: *mut Vmcb,
         perm: Tracked<PointsTo<Vmcb>>,
+        handle: Handle,
         filter: &Filter,
         child: bool,
         spec_ctrl_virtualized: bool,
@@ -359,6 +371,7 @@ impl Block {
     {
         let (spec_ctrl_bits, efer_bits) = (bits.spec_ctrl, bits.efer);
         let (io, msr) = (filter.io_pa(), filter.msr_pa());
+        let claim = handle.claim(Ghost(pa));
         let mut perm = perm;
         let p = page_mut(vmcb, &mut perm);
         p.save.spec_ctrl = 0;
@@ -393,6 +406,7 @@ impl Block {
             pa,
             vmcb,
             perm,
+            claim,
             gprs: [0;16],
             dr: [0;4],
             debugctl: 0,
@@ -429,6 +443,17 @@ impl Block {
             exit_report: Ghost(arbitrary()),
             routed: Ghost(arbitrary()),
         }
+    }
+
+    /// Lets go of the block, as its VP goes, through `handle`, hv's handle on the hardware: the
+    /// claim on its VMCB ends (`Handle::unclaim`), so its page may go back to hv's pool, and then
+    /// hold a frame of hv's guests' tables. No CPU runs the block.
+    pub fn retire(self, handle: Handle)
+        requires
+            self.placement().cpu is None,
+    {
+        let Block { claim: vmcb, .. } = self;
+        handle.unclaim(vmcb);
     }
 
     /// The VMCB's physical address, which VMRUN, VMLOAD, and VMSAVE take, and which names the block

@@ -376,6 +376,17 @@ selects: erased for plain builds, and through the Verus driver for verification,
   does, rather than leaving the solver to find them: under two of seeds 0 to 13,
   `Children::get_apic_state`'s query alone (`-V spinoff-all`) found its `wf` unknown with every conjunct
   proved (#2487).
+- **A goal that ends unknown with each of its steps proved lacks a term in one of its cases:** Z3 weighs
+  only the terms of the case that it is refuting, so it may refute `!b` in a goal `a && b` without `a`'s
+  terms, and a quantifier that only those trigger never fires there. Assert `a` before `b`; trigger an
+  `assert forall` by its antecedent, which every case holds, rather than by one conjunct of what it implies;
+  and name the fields that an existential's trigger reads, since the solver links a field of a value that the
+  goal builds, such as `result->apic`, to what built it only once it weighs that field's term. Each steadied
+  a proof that a branch's changes had left unknown: hv-vp's `Children::lemma_words_written` under
+  `-V spinoff-all`, hv-partition's `Partitions::map_large_rep` under seed 1, and hv-vp's
+  `apic::access::proofs::lemma_page_served`, whose query alone was unknown under each of seeds 0 to 9, even
+  with each case's witness chosen, and is steady under seeds 0 to 19 with
+  `assert(result->apic == post && result->effect == e)` (#2295).
 
 ## Unsafe code
 

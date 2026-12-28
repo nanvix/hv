@@ -14,7 +14,7 @@ use crate::asid::Tag;
 use crate::block::{Block, GuestBits};
 use crate::cpu::{Cpu, Mitigations};
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, handle};
 use crate::vmcb::Vmcb;
 
 /// The nested roots and the VP tag of the blocks that the tests run.
@@ -25,7 +25,7 @@ const VP: u64 = 1;
 /// A runner of processor `cpu`, which runs no guest in the tests.
 fn runner(cpu: Cpu) -> Runner<()> {
     // SAFETY: no test runs a guest.
-    unsafe { Runner::new(cpu, (), 0x3000, None, None) }
+    unsafe { Runner::new(cpu, (), None, None) }
 }
 
 /// A block over a VMCB that the test leaks.
@@ -44,6 +44,7 @@ fn block() -> Block {
         page as u64,
         page,
         Tracked::assume_new(),
+        handle(),
         &filter,
         false,
         false,

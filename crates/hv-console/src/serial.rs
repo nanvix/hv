@@ -35,13 +35,17 @@ const POLLS: u32 = 100_000;
 
 verus! {
 
-/// Sets up the UART at I/O port `port` for output at 115200 baud, 8N1, without interrupts.
+/// Sets up the UART at I/O port `port` for output at 115200 baud, 8N1, without interrupts. Its
+/// eight ports lie outside PCI's configuration ports (`port::touches_config`), which it writes.
 ///
 /// # Safety
 ///
 /// `port` must be the base of a 16550-compatible UART's eight registers, or of no device.
 #[verifier::external_body]
-pub unsafe fn init(port: u16) {
+pub unsafe fn init(port: u16)
+    requires
+        !port::touches_config(port, 8),
+{
     let [divisor_low, divisor_high] = DIVISOR_115200.to_le_bytes();
     // SAFETY: the caller guarantees that these ports belong to a UART, which only sends serial
     // data in response.
@@ -58,13 +62,17 @@ pub unsafe fn init(port: u16) {
     }
 }
 
-/// Writes `bytes` to the UART at `port`, which [`init`] set up, and sends each LF as CR LF.
+/// Writes `bytes` to the UART at `port`, which [`init`] set up, and sends each LF as CR LF. Its
+/// eight ports lie outside PCI's configuration ports (`port::touches_config`), as for [`init`].
 ///
 /// # Safety
 ///
 /// `port` must be the base of a 16550-compatible UART's eight registers, or of no device.
 #[verifier::external_body]
-pub unsafe fn write(port: u16, bytes: &[u8]) {
+pub unsafe fn write(port: u16, bytes: &[u8])
+    requires
+        !port::touches_config(port, 8),
+{
     for &byte in bytes {
         // SAFETY: the caller guarantees that `port` is a UART.
         unsafe {

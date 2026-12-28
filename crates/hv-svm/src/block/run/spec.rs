@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! What a VMRUN of a block asks of what hv prepared for it (`Prepared::of`), and so what it finds
-//! (T8, `made`); what a run of a block's guest may leave in its VMCB (`Block::run`), as hv-hwspec's
+//! (T8, `made`), with the controls that hv-intrinsics' model of the machine reads there
+//! (`controls`); what a run of a block's guest may leave in its VMCB (`Block::run`), as hv-hwspec's
 //! model of SVM's world switches states it (`svm::state`); the forms in which the run path keeps
 //! what it left (`Block::settle`); and what the run path puts back of a block (`Block::snapshot`,
 //! `Block::put_back`).
@@ -10,9 +11,11 @@
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
+use hv_hwspec::svm::intercepts::map_base;
 use hv_hwspec::svm::state::{rflags_held, shutdown_frame, switch_frame};
 use hv_hwspec::svm::vmcb as model;
 use hv_hwspec::svm::vmrun::vmrun_checks_pass;
+use hv_intrinsics::hardware::SvmControls;
 use hv_intrinsics::svm::Switch;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::spec::Guest;
@@ -103,6 +106,22 @@ pub open(crate) spec fn switched(cpu: Cpu, b: Block, armed: bool) -> Switch {
         guest_debugctl: debugctl(b.guest(), armed),
         debugctl: debugctl(b.guest(), armed) != 0,
         ..s
+    }
+}
+
+/// The controls that VMRUN reads in VMCB `v`, as hv-intrinsics' model of the machine tracks them
+/// (`hardware::svm_controls`, which reads them by offset): the ASID and TLB_CONTROL, NP_ENABLE
+/// (090h bit 0) and N_CR3, MSR_PROT (00Ch bit 28), the MSRPM's base, and the XSETBV intercept
+/// (010h bit 13).
+pub open spec fn controls(v: model::Vmcb) -> SvmControls {
+    SvmControls {
+        asid: v.control.guest_asid,
+        tlb_control: v.control.tlb_control,
+        nested: bit(v.control.nested_control, 0),
+        ncr3: v.control.nested_cr3,
+        msr_prot: bit(v.control.intercept_misc1 as u64, 28),
+        msrpm: map_base(v.control.msrpm_base_pa),
+        xsetbv: bit(v.control.intercept_misc2 as u64, 13),
     }
 }
 

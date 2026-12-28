@@ -25,8 +25,8 @@ use super::Prepared;
 use super::regs::proofs::lemma_advanced;
 use super::regs::{adjusts, ran_on_own};
 use super::spec::{
-    Entry, adjusted_kept, alike, beside_kept, entered_from, entry, made, passes, run_frame, same,
-    settled, settled_rflags, settled_segment, switched,
+    Entry, adjusted_kept, alike, beside_kept, controls, entered_from, entry, made, passes,
+    run_frame, same, settled, settled_rflags, settled_segment, switched,
 };
 use crate::asid::proofs::{lemma_must_flush, lemma_tlb_control};
 use crate::asid::spec::must_flush;
@@ -266,6 +266,21 @@ pub proof fn lemma_prepared_passes(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switc
     lemma_tlb_control(cpu.spec_asids());
     lemma_composed_checks(caps@, p.taken, i, step, r.asid, r.tlb_control);
     lemma_apic_unvirtualized_at_vmrun(caps@, p.taken, i, step, r.asid, r.tlb_control);
+}
+
+/// The controls of a VMRUN that hv prepared (`Prepared::of`), as hv-intrinsics' model of the
+/// machine reads them in the VMCB (`spec::controls`), turn nested paging on, since the block is
+/// canonical, and have the ASID that the processor's pool gave, which isn't 0: what
+/// `Cpu::vmrun_guest` asks of them.
+pub proof fn lemma_prepared_controls(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch)
+    requires
+        p.of(cpu, b, s),
+    ensures
+        controls(b.page()@).nested,
+        controls(b.page()@).asid != 0,
+{
+    reveal(Prepared::of);
+    assert(1u64 & (1u64 << 0u64) != 0) by (bit_vector);
 }
 
 /// T8, VM-entry validity, for hv under SVM (`hv_spec::theorems::t8_vm_entry_validity`), as hv-vmx's

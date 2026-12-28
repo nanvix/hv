@@ -25,7 +25,7 @@ use core::slice;
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering, compiler_fence};
 
 use hv_abi::boot::PAGE_SIZE;
-use hv_intrinsics::{cr, dr};
+use hv_intrinsics::{cr, dr, hardware};
 use hv_paging::format::{Entry, Format};
 use hv_paging::table::index;
 use hv_paging::x64::X64;
@@ -171,7 +171,7 @@ extern "C" fn handle(frame: &mut Frame) {
         RESUMED_AT.store(frame.rip, core::sync::atomic::Ordering::Relaxed);
         // Delivering the #DB cleared DR7.GD, so this write and the resumed MOV complete. The next
         // VMRUN loads the guest's own DR6 from its VMCB.
-        dr::write_dr6(DR6_RESET);
+        hardware::write_dr6(DR6_RESET);
         return;
     }
     match fixup(frame) {

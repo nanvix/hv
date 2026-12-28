@@ -26,7 +26,7 @@ use vstd::prelude::Tracked;
 use super::{CODE, FILTER, PAGES, PML4, SmokeBackend, Vps, page};
 use crate::backend::Svm;
 use crate::mitigation;
-use crate::percpu::PerCpu;
+use crate::percpu::{self, PerCpu};
 use crate::vmx::physical;
 use crate::world::svm::{CHILD_EFER, SPEC_CTRL_VIRT};
 
@@ -101,11 +101,13 @@ fn word(pa: u64, i: u64) -> Option<u64> {
 impl SmokeBackend for Svm {
     type Processor = Runner<SmokeWiring>;
 
-    /// NPT's present, writable, and user bits: every nested access is a user access, and the leaf,
-    /// with PWT, PCD, and PAT clear, maps write-back, entry 0 of the PAT that hv runs with
-    /// (`hv_paging::hv::PAT`; APM Vol. 2 §15.25.9).
-    const TABLE: u64 = 0x7;
-    const LEAF: u64 = 0x7;
+    /// NPT's present, writable, user, and accessed bits, and bit 6, as hv-paging's NPT sets them,
+    /// so that no walk writes the tables, which `Hardware::lease` takes as a premise: every nested
+    /// access is a user access, and bit 6 is a page's dirty flag, which the processor ignores in an
+    /// entry that references a table (APM Vol. 2 §5.4.1). The leaf, with PWT, PCD, and PAT clear,
+    /// maps write-back, entry 0 of the PAT that hv runs with (`hv_paging::hv::PAT`; §15.25.9).
+    const TABLE: u64 = 0x67;
+    const LEAF: u64 = 0x67;
 
     unsafe fn with<R>(cpu: &PerCpu, f: impl FnOnce(&mut Runner<SmokeWiring>) -> R) -> Option<R> {
         // None where the CPU can't take hv's IA32_SPEC_CTRL, or may not run children.
@@ -113,16 +115,17 @@ impl SmokeBackend for Svm {
         // SAFETY: as the caller guarantees, this is the CPU's own data, after `svm::share`, and
         // nothing else holds its SVM state.
         let state = unsafe { cpu.take_svm() }?;
-        // SAFETY: SVM is on, as the CPU's state says, and the CPU has made its last write of the
-        // state that VMSAVE stores: nothing in hv writes it once the CPU has started.
-        let host = unsafe { crate::svm::host_vmcb(cpu) };
+        // SAFETY: the processor is this CPU, whose SVM state `state` is, so SVM is on, with the
+        // CPU's own host VMCB, and the CPU has made its last write of the state that VMSAVE
+        // stores: nothing in hv writes it once the CPU has started.
+        unsafe { state.save_host() };
         // SAFETY: the processor is this CPU, which runs guests through the runner alone until the
-        // runner gives its state back, with RFLAGS.IF clear, as hv runs. `host` holds hv's state
-        // as `host_vmcb` just stored it on this CPU, which hv doesn't change from then on, and
-        // nothing else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing in
-        // hv changes. The runner has no gate and no kick, and runs a guest only once it has hv's
-        // mitigations, below, which switch IA32_SPEC_CTRL where the CPU has it.
-        let mut runner = unsafe { Runner::new(state, SmokeWiring, host, None, None) };
+        // runner gives its state back, with RFLAGS.IF clear, as hv runs. Its host VMCB holds hv's
+        // state as `save_host` just stored it on this CPU, which hv doesn't change from then on,
+        // and nothing else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing
+        // in hv changes. The runner has no gate and no kick, and runs a guest only once it has
+        // hv's mitigations, below, which switch IA32_SPEC_CTRL where the CPU has it.
+        let mut runner = unsafe { Runner::new(state, SmokeWiring, None, None) };
         // SAFETY: the CPU supports what `m` turns on, as for the mitigations that the root's
         // processor takes later (`mitigation::apply_svm`). From here on, where the CPU has
         // IA32_SPEC_CTRL, hv runs with its value of the MSR, which this loads: the trampoline holds
@@ -157,11 +160,14 @@ impl SmokeBackend for Svm {
         };
         [&raw mut VMCB, &raw mut LOOP_VMCB].map(|vmcb| {
             // The frame holds zeros, the form that `Block::new` takes, and only this block reaches
-            // it from now on. `CHILD_EFER` leaves SVME out.
+            // it from now on. `CHILD_EFER` leaves SVME out. Trusted premise (`Handle::claim`,
+            // through `Block::new`): the frame, in hv's image, never holds a frame of hv's guests'
+            // tables.
             let mut block = Block::new(
                 physical(vmcb as u64),
                 vmcb,
                 Tracked::assume_new(),
+                percpu::handle(),
                 &filter,
                 true,
                 virtualized,
