@@ -961,8 +961,8 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     fn nmi(&mut self, _: &mut Tracked<Calls>) {
         // SAFETY: the run calls it right after the NMI's exit. Where that exit consumed the NMI, as
         // VMX's does, nothing since has run an IRET, so NMIs are still blocked. hv's NMI handler,
-        // which takes the NMI, stops the CPU for good right after it takes the kick if another CPU
-        // has reported a fatal error (`stop::park_if_stopping`).
+        // which takes the NMI, stops the CPU for good if another CPU has reported a fatal error
+        // (`stop::park_if_stopping`).
         unsafe { K::take_nmi() };
     }
 

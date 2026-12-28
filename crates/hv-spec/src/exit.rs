@@ -90,13 +90,22 @@ pub struct ExitInfo {
 
 /// What the CPU answered while hv handled one of the root's intercepts (`Exit::RootIntercept`),
 /// as hv-vp's `root::Observed` records it: whether the CPU took a WRMSR or an RDMSR that hv made
-/// for the root (`taken`), what that RDMSR read (`read`), and what an IN that hv made for it read
-/// (`input`). An exit uses at most one of them. CPUID's results, which `root::Observed` also
-/// records, are `Exit::Cpuid`'s (`root_cpuid`).
+/// for the root (`taken`), what that RDMSR read (`read`), what an IN that hv made for it read
+/// (`input`), and what the firmware's SMI handler left in the registers at an access to the SMI
+/// command port (`smi`). An exit uses at most one of them. CPUID's results, which `root::Observed`
+/// also records, are `Exit::Cpuid`'s (`root_cpuid`).
 pub struct Observed {
     pub taken: bool,
     pub read: nat,
     pub input: nat,
+    pub smi: Option<SmiRegs>,
+}
+
+/// The registers through which a command's caller and the firmware's SMI handler talk: the
+/// general-purpose ones, as instructions number them, of which RSP's isn't used, and RFLAGS.CF.
+pub struct SmiRegs {
+    pub gpr: Seq<nat>,
+    pub carry: bool,
 }
 
 /// A VM exit of the VP that a CPU runs. A triple fault of the root, or an INIT at its bootstrap
