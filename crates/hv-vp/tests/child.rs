@@ -2871,22 +2871,24 @@ fn the_vmm_gets_the_exit_of_its_nmi_window_and_not_of_hvs_own() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0)]);
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::NmiWindow, 0));
     // An NMI of hv's own waits for NMIs to unblock: the window is hv's, so its exit doesn't reach
-    // the VMM, and the run goes on to the child's HLT.
+    // the VMM, and the run enters again with the NMI, and goes on to the child's HLT.
     let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0), Run::exit(Exit::Hlt, 1)]);
     rec.block.set_blocking(false, true);
     hv.give(Injection::Nmi);
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
-    assert!(rec.block.nmi_window, "hv's window for its NMI");
-    assert!(rec.block.injected.is_empty());
-    // A stage B VP's NMI window is hv's the same way, unlike its interrupt window.
+    assert_eq!(rec.block.injected, [Injection::Nmi]);
+    // A stage B VP's NMI window is the VMM's where hv waits for none, as in stage A.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0)]);
+    stage_b(&mut rec, &hv, Some(x2apic(&[])));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::NmiWindow, 0));
+    // But it's hv's where hv waits for it, unlike a stage B VP's interrupt window.
     let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0), Run::exit(IO, 1)]);
     rec.block.set_blocking(false, true);
     let mut local = x2apic(&[]);
     local.nmi = true;
     stage_b(&mut rec, &hv, Some(local));
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
-    assert!(rec.block.nmi_window, "hv's window for the APIC side's NMI");
-    assert!(rec.block.injected.is_empty());
+    assert_eq!(rec.block.injected, [Injection::Nmi]);
 }
 
 #[test]

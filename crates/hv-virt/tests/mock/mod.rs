@@ -511,6 +511,10 @@ impl Processor for Cpu {
         if run.exit.interrupted == Some(Injection::Nmi) {
             block.nmi_blocked = false;
         }
+        // An NMI window's exit comes once NMIs are unblocked.
+        if matches!(run.exit.exit, Exit::NmiWindow) {
+            block.nmi_blocked = false;
+        }
         assert!(block.valid(), "a run that leaves the block invalid");
         block.launched = true;
         run.exit
