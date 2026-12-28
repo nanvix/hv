@@ -2883,7 +2883,7 @@ fn the_vmm_gets_the_exit_of_its_nmi_window_and_not_of_hvs_own() {
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::NmiWindow, 0));
     // But it's hv's where hv waits for it, unlike a stage B VP's interrupt window.
     let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0), Run::exit(IO, 1)]);
-    rec.block.set_blocking(false, true);
+    rec.block.set_blocking(true, true);
     let mut local = x2apic(&[]);
     local.nmi = true;
     stage_b(&mut rec, &hv, Some(local));

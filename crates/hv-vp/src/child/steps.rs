@@ -523,7 +523,8 @@ pub open spec fn opening<B>(mine: Plan, w: Windows, rec: Record<B>) -> Plan {
 /// Of the windows of `opening`, the ones whose exits hv hands the VMM: the VMM's, but for one that hv
 /// needs for its own event, which goes first. hv passes over that window's exit; if the run enters
 /// again, it plans anew. A stage B VP's interrupt window is the VMM's even then: it's for the VMM's
-/// PIC, whose vectors go before the vLAPIC's.
+/// PIC, whose vectors go before the vLAPIC's. Neither window is the VMM's while the entry holds back
+/// a delivery to redo (`free`): hv keeps the window for that delivery.
 pub open spec fn theirs<B>(mine: Plan, w: Windows, rec: Record<B>) -> Windows {
     let free = mine.inject is Some || rec.redo is None;
     Windows {
