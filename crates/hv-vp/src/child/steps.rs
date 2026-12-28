@@ -91,8 +91,8 @@ pub struct Did {
     /// Its work for the exit under a stage B VP's lock, which it does once, before it finishes the exit
     /// (`Step::Finished`).
     pub own: Own,
-    /// Whether the exit is one of a window that the entry opened for the VMM, and not for hv's own event
-    /// (`theirs`), as the entry's plan had it: hv hands the VMM that exit, and no other window's.
+    /// Whether the exit is one of a window whose exits are the VMM's (`theirs`), as the entry's plan had
+    /// it: hv hands the VMM that exit, and no other window's.
     pub vmms: bool,
 }
 
@@ -521,9 +521,9 @@ pub open spec fn opening<B>(mine: Plan, w: Windows, rec: Record<B>) -> Plan {
 }
 
 /// Of the windows of `opening`, the ones whose exits hv hands the VMM: the VMM's, but for one that hv
-/// needs for its own event, which goes first. After that window's exit, hv plans anew, and opens the
-/// VMM's again. A stage B VP's interrupt window is the VMM's even then: it's for the VMM's PIC, whose
-/// vectors go before the vLAPIC's.
+/// needs for its own event, which goes first. hv passes over that window's exit; if the run enters
+/// again, it plans anew. A stage B VP's interrupt window is the VMM's even then: it's for the VMM's
+/// PIC, whose vectors go before the vLAPIC's.
 pub open spec fn theirs<B>(mine: Plan, w: Windows, rec: Record<B>) -> Windows {
     let free = mine.inject is Some || rec.redo is None;
     Windows {

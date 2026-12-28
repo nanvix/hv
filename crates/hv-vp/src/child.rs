@@ -1605,7 +1605,7 @@ pub open spec fn routed(apic: bool, d: Disposition, e: Exit) -> bool {
 }
 
 /// Disposition `d` hands the VMM exit `e`, if it's a window's, exactly where that window is the VMM's,
-/// as `vmms` says (`steps::theirs`). After any other window's exit, the VP runs on.
+/// as `vmms` says (`steps::theirs`). hv passes over any other window's exit, which the VMM never sees.
 pub open spec fn hands_window(d: Disposition, e: Exit, vmms: bool) -> bool {
     of_window(e) ==> (d is ToRoot <==> vmms)
 }

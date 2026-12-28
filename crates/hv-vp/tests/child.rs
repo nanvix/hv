@@ -2859,6 +2859,28 @@ fn a_held_delivery_keeps_the_vmms_other_window_shut() {
 }
 
 #[test]
+fn the_vmm_gets_the_exit_of_its_nmi_window_and_not_of_hvs_own() {
+    let mut hv = Hv {
+        windows: Some(Windows {
+            interrupt: false,
+            class: 0,
+            nmi: true,
+        }),
+        ..Hv::default()
+    };
+    let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0)]);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::NmiWindow, 0));
+    // An NMI of hv's own waits for NMIs to unblock: the window is hv's, so its exit doesn't reach
+    // the VMM, and the run goes on to the child's HLT.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0), Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_blocking(false, true);
+    hv.give(Injection::Nmi);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(rec.block.nmi_window, "hv's window for its NMI");
+    assert!(rec.block.injected.is_empty());
+}
+
+#[test]
 fn a_pending_single_step_trap_goes_before_an_asserted_interrupt() {
     // The trap of the VP's last instruction, which the entry delivers first: hv holds the
     // interrupt back and opens its window, which brings the VP back once it has taken the trap.
