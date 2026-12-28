@@ -753,6 +753,15 @@ impl Processor {
         }
     }
 
+    /// The physical address of the host VMCB of the SVM guest that it runs, from which the
+    /// trampoline loads hv's state at the guest's #VMEXIT, if it runs one.
+    pub open spec fn svm_host(self) -> Option<PhysAddr> {
+        match self.activity {
+            Activity::SvmGuest { host, .. } => Some(host),
+            _ => None,
+        }
+    }
+
     /// The physical address of the AP trampoline's page, if it runs the trampoline.
     pub open spec fn trampoline_page(self) -> Option<PhysAddr> {
         match self.activity {
@@ -820,6 +829,9 @@ impl State {
 
     /// Whether the hardware uses the region that it owns at `base` as the structure that its
     /// purpose names, so that it may write the region, or, for the AP trampoline's page, read it.
+    /// A VMCB is in use while an SVM guest runs on it, and while it's the host VMCB from which a
+    /// guest's #VMEXIT is to load hv's state (`svm_exit`), so that hv neither takes it back
+    /// (`reclaimable`) nor stores to it (`hv_may_store`) before then.
     pub open spec fn in_use(self, base: PhysAddr) -> bool {
         match self.owned[base].purpose {
             Purpose::Trampoline => exists|c: CpuId| #[trigger]
@@ -830,7 +842,8 @@ impl State {
             Purpose::HostSave => exists|c: CpuId| #[trigger]
                 self.cpus.contains_key(c) && self.cpus[c].hsave_pa == base,
             Purpose::Vmcb => exists|c: CpuId| #[trigger]
-                self.cpus.contains_key(c) && self.cpus[c].svm_vmcb() == Some(base),
+                self.cpus.contains_key(c) && (self.cpus[c].svm_vmcb() == Some(base)
+                    || self.cpus[c].svm_host() == Some(base)),
             _ => false,
         }
     }
@@ -1656,12 +1669,13 @@ impl State {
     }
 
     /// Whether the region that the hardware owns at `base` may go back to hv: the hardware no
-    /// longer uses it, as the AP trampoline's page between starts, or, for a VMCS, it's inactive,
-    /// and no processor out of the firmware has it as its current VMCS. The firmware's processors
-    /// are left out, as in `owns_vmx_structures`: the model leaves their state open (`booted`),
-    /// and no VMCS of hv's is current on one, since hv executes VM instructions only on the
-    /// processors that it started. Tables, GDTs, and the other regions that the hardware only
-    /// reads (`Purpose::Read`) don't go back yet.
+    /// longer uses it (`in_use`), as the AP trampoline's page between starts, a VMCB once no
+    /// processor runs an SVM guest on it or is to load hv's state from it at a #VMEXIT, or, for a
+    /// VMCS, it's inactive, and no processor out of the firmware has it as its current VMCS. The
+    /// firmware's processors are left out, as in `owns_vmx_structures`: the model leaves their
+    /// state open (`booted`), and no VMCS of hv's is current on one, since hv executes VM
+    /// instructions only on the processors that it started. Tables, GDTs, and the other regions
+    /// that the hardware only reads (`Purpose::Read`) don't go back yet.
     pub open spec fn reclaimable(self, base: PhysAddr) -> bool {
         match self.owned[base].purpose {
             Purpose::Table | Purpose::Read | Purpose::Descriptors => false,

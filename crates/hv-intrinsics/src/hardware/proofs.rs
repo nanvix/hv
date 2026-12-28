@@ -74,6 +74,22 @@ pub proof fn lemma_svm_guest_pat(s: State, mid: State, post: State, c: CpuId, va
 {
 }
 
+/// The host VMCB of the SVM guest that a processor runs, from which its #VMEXIT is to load hv's
+/// state, is in use (`State::in_use`) if the hardware owns it as a VMCB, so that hv may neither
+/// take it back (`State::reclaimable`) nor store to it (`State::hv_may_store`) while the guest
+/// runs.
+pub proof fn lemma_host_vmcb_in_use(s: State, c: CpuId, base: PhysAddr)
+    requires
+        s.cpus.contains_key(c),
+        s.cpus[c].svm_host() == Some(base),
+        s.owns(base, Purpose::Vmcb, PAGE),
+    ensures
+        s.in_use(base),
+        !s.reclaimable(base),
+        forall|a: PhysAddr| base <= a < base + PAGE ==> !#[trigger] s.hv_may_store(a),
+{
+}
+
 /// Each transition that models a wrapper that doesn't take the token (its "Modeled by") is a step
 /// that changes only the processors, as hv's steps without the token may (`State::hv_reg_step`),
 /// which keeps `State::safe`, and so T1 (`isolation::proofs::lemma_hv_reg_step`). So a wrapper
