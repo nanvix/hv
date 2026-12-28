@@ -20,7 +20,7 @@ use super::super::served::{
     is_served, lemma_flush_runs, lemma_handled_runs, lemma_own_runs, lemma_serves,
 };
 use super::super::side::{lemma_modeled, lemma_models};
-use super::super::spec::{Leg, Way, at, holds, kept, runs_child, sided, sound, woken};
+use super::super::spec::{Leg, Way, at, ended, holds, runs_child, sided, sound};
 use super::work::lemma_runs;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
@@ -168,8 +168,8 @@ proof fn lemma_again<B: ControlBlock>(leg: Leg<B>)
 }
 
 /// Once hv did its work for an exit, the run goes on with no step, since the record that hv leaves holds
-/// the VP already, or ends as hv's own return (`unplanned::lemma_unplanned_b`). At a HLT, `at` has it so,
-/// and after an access, `Leg::given`.
+/// the VP already, or ends as hv's own return (`unplanned::lemma_unplanned_b`). At a HLT and an x2APIC
+/// MSR's access, `at` has it so (`worked`), and after another access, `Leg::given`.
 proof fn lemma_worked<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
@@ -186,7 +186,7 @@ proof fn lemma_worked<B: ControlBlock>(leg: Leg<B>)
     let (l, pic, first) = (leg.side->Some_0, leg.from.left, arbitrary());
     assert(rec.apic && leg.side is Some && sided(s.vp(leg.v), l, pic) && holds(s, leg.v, rec)) by {
         reveal(Leg::given);
-        assert(woken(leg.from) ==> rec == kept(leg.from));
+        assert(ended(leg.from, rec));
     }
     if leg.step->Finished_0 is None {
         assert forall|t: State| #[trigger] leg.takes(t) == (t == s) by {

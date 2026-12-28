@@ -17,7 +17,7 @@ use hv_spec::system::{Step as SpecStep, next};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::spec::{after_inject, delivers};
 
-use super::super::planned::{lemma_refusal, lemma_sound, lemma_yield};
+use super::super::planned::{lemma_ended_over, lemma_refusal, lemma_sound, lemma_yield};
 use super::super::side::{lemma_modeled, lemma_models, lemma_reads};
 use super::super::spec::{Leg, at, holds, runs_child, sided, sound};
 use crate::apic::history::LocalView;
@@ -231,6 +231,12 @@ pub(in crate::switch::follows) proof fn lemma_untaken<B: ControlBlock>(leg: Leg<
     let step = SpecStep::Untake { cpu: leg.cpu, event: e };
     assert(next(s, end, step));
     lemma_sound(s, end, step);
+    assert forall|rec: Record<B>| rec.apic && holds(s, v, rec) implies #[trigger] holds(
+        end,
+        v,
+        rec,
+    ) by {}
+    lemma_ended_over(s, end, v, leg.from, leg.to);
     assert(leg.takes(end));
 }
 
@@ -258,8 +264,15 @@ pub(in crate::switch::follows) proof fn lemma_pic_back<B: ControlBlock>(leg: Leg
         assert(x.events.insert(e) =~= l.events.insert(e));
         assert(next(s, end, step));
         lemma_sound(s, end, step);
+        assert forall|rec: Record<B>| rec.apic && holds(s, v, rec) implies #[trigger] holds(
+            end,
+            v,
+            rec,
+        ) by {}
+        lemma_ended_over(s, end, v, leg.from, leg.to);
         assert(leg.takes(end));
     } else {
+        lemma_ended_over(s, s, v, leg.from, leg.to);
         assert(leg.takes(s));
     }
 }
