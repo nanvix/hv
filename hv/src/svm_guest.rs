@@ -83,6 +83,12 @@ const VMMCALL_LEN: u64 = 3;
 /// The guest-physical address of the guest's code page, which is its CS base.
 const CODE_GPA: u64 = 0x1000;
 
+/// Every nested entry: P, R/W, U/S, since every nested access is a user access, and A and bit 6,
+/// as in hv-paging's NPT, so that no walk writes the tables, which `Hardware::lease` takes as a
+/// premise (`npt_preset`): bit 6 is the leaf's dirty flag, which the processor ignores in an entry
+/// that references a table (APM Vol. 2 §5.4.1).
+const ENTRY: u64 = 0x67;
+
 /// The exit codes that the guest causes (APM Vol. 2 Appendix C).
 const EXIT_NMI: u64 = 0x61;
 const EXIT_CPUID: u64 = 0x72;
@@ -122,16 +128,15 @@ impl FilterPolicy for Exits {
     }
 }
 
-/// Builds the guest's code page, its nested tables, a 4-level walk that maps guest-physical
-/// `CODE_GPA` to the code page, writable and executable, as every nested access is a user access,
-/// and the permission maps. The bootstrap processor calls this once, after `vmx::locate` and before
-/// any CPU runs the guest.
+/// Builds the guest's code page, its nested tables, a 4-level walk of `ENTRY`s that maps
+/// guest-physical `CODE_GPA` to the code page, writable and executable, and the permission maps.
+/// The bootstrap processor calls this once, after `vmx::locate` and before any CPU runs the guest.
 pub fn build() {
     let entries = [
-        (NPT_PML4, (CODE_GPA >> 39) & 0x1ff, page(NPT_PDPT) | 0x7),
-        (NPT_PDPT, (CODE_GPA >> 30) & 0x1ff, page(NPT_PD) | 0x7),
-        (NPT_PD, (CODE_GPA >> 21) & 0x1ff, page(NPT_PT) | 0x7),
-        (NPT_PT, (CODE_GPA >> 12) & 0x1ff, page(CODE) | 0x7),
+        (NPT_PML4, (CODE_GPA >> 39) & 0x1ff, page(NPT_PDPT) | ENTRY),
+        (NPT_PDPT, (CODE_GPA >> 30) & 0x1ff, page(NPT_PD) | ENTRY),
+        (NPT_PD, (CODE_GPA >> 21) & 0x1ff, page(NPT_PT) | ENTRY),
+        (NPT_PT, (CODE_GPA >> 12) & 0x1ff, page(CODE) | ENTRY),
     ];
     let pages = &raw mut PAGES;
     for (table, index, entry) in entries {
@@ -436,7 +441,8 @@ pub unsafe fn run(cpu: &PerCpu) {
     // `guest_pa`; the controls are the guest VMCB's, as `prepare` set them, with nested paging,
     // ASID 1, and TLB control 01h, so that each VMRUN flushes what the CPU caches under every ASID
     // and commits it to none; and hv keeps the nested tables that they name, the test's own in hv's
-    // image, which map only the guest's code page, as a guest's.
+    // image, which map only the guest's code page, with entries that preset their accessed and
+    // dirty flags (`ENTRY`), as a guest's.
     let mut enter = |gate: Option<&AtomicU32>, kick: Option<&Kick>| unsafe {
         svm.vmrun_guest(
             &mut gprs,

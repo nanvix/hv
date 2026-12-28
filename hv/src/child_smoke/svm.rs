@@ -101,11 +101,13 @@ fn word(pa: u64, i: u64) -> Option<u64> {
 impl SmokeBackend for Svm {
     type Processor = Runner<SmokeWiring>;
 
-    /// NPT's present, writable, and user bits: every nested access is a user access, and the leaf,
-    /// with PWT, PCD, and PAT clear, maps write-back, entry 0 of the PAT that hv runs with
-    /// (`hv_paging::hv::PAT`; APM Vol. 2 §15.25.9).
-    const TABLE: u64 = 0x7;
-    const LEAF: u64 = 0x7;
+    /// NPT's present, writable, user, and accessed bits, and bit 6, as hv-paging's NPT sets them,
+    /// so that no walk writes the tables, which `Hardware::lease` takes as a premise: every nested
+    /// access is a user access, and bit 6 is a page's dirty flag, which the processor ignores in an
+    /// entry that references a table (APM Vol. 2 §5.4.1). The leaf, with PWT, PCD, and PAT clear,
+    /// maps write-back, entry 0 of the PAT that hv runs with (`hv_paging::hv::PAT`; §15.25.9).
+    const TABLE: u64 = 0x67;
+    const LEAF: u64 = 0x67;
 
     unsafe fn with<R>(cpu: &PerCpu, f: impl FnOnce(&mut Runner<SmokeWiring>) -> R) -> Option<R> {
         // None where the CPU can't take hv's IA32_SPEC_CTRL, or may not run children.
