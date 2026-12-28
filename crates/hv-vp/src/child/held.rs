@@ -12,6 +12,9 @@ use hv_abi_verus::vp::WakeSet;
 use hv_shootdown::partition::Kick;
 use hv_virt::event::Injection;
 
+#[cfg(verus_keep_ghost)]
+use super::calls::Call;
+use super::calls::Calls;
 use super::{ApicBus, Events};
 use crate::apic::history::LocalHistory;
 use crate::apic::{LocalCell, LocalPred};
@@ -30,6 +33,14 @@ use crate::directory::slot::Claim;
 use crate::directory::{Records, VP_WORDS};
 
 verus! {
+
+/// The witness of a look that found no stale mark on a held bus's VP (`HeldBus::is_stale`), which
+/// the run's log takes (`Calls::unmarked`). Its field is private, so only that look makes one.
+// Only ghost code makes one, and plain builds erase ghost code.
+#[allow(dead_code)]
+pub tracked struct NoMark {
+    ghost private: (),
+}
 
 /// What a dispatch and its run hold of the held slot between their holds of it (`HeldBus::of_side`):
 /// the last entry of the history of the slot's APIC side that a hold of the side found or wrote,
@@ -280,12 +291,27 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         self.bus.take_stale()
     }
 
-    /// Whether the bus's VP has a stale mark (`Directory::is_stale`), which stays.
-    pub fn is_stale(&self) -> bool {
+    /// Whether the bus's VP has a stale mark (`Directory::is_stale`), which stays. A look that finds
+    /// none adds itself to the run's log, `calls`.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn is_stale(&self, calls: &mut Tracked<Calls>) -> (r: bool)
+        ensures
+            final(calls)@.made() == if r {
+                old(calls)@.made()
+            } else {
+                old(calls)@.made().push(Call::Unmarked)
+            },
+    {
         proof {
             use_type_invariant(self);
         }
-        self.bus.is_stale()
+        let r = self.bus.is_stale();
+        if !r {
+            proof {
+                calls.borrow_mut().unmarked(NoMark { private: () });
+            }
+        }
+        r
     }
 
     /// Flushes the VPs of `targets` in the bus's partition, for the bus's VP (`Directory::flush`):

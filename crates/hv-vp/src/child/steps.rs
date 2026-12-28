@@ -294,10 +294,16 @@ pub enum Step<B> {
 
 /// How far hv got with an entry before it returned the CPU to the root on its own (`Step::Yield`).
 pub enum Reach {
-    /// hv began none: it had handled its last exit, or found before the entry what ends the run
-    /// (`Host::reopen`, `HeldBus::is_stale`), or the partition is closing (`Host::refresh`).
+    /// hv began none: it had handled its last exit, or found, once it opened the CPU's entry gate,
+    /// that it owes the root something on the CPU (`Host::reopen`).
     Unasked,
-    /// hv checked what the CPU caches for the VP (`Host::refresh`), and then planned no entry.
+    /// hv opened the gate, owed the root nothing, and found another VP's TLB flush's mark on the VP
+    /// (`HeldBus::is_stale`).
+    Opened,
+    /// hv looked and found nothing that ends the run (`looked`), but the partition is closing
+    /// (`Host::refresh`).
+    Looked,
+    /// hv looked, checked what the CPU caches for the VP (`Host::refresh`), and then planned no entry.
     Checked,
     /// hv planned one, and didn't make it.
     Planned,
@@ -320,17 +326,20 @@ impl<B: ControlBlock> Step<B> {
     }
 
     /// The run's calls of its host, which were `made`, with the ones that hv has to make for the
-    /// step (`super::calls`): each entry that hv planned has its check, whose token goes unused if
-    /// hv then doesn't make the entry, and the read of the VMM's windows that its plan opens; each
-    /// entry that hv makes tells the host first, and each exit that reached the processor tells it
-    /// after (`entered`); an NMI's exit, after which the VP runs on, goes to hv's NMI handler; and
-    /// an exit that hv served has the calls that it asks for (`own::spec::calls`).
+    /// step (`super::calls`): each entry that hv planned has a look of its own for what ends the run,
+    /// which found nothing (`looked`), then its check, whose token goes unused if hv then doesn't make
+    /// the entry, and the read of the VMM's windows that its plan opens; each entry that hv makes tells
+    /// the host first, and each exit that reached the processor tells it after (`entered`); an NMI's
+    /// exit, after which the VP runs on, goes to hv's NMI handler; and an exit that hv served has the
+    /// calls that it asks for (`own::spec::calls`).
     pub open spec fn calls(self, made: Seq<Call>) -> Seq<Call> {
         match self {
-            Step::Planned(_, w) => made.push(Call::Refresh).push(Call::Windows(w)),
-            Step::Yield(_, Reach::Checked) => made.push(Call::Refresh).push(Call::Unused),
+            Step::Planned(_, w) => looked(made).push(Call::Refresh).push(Call::Windows(w)),
+            Step::Yield(_, Reach::Checked) => looked(made).push(Call::Refresh).push(Call::Unused),
             Step::Yield(_, Reach::Planned) | Step::Refused => made.push(Call::Unused),
             Step::Yield(_, Reach::Gated) => made.push(Call::Entering),
+            Step::Yield(_, Reach::Looked) => looked(made),
+            Step::Yield(_, Reach::Opened) => made.push(Call::Reopen),
             Step::Yield(_, Reach::Unasked) => made,
             Step::Served(Served { exited: e, .. }) => own::spec::calls(
                 made,
@@ -429,6 +438,15 @@ impl<B: ControlBlock> Step<B> {
             Step::Finished(stop) => finished(stop, from, to),
         }
     }
+}
+
+/// The run's calls of its host, which were `made`, with a look for what ends the run that found
+/// nothing, in its order: hv opens the CPU's entry gate and finds that it owes the root nothing there
+/// (`Host::reopen`), and then finds no other VP's TLB flush's mark on the VP (`HeldBus::is_stale`).
+/// Work that comes after the look closes the gate again, so the entry that hv plans after it gets
+/// that work, or the gate holds it back (`signal::window`).
+pub open spec fn looked(made: Seq<Call>) -> Seq<Call> {
+    made.push(Call::Reopen).push(Call::Unmarked)
 }
 
 /// The run's calls of its host, which were `made`, with the ones of an entry that reached the

@@ -966,7 +966,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         unsafe { K::take_nmi() };
     }
 
-    fn reopen(&mut self) -> bool {
+    fn reopen(&mut self, _: &mut Tracked<Calls>) -> bool {
         root::reopen(&percpu::cpus()[self.cpu])
     }
 
