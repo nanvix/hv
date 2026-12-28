@@ -76,6 +76,8 @@ impl Blocks<Block> for Heap {
         b
     }
 
+    fn retire(_: Block) {}
+
     fn forced() -> Intercepts {
         Intercepts {
             external_interrupt: false,

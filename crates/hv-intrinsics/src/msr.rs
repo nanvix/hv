@@ -10,36 +10,19 @@
 //! x2APIC's ICR sends to a CPU that reads memory that hv wrote before the write. [`try_read`]'s
 //! `rdmsr` and [`try_write`]'s `wrmsr` are neither `nomem` nor `nostack`: the #GP that they may
 //! raise pushes a frame onto the stack, and hv's handler reads the fixup table.
+//!
+//! The wrappers of `rdmsr` and `wrmsr` are in [`crate::hardware`], with the model of what each one
+//! does, as `read_msr`, `write_msr`, `try_read_msr`, and `try_write_msr`, and `write_hsave_pa`,
+//! which only the machine calls, for VM_HSAVE_PA.
 
 use core::arch::asm;
 use vstd::prelude::*;
 
-verus! {
+pub use crate::hardware::{
+    read_msr as read, try_read_msr as try_read, try_write_msr as try_write, write_msr as write,
+};
 
-/// Reads the MSR `msr`.
-///
-/// # Safety
-///
-/// The MSR must exist, and reading it must have no side effect that can break memory safety. The
-/// compiler may move memory accesses across the read.
-#[verifier::external_body]
-pub unsafe fn read(msr: u32) -> u64
-    opens_invariants none
-    no_unwind
-{
-    let (low, high): (u32, u32);
-    // SAFETY: the caller guarantees that the MSR exists and that reading it is harmless.
-    unsafe {
-        asm!(
-            "rdmsr",
-            in("ecx") msr,
-            out("eax") low,
-            out("edx") high,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    (u64::from(high) << 32) | u64::from(low)
-}
+verus! {
 
 /// A record of one WRMSR that hv executed, which verified code gets only from the write itself
 /// (`write`): the MSR, and the value that it wrote there. It doesn't say on which processor that
@@ -74,40 +57,19 @@ pub open spec fn switched(msr: u32) -> bool {
     0xc000_0081 <= msr <= 0xc000_0084 || msr == 0xc000_0102 || msr == 0xc000_0103 || msr == 0xda0
 }
 
-/// Writes `value` to the MSR `msr`, and returns the write's record. IA32_DEBUGCTL (1D9H) takes only 0
-/// here, hv's own value, on which the guests' entries under SVM count.
-///
-/// # Safety
-///
-/// The MSR must exist and accept `value`. Afterwards, hv's running state is what the code that runs
-/// next expects: its page tables and their protections (CR0.WP, CR4.SMEP and CR4.SMAP, EFER.NXE),
-/// the memory types that its mappings assume (IA32_PAT and the MTRRs), its descriptor tables and
-/// task-state segment, its stacks, and the GS base, which locates its per-CPU data. hv has no user
-/// mode and runs neither SYSCALL nor SYSENTER, so their MSRs aren't part of that state.
-#[verifier::external_body]
-pub unsafe fn write(msr: u32, value: u64) -> (w: Tracked<Written>)
-    requires
-        !switched(msr),
-        msr == 0x1d9 ==> value == 0,
-    ensures
-        w@.msr() == msr,
-        w@.value() == value,
-    opens_invariants none
-    no_unwind
-{
-    let (low, high) = (value as u32, (value >> 32) as u32);
-    // SAFETY: the caller guarantees that the MSR takes the value, and that hv's running state stays
-    // what the code that runs next expects.
-    unsafe {
-        asm!(
-            "wrmsr",
-            in("ecx") msr,
-            in("eax") low,
-            in("edx") high,
-            options(nostack, preserves_flags),
-        );
-    }
-    Tracked::assume_new()
+/// MSR `msr` is one that verified code may write (`write`, `try_write`): IA32_FEATURE_CONTROL
+/// (3AH), IA32_SPEC_CTRL (48H), IA32_DEBUGCTL (1D9H), IA32_EFER (C0000080H), and VM_CR (C0010114H),
+/// those that it writes. hv's model of the hardware takes in what a write to each one does
+/// (`State::write_msr`): it tracks IA32_EFER, and a write to one of the others changes nothing
+/// that it tracks, with the values that `write` and `try_write` allow IA32_DEBUGCTL, which leave
+/// its branch trace store off. A write to another MSR may do what the model doesn't take in: make
+/// the processor write memory, as those of Processor Trace, PEBS, and the debug store do, or change
+/// how it accesses memory, as IA32_PAT, the MTRRs, and IA32_APIC_BASE do. So an MSR joins the list
+/// only once its writes have been checked against the model. VM_HSAVE_PA (C0010117H), where VMRUN
+/// stores hv's state, isn't on it: only the machine writes that MSR, with the base of a host save
+/// area that the hardware owns (`hardware::machine::Core::set_host_save`).
+pub open spec fn writable(msr: u32) -> bool {
+    msr == 0x3a || msr == 0x48 || msr == 0x1d9 || msr == 0xc000_0080 || msr == 0xc001_0114
 }
 
 /// Makes every earlier store globally visible before a later `wrmsr` runs. A `wrmsr` to an x2APIC
@@ -122,88 +84,6 @@ pub fn fence()
 {
     // SAFETY: `mfence` and `lfence` only order the processor's memory accesses and instructions.
     unsafe { asm!("mfence", "lfence", options(nostack, preserves_flags)) };
-}
-
-/// Writes `value` to the MSR `msr` if the processor takes it, and returns whether it did. A write
-/// that the processor refuses with #GP, such as one to an MSR that it doesn't have or one that
-/// sets a reserved bit, changes nothing: hv's #GP handler resumes after the `wrmsr`, through the
-/// entry that this adds to the `.hv_fixup` table (the fault's address, then the resume address).
-///
-/// # Safety
-///
-/// If the processor takes the write, hv's running state is afterwards what the code that runs next
-/// expects, as for [`write`]. The processor must run on hv's IDT, whose #GP handler resumes at the
-/// fixups.
-#[verifier::external_body]
-pub unsafe fn try_write(msr: u32, value: u64) -> bool
-    requires
-        !switched(msr),
-    opens_invariants none
-    no_unwind
-{
-    let (low, high) = (value as u32, (value >> 32) as u32);
-    let ok: u32;
-    // SAFETY: the caller guarantees that hv's running state stays what the code that runs next
-    // expects if the processor takes the write, and that a #GP at the `wrmsr` resumes at the label
-    // after it, with `ok` still 0.
-    unsafe {
-        asm!(
-            "xor {ok:e}, {ok:e}",
-            "2:",
-            "wrmsr",
-            "mov {ok:e}, 1",
-            "3:",
-            ".pushsection .hv_fixup, \"a\"",
-            ".balign 8",
-            ".quad 2b, 3b",
-            ".popsection",
-            ok = out(reg) ok,
-            in("ecx") msr,
-            in("eax") low,
-            in("edx") high,
-        );
-    }
-    ok != 0
-}
-
-/// Reads the MSR `msr` if the processor has it: `None` if the `rdmsr` faults with #GP, as it does
-/// for an MSR that the processor doesn't have. hv's #GP handler resumes after the `rdmsr`, through
-/// the entry that this adds to the `.hv_fixup` table, as for [`try_write`].
-///
-/// # Safety
-///
-/// If the processor has the MSR, reading it must have no side effect that can break memory safety,
-/// as for [`read`]. The processor must run on hv's IDT, whose #GP handler resumes at the fixups.
-#[verifier::external_body]
-pub unsafe fn try_read(msr: u32) -> Option<u64>
-    opens_invariants none
-    no_unwind
-{
-    let (low, high, ok): (u32, u32, u32);
-    // SAFETY: the caller guarantees that reading the MSR is harmless, and that a #GP at the
-    // `rdmsr` resumes at the label after it, with `ok` still 0.
-    unsafe {
-        asm!(
-            "xor {ok:e}, {ok:e}",
-            "2:",
-            "rdmsr",
-            "mov {ok:e}, 1",
-            "3:",
-            ".pushsection .hv_fixup, \"a\"",
-            ".balign 8",
-            ".quad 2b, 3b",
-            ".popsection",
-            ok = out(reg) ok,
-            in("ecx") msr,
-            out("eax") low,
-            out("edx") high,
-        );
-    }
-    if ok != 0 {
-        Some((u64::from(high) << 32) | u64::from(low))
-    } else {
-        None
-    }
 }
 
 } // verus!

@@ -25,18 +25,19 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use hv_intrinsics::cpu;
 use hv_intrinsics::msr;
-use hv_intrinsics::svm::{self, Entry, Gprs, Kick, Switch};
+use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch};
 use hv_svm::filter::Maps;
 use hv_svm::intercepts::Vectors;
 use hv_svm::offer::MACHINE_CHECK;
 use hv_svm::vmcb::{Segment, Vmcb};
 use hv_virt::caps::Intercepts;
 use hv_virt::filter::FilterPolicy;
+use vstd::prelude::{Ghost, Tracked};
 
 use crate::gdt;
 use crate::log::{error, info};
 use crate::mitigation;
-use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::vmx::physical;
 
 /// A 4-KByte page of the shared guest setup.
@@ -58,11 +59,9 @@ static mut MAPS: Maps = Maps {
     msr: [0; 1024],
 };
 
-/// The CPUs' guest VMCBs and host VMCBs, by CPU index.
+/// The CPUs' guest VMCBs, by CPU index.
 // SAFETY: a VMCB is integers, for which zero is a value.
 static mut VMCBS: [Vmcb; MAX_CPUS] = unsafe { core::mem::zeroed() };
-// SAFETY: as for `VMCBS`.
-static mut HOST_VMCBS: [Vmcb; MAX_CPUS] = unsafe { core::mem::zeroed() };
 
 /// The guest's code, at the start of its page, in real mode: ADD EBX, ECX, CPUID, VMMCALL, then a
 /// loop.
@@ -83,6 +82,12 @@ const VMMCALL_LEN: u64 = 3;
 
 /// The guest-physical address of the guest's code page, which is its CS base.
 const CODE_GPA: u64 = 0x1000;
+
+/// Every nested entry: P, R/W, U/S, since every nested access is a user access, and A and bit 6,
+/// as in hv-paging's NPT, so that no walk writes the tables, which `Hardware::lease` takes as a
+/// premise (`npt_preset`): bit 6 is the leaf's dirty flag, which the processor ignores in an entry
+/// that references a table (APM Vol. 2 §5.4.1).
+const ENTRY: u64 = 0x67;
 
 /// The exit codes that the guest causes (APM Vol. 2 Appendix C).
 const EXIT_NMI: u64 = 0x61;
@@ -123,16 +128,15 @@ impl FilterPolicy for Exits {
     }
 }
 
-/// Builds the guest's code page, its nested tables, a 4-level walk that maps guest-physical
-/// `CODE_GPA` to the code page, writable and executable, as every nested access is a user access,
-/// and the permission maps. The bootstrap processor calls this once, after `vmx::locate` and before
-/// any CPU runs the guest.
+/// Builds the guest's code page, its nested tables, a 4-level walk of `ENTRY`s that maps
+/// guest-physical `CODE_GPA` to the code page, writable and executable, and the permission maps.
+/// The bootstrap processor calls this once, after `vmx::locate` and before any CPU runs the guest.
 pub fn build() {
     let entries = [
-        (NPT_PML4, (CODE_GPA >> 39) & 0x1ff, page(NPT_PDPT) | 0x7),
-        (NPT_PDPT, (CODE_GPA >> 30) & 0x1ff, page(NPT_PD) | 0x7),
-        (NPT_PD, (CODE_GPA >> 21) & 0x1ff, page(NPT_PT) | 0x7),
-        (NPT_PT, (CODE_GPA >> 12) & 0x1ff, page(CODE) | 0x7),
+        (NPT_PML4, (CODE_GPA >> 39) & 0x1ff, page(NPT_PDPT) | ENTRY),
+        (NPT_PDPT, (CODE_GPA >> 30) & 0x1ff, page(NPT_PD) | ENTRY),
+        (NPT_PD, (CODE_GPA >> 21) & 0x1ff, page(NPT_PT) | ENTRY),
+        (NPT_PT, (CODE_GPA >> 12) & 0x1ff, page(CODE) | ENTRY),
     ];
     let pages = &raw mut PAGES;
     for (table, index, entry) in entries {
@@ -389,19 +393,23 @@ static mut OUTCOMES: [Option<Outcome>; MAX_CPUS] = [None; MAX_CPUS];
 /// `mitigation::settle`, which establishes what the trampoline's barriers need, before it comes
 /// online, and after the bootstrap processor's `build`.
 pub unsafe fn run(cpu: &PerCpu) {
-    // SAFETY: this is the CPU's own data, and it isn't online yet.
-    if unsafe { cpu.svm() }.is_none() {
+    // SAFETY: this is the CPU's own data, and it isn't online yet, so no other CPU reads its SVM
+    // state, and this is the only reference to it.
+    let Some(svm) = (unsafe { cpu.svm_mut() }) else {
         return;
-    }
+    };
     let start = cpu::read_tsc();
     let i = cpu.index as usize;
-    // SAFETY: only the addresses are taken.
-    let (host, guest) = unsafe { (&raw mut HOST_VMCBS[i], &raw mut VMCBS[i]) };
-    let (host_pa, guest_pa) = (physical(host as u64), physical(guest as u64));
-    // SAFETY: SVM is on, and the host VMCB is this CPU's own page, which nothing else uses.
-    unsafe { svm::vmsave(host_pa) };
+    // SAFETY: only the address is taken.
+    let guest = unsafe { &raw mut VMCBS[i] };
+    let guest_pa = physical(guest as u64);
+    // SAFETY: this CPU runs it, with SVM on (`svm::start`).
+    unsafe { svm.save_host() };
+    // Trusted premise (`Handle::claim`): the ghost address is `guest_pa`, this CPU's guest VMCB, a
+    // page of hv's image that never holds a frame of hv's guests' tables.
+    let _claim = percpu::handle().claim(Ghost::assume_new());
     // SAFETY: the guest VMCB is this CPU's own, which the processor reads and writes only while
-    // `svm::vmrun_guest` runs.
+    // `Cpu::vmrun_guest` runs.
     let vmcb = || unsafe { &mut *guest };
     prepare(vmcb());
     let mut gprs = Gprs { regs: [0; 16] };
@@ -425,13 +433,26 @@ pub unsafe fn run(cpu: &PerCpu) {
     };
     // SAFETY: SVM is on with this CPU's host save area, and hv runs with RFLAGS.IF clear; the
     // guest's VMCB keeps it to its code page, intercepts NMIs and no SMIs, and is this CPU's own; the
-    // host VMCB holds hv's state from `vmsave`; `mitigations` found what `switch` turns on;
+    // host VMCB holds hv's state from `save_host`; `mitigations` found what `switch` turns on;
     // IA32_DEBUGCTL holds 0, since `svm::start` cleared it (`hv_svm::cpu::enable`) and only the
     // trampoline writes it afterwards, putting 0 back, and the maps make the guest's writes to it
     // exit, as they make every MSR access but IA32_SPEC_CTRL's; and the kick is this CPU's, in
-    // x2APIC mode.
+    // x2APIC mode. Trusted premises (`Cpu::vmrun_guest`): the claim is the one above, on
+    // `guest_pa`; the controls are the guest VMCB's, as `prepare` set them, with nested paging,
+    // ASID 1, and TLB control 01h, so that each VMRUN flushes what the CPU caches under every ASID
+    // and commits it to none; and hv keeps the nested tables that they name, the test's own in hv's
+    // image, which map only the guest's code page, with entries that preset their accessed and
+    // dirty flags (`ENTRY`), as a guest's.
     let mut enter = |gate: Option<&AtomicU32>, kick: Option<&Kick>| unsafe {
-        svm::vmrun_guest(&mut gprs, guest_pa, host_pa, gate, &mut switch, kick)
+        svm.vmrun_guest(
+            &mut gprs,
+            guest_pa,
+            gate,
+            &mut switch,
+            kick,
+            Tracked::assume_new(),
+            Ghost::assume_new(),
+        )
     };
     let gated = enter(Some(&closed), None);
     let kicked = enter(Some(&open), Some(&kick));
@@ -445,10 +466,20 @@ pub unsafe fn run(cpu: &PerCpu) {
     let host_spec_ctrl = switch.host_spec_ctrl;
     // One run of the guest's IA32_SPEC_CTRL code to its next VMMCALL, past which it moves the
     // guest: whether it exited there with hv's value back.
-    let spec_entry = |gprs: &mut Gprs, switch: &mut Switch| {
-        // SAFETY: as for `enter`'s entries; the guest's code also reads and writes
-        // IA32_SPEC_CTRL, with values that the CPU takes.
-        let e = unsafe { svm::vmrun_guest(gprs, guest_pa, host_pa, None, switch, None) };
+    let mut spec_entry = |gprs: &mut Gprs, switch: &mut Switch| {
+        // SAFETY: as for `enter`'s entries, with their premises; the guest's code also reads and
+        // writes IA32_SPEC_CTRL, with values that the CPU takes.
+        let e = unsafe {
+            svm.vmrun_guest(
+                gprs,
+                guest_pa,
+                None,
+                switch,
+                None,
+                Tracked::assume_new(),
+                Ghost::assume_new(),
+            )
+        };
         // SAFETY: as in `mitigations`.
         let now = unsafe { msr::try_read(IA32_SPEC_CTRL) };
         let exited = e == Entry::Exited && vmcb().control.exit_code == EXIT_VMMCALL;
@@ -506,9 +537,20 @@ pub unsafe fn run(cpu: &PerCpu) {
     // IA32_SPEC_CTRL runs, so that those run as without it.
     (switch.guest_debugctl, switch.debugctl) = (BTF, true);
     vmcb().save.rip = VMMCALL_RIP;
-    // SAFETY: as for `enter`'s entries; IA32_DEBUGCTL takes BTF, an architectural bit (APM Vol. 2
-    // §13.1.1.6), and only the trampoline writes it, putting hv's 0 back.
-    let last = unsafe { svm::vmrun_guest(&mut gprs, guest_pa, host_pa, None, &mut switch, None) };
+    // SAFETY: as for `enter`'s entries, with their premises; IA32_DEBUGCTL takes BTF, an
+    // architectural bit (APM Vol. 2 §13.1.1.6), and only the trampoline writes it, putting hv's 0
+    // back.
+    let last = unsafe {
+        svm.vmrun_guest(
+            &mut gprs,
+            guest_pa,
+            None,
+            &mut switch,
+            None,
+            Tracked::assume_new(),
+            Ghost::assume_new(),
+        )
+    };
     // SAFETY: as in `mitigations`; reading IA32_DEBUGCTL changes nothing.
     let debugctl_after = unsafe { msr::try_read(IA32_DEBUGCTL) };
     let debugctl = last == Entry::Exited

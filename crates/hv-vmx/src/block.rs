@@ -16,6 +16,9 @@
 use hv_hwspec::regs::Reg as HwReg;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
+use hv_intrinsics::hardware::machine::Handle;
+#[cfg(verus_only)]
+use hv_intrinsics::hardware::{PAGE, physical};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
@@ -31,11 +34,12 @@ use hv_virt::guest::proofs::{lemma_regs, lemma_regs_wf};
 use hv_virt::guest::spec::{Guest, regs};
 use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use vstd::prelude::*;
+use vstd::raw_ptr::PointsToRaw;
 
 use crate::caps::Caps;
 use crate::filter::Filter;
 use crate::view;
-use crate::vmcs::{self, Checked, Choice, SOFT_CR2, SOFT_DR6, Unchecked, Vmcs};
+use crate::vmcs::{self, Checked, Choice, SOFT_CR2, SOFT_DR6, Unchecked, Vmcs, VmcsRegion};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -57,8 +61,8 @@ pub struct Block {
     pub(crate) timer: Option<u64>,
     pub(crate) nested_root: u64,
     pub(crate) vp_tag: u64,
-    /// The CPU on which the VMCS is active.
-    pub(crate) cpu: Option<u32>,
+    /// The VMCS region, which names the block, with the CPU on which the VMCS is active.
+    pub(crate) region: VmcsRegion,
     /// hv-virt's launch state. It follows the processor's (`vmcs.launched`) except after an entry
     /// that failed, after which hv-virt counts the block as launched while the processor still
     /// launches it.
@@ -85,7 +89,7 @@ pub enum Part {
 }
 
 impl Block {
-    /// A VP's block, with its VMCS in the frame at `region`: inactive and clear, with the controls
+    /// A VP's block, with its VMCS in `region`: inactive and clear, with the controls
     /// that hv always sets on `caps`'s processor, `filter`, a real-mode guest at address 0 with
     /// its other registers 0, and no injection, window, timer, translation, or TSC offset. Its EPT
     /// pointer and VPID are 0, which fail the entry checks until `set_translation`. `host` is a
@@ -94,15 +98,17 @@ impl Block {
     /// needs, and its VMCS keeps TPAUSE, UMONITOR, and UMWAIT from running natively
     /// (`caps::PROC2_USER_WAIT`), and its XSAVES and XRSTORS from reaching the supervisor state
     /// that IA32_XSS enables (`Unchecked::xss_exiting`).
-    ///
-    /// # Safety
-    ///
-    /// `region` is a 4-KByte frame of hv's that starts with the VMCS revision identifier
-    /// (`Caps::revision`), and no other block uses it.
-    pub unsafe fn new(caps: &Caps, host: VmcsHost, region: u64, filter: &Filter, child: bool) -> (b:
+    pub fn new(caps: &Caps, host: VmcsHost, region: VmcsRegion, filter: &Filter, child: bool) -> (b:
         Block)
+        requires
+            region.spec_cpu() is None,
         ensures
-            b.placement() == (Placement { id: region, cpu: None, launched: false, child }),
+            b.placement() == (Placement {
+                id: region.spec_base(),
+                cpu: None,
+                launched: false,
+                child,
+            }),
             b.guest().filter == filter@,
             b.guest().injection is None,
             !b.guest().interrupt_window && !b.guest().nmi_window,
@@ -154,12 +160,12 @@ impl Block {
             },
         };
         let mut b = Block {
-            vmcs: Vmcs::new(region, checked, unchecked),
+            vmcs: Vmcs::new(checked, unchecked),
             filter: *filter,
             timer: None,
             nested_root: 0,
             vp_tag: 0,
-            cpu: None,
+            region,
             launched: false,
             child,
             spec_ctrl: 0,
@@ -271,7 +277,33 @@ impl Block {
                 None => self.placement().cpu is None,
             },
     {
-        self.cpu
+        self.region.cpu
+    }
+
+    /// The block's VMCS region, which hv may give to another block once the VMCS is inactive
+    /// (`active_on`), clearing the VMCS first if not.
+    pub fn release(self) -> (r: VmcsRegion)
+        ensures
+            r.spec_base() == self.placement().id,
+            match r.spec_cpu() {
+                Some(c) => self.placement().cpu == Some(c as nat),
+                None => self.placement().cpu is None,
+            },
+    {
+        self.region
+    }
+
+    /// Retires the block, whose VMCS is active nowhere, and takes its region back from the
+    /// hardware, through `handle`: returns the permission to the region's frame
+    /// (`VmcsRegion::reclaim`), which hv may then use for anything.
+    pub fn retire(self, handle: &Handle) -> (perm: Tracked<PointsToRaw>)
+        requires
+            self.placement().cpu is None,
+        ensures
+            perm@.is_range(self.placement().id as int, PAGE as int),
+            perm@.provenance() == physical(),
+    {
+        self.region.reclaim(handle)
     }
 
     /// An entry ran since the block was last cleared (`Placement::launched`).

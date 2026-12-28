@@ -91,6 +91,16 @@ pub trait RegFile {
     /// The guests' runs on the processor so far, the last one last.
     spec fn runs(&self) -> Seq<Run>;
 
+    /// The processor's hold on the hardware, through which its entries go.
+    type Hold;
+
+    /// Whether the processor may enter a guest with hold `hold`: its current VMCS holds the
+    /// controls that hv wrote for the entry (`hardware::machine::entry_ready`).
+    spec fn ready(hold: &Self::Hold) -> bool;
+
+    /// Whether hold `new` is still the one that `old` was: hv's index of the processor stays.
+    spec fn kept(old: &Self::Hold, new: &Self::Hold) -> bool;
+
     /// MOV from soft register `r`. Written back, a value that DR6 holds stays as it is.
     fn read(&mut self, r: Reg) -> (v: u64)
         requires
@@ -123,7 +133,9 @@ pub trait RegFile {
     ;
 
     /// Enters the guest of the current VMCS, with VMRESUME if `launched` and VMLAUNCH otherwise, as
-    /// `vmx::vmlaunch` does. Each entry uses up what hv prepared for it (`Prepared::ok`, T8): the
+    /// `hardware::vmlaunch` does, through the processor's hold, `hold`, whose VMCS holds the
+    /// controls that hv wrote for the entry (`ready`). Each entry uses up what hv prepared for it
+    /// (`Prepared::ok`, T8): the
     /// VMCS holds the shadow that `run` checked and wrote, and the trampoline does what `prepared`
     /// says around the run. `caps` are the processor's capabilities, by which the shadow passed the
     /// checks, and are here for that alone. If the guest ran, it found what the processor held in
@@ -152,10 +164,11 @@ pub trait RegFile {
     ///
     /// # Safety
     ///
-    /// As for `vmx::vmlaunch`.
+    /// As for `hardware::vmlaunch`.
     #[allow(clippy::too_many_arguments, reason = "the entry's, what it uses up, and the processor's token")]
     unsafe fn enter_checked(
         &mut self,
+        hold: &mut Self::Hold,
         launched: bool,
         gprs: &mut Gprs,
         gate: Option<&AtomicU32>,
@@ -166,9 +179,11 @@ pub trait RegFile {
         held: &mut Tracked<Held>,
     ) -> (e: (Result<Entry, VmFail>, Tracked<Option<Exited>>))
         requires
+            Self::ready(old(hold)),
             prepared.ok(launched),
             prepared.switch == *old(switch) && prepared.caps == caps@,
         ensures
+            Self::kept(old(hold), final(hold)),
             if e.0 matches Ok(Entry::Exited) {
                 let run = final(self).runs().last();
                 let c = prepared.vmcs.checked.controls;
@@ -484,8 +499,9 @@ impl<R: RegFile> SoftSwitch<R> {
         }
     }
 
-    /// Enters the guest of `vmcs`, the current VMCS's shadow, a child's if `child`, with its
-    /// general and soft registers in the processor, and takes both back after it ran. An entry that
+    /// Enters the guest of `vmcs`, the current VMCS's shadow, a child's if `child`, through the
+    /// processor's hold, `hold` (`RegFile::enter_checked`), with its general and soft registers in
+    /// the processor, and takes both back after it ran. An entry that
     /// didn't happen leaves them in `vmcs` as they were. `prepared` is what hv prepared for this
     /// entry, of this shadow, on a processor with capabilities `caps`, and `filter` is the guest's.
     /// A run's record says that it was of this shadow, with this switch (`spec::ran_as`). What the
@@ -494,10 +510,11 @@ impl<R: RegFile> SoftSwitch<R> {
     ///
     /// # Safety
     ///
-    /// As for `vmx::vmlaunch`.
+    /// As for `hardware::vmlaunch`.
     #[allow(clippy::too_many_arguments, reason = "the entry's, what it uses up, and the processor's token")]
     pub(super) unsafe fn enter_checked(
         &mut self,
+        hold: &mut R::Hold,
         vmcs: &mut Vmcs,
         child: bool,
         gate: Option<&AtomicU32>,
@@ -508,10 +525,12 @@ impl<R: RegFile> SoftSwitch<R> {
         held: &mut Tracked<Held>,
     ) -> (e: (Result<Entry, VmFail>, Tracked<Option<Exited>>))
         requires
+            R::ready(old(hold)),
             prepared.ok(old(vmcs).launched),
             prepared.vmcs == *old(vmcs) && prepared.child == child,
             prepared.switch == *old(switch) && prepared.caps == caps@,
         ensures
+            R::kept(old(hold), final(hold)),
             if e.0 matches Ok(Entry::Exited) {
                 &&& e.1@ matches Some(x) && fields::passed(
                     final(self).runs().last(),
@@ -566,6 +585,7 @@ impl<R: RegFile> SoftSwitch<R> {
         // SAFETY: as the caller guarantees.
         let (e, exited) = unsafe {
             self.regs.enter_checked(
+                hold,
                 vmcs.launched,
                 &mut gprs,
                 gate,

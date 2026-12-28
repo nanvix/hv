@@ -16,7 +16,7 @@ use super::eventinj;
 use crate::block::events::{OwnDebug, V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
 use crate::block::{Block, GuestBits};
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, handle};
 use crate::intercepts::{HLT, INTR, INVLPGB, IRET, VINTR};
 use crate::step::vectors;
 use crate::view::CR0_SELECTIVE;
@@ -55,7 +55,16 @@ fn guest_of(child: bool, spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
         spec_ctrl: 7,
         efer: 0xd01,
     };
-    let mut b = Block::new(pa, page, perm, &filter, child, spec_ctrl_virtualized, bits);
+    let mut b = Block::new(
+        pa,
+        page,
+        perm,
+        handle(),
+        &filter,
+        child,
+        spec_ctrl_virtualized,
+        bits,
+    );
     // LME and LMA; PG, ET, and PE; PAE; RFLAGS' bit 1; a 64-bit code segment and a data segment;
     // and a busy TSS.
     for (r, v) in [

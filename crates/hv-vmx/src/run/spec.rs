@@ -345,11 +345,9 @@ pub open spec fn made(e: Entry) -> bool {
     exists|p: Prepared, launched: bool| #[trigger] p.ok(launched) && e == p.entry(launched)
 }
 
-/// VMCS shadow `new` keeps what an entry and an exit don't change of `old`: its region, its
-/// controls, its host state, and the fields beside them but the guest's RSP and
-/// IA32_SYSENTER_CS, which the exit saves.
+/// VMCS shadow `new` keeps what an entry and an exit don't change of `old`: its controls, its host
+/// state, and the fields beside them but the guest's RSP and IA32_SYSENTER_CS, which the exit saves.
 pub open spec fn kept(old: Vmcs, new: Vmcs) -> bool {
-    &&& new.region == old.region
     &&& new.checked.controls == old.checked.controls
     &&& new.checked.host == old.checked.host
     &&& new.unchecked.host_sysenter_cs == old.unchecked.host_sysenter_cs

@@ -455,7 +455,12 @@ global_asm!(
     "hv_root_smoke_report",
     "jmp 5b",
     ".Lroot_smoke_line:",
-    ".asciz \"root-smoke: check 0x\\001\\001 failed on APIC ID 0x\\001\\001\\n\"",
+    // The 1s are bytes of their own: the trust report can't read `\001\001`, which in a macro's
+    // body could paste two of its arguments together.
+    ".ascii \"root-smoke: check 0x\"",
+    ".byte 1, 1",
+    ".ascii \" failed on APIC ID 0x\"",
+    ".byte 1, 1, 0x0a, 0",
     // Their offsets in the program's page.
     ".set .Lroot_smoke_failed_at, .Lroot_smoke_failed - hv_root_smoke_start",
     ".set .Lroot_smoke_line_at, .Lroot_smoke_line - hv_root_smoke_start",
