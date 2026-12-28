@@ -17,7 +17,7 @@ use super::super::planned::lemma_sound;
 use super::super::side::{lemma_held_over, lemma_modeled};
 use super::super::spec::{Leg, at, ended, holds, kept, may_access, runs_child, worked};
 use super::planned::lemma_expires;
-use super::regs::{lemma_ended_kept, lemma_msr_ended};
+use super::regs::{lemma_access_ended, lemma_ended_kept};
 use crate::apic::access::spec::{applies, side_result};
 use crate::apic::halt::Halt as HvHalt;
 use crate::apic::halt::spec::decision;
@@ -145,7 +145,8 @@ proof fn lemma_access_takes<B: ControlBlock>(
         a.left.value() == Some(l),
         a.rec == leg.from.rec,
         limits_ok(a.rec.table(), a.rec.limits),
-        may_access(a, b, b.vp(leg.v).regs),
+        a.named(),
+        may_access(a, b),
         runs_child(b, leg.cpu, leg.v, true),
         models(b.vp(leg.v), kept(leg.from), f, leg.from.left),
     ensures
@@ -177,7 +178,8 @@ proof fn lemma_access_exits<B: ControlBlock>(
         a.left.value() == Some(l),
         a.rec == leg.from.rec,
         limits_ok(a.rec.table(), a.rec.limits),
-        may_access(a, b, b.vp(leg.v).regs),
+        a.named(),
+        may_access(a, b),
         runs_child(b, leg.cpu, leg.v, true),
         models(b.vp(leg.v), kept(leg.from), f, leg.from.left),
     ensures
@@ -246,8 +248,8 @@ proof fn lemma_access_leads<B: ControlBlock>(
 
 /// A stage B VP's access to its vLAPIC: the VP's `Run`, and hv-spec's `Exit::Apic`, which leaves the
 /// side that the hold left (`stage_b::access::lemma_access_b`), or no step for one that the vLAPIC
-/// doesn't claim. After an access to an x2APIC MSR, hv-spec's VP has the registers that the exit's end
-/// leaves (`regs::lemma_msr_ended`); after one by CR8 or at the xAPIC page, that's still #2784's.
+/// doesn't claim. After an access to an x2APIC MSR or by CR8, hv-spec's VP has the registers that the
+/// exit's end leaves (`regs::lemma_access_ended`); after one at the xAPIC page, that's still #2784's.
 pub(in crate::switch::follows) proof fn lemma_accessed<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
@@ -264,8 +266,7 @@ pub(in crate::switch::follows) proof fn lemma_accessed<B: ControlBlock>(leg: Leg
         let (k, l) = (kept(leg.from), a.left.value()->Some_0);
         let b = leg.ran(k);
         let end = apic_end(a, l, b, leg.cpu);
-        assert(a.vp == leg.v && a.found.value() == leg.side && may_access(a, leg.s, leg.regs(k)))
-            by {
+        assert(a.vp == leg.v && a.found.value() == leg.side && may_access(a, leg.s)) by {
             reveal(Leg::given);
         }
         lemma_runs(leg, k);
@@ -275,7 +276,7 @@ pub(in crate::switch::follows) proof fn lemma_accessed<B: ControlBlock>(leg: Leg
             leg.v,
             rec,
         ) by {
-            lemma_msr_ended(leg, a, end, rec);
+            lemma_access_ended(leg, a, end, rec);
         }
         lemma_access_leads(leg, a, l, b, end);
         assert forall|t: State| #[trigger] leg.takes(t) == (t == end) by {
