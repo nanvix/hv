@@ -122,11 +122,12 @@ pub fn stopping() -> bool {
 }
 
 /// Stops this CPU for good if another CPU reports a fatal error: hv's invariants may no longer
-/// hold, so no CPU may enter a partition again. hv's NMI handler calls this right after it consumes
-/// the kick flag, so the reporting CPU's kick stops a CPU wherever it is in hv. A partition's run
-/// loop must call it right before each VM entry, and on each NMI exit right after
-/// `smp::take_kick`: a CPU that the kick finds in a partition then stops at its NMI exit, and one
-/// that checked just before the report began takes the kick's NMI as soon as it enters. The
+/// hold, so no CPU may enter a partition again. hv's NMI handler calls this once it has consumed
+/// the kick flag and done what an access of the root's to the SMI command port asks of it
+/// (`smi::nmi`), so the reporting CPU's kick stops a CPU wherever it is in hv. A partition's run
+/// loop must call it right before each VM entry, and give the NMI of each NMI exit to that handler
+/// (`Backend::take_nmi`): a CPU that the kick finds in a partition then stops at its NMI exit, and
+/// one that checked just before the report began takes the kick's NMI as soon as it enters. The
 /// reporting CPU itself goes on.
 pub fn park_if_stopping() {
     let reporter = STOPPING.load(Ordering::Relaxed);
