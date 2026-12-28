@@ -26,16 +26,21 @@ use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
 /// it's one of the exceptions that docs/TRUSTED.md's "Policy" names, such as the checked path's
 /// entry. T6's is that while hv runs guests, only the switch between them writes a register that hv
 /// must switch in software: hv-intrinsics' wrappers `write_cr2`, `write_dr`, and `write_dr6` write
-/// those, and so does its `general_detect_write_dr0`, which hv's test-db hook calls. T1's is that
+/// those, and so does its `general_detect_write_dr0`, which hv's test-db hook calls. So, through
+/// hv's #DB handler, do its `general_detect_read_dr0` and `write_dr7`, which the hook calls too:
+/// they set DR7.GD, or may, as `general_detect_write_dr0` does, and then the next MOV of a debug
+/// register raises a general-detect #DB, after which the handler writes DR6. Under VMX, where hv
+/// switches DR6 in software, a VM exit clears GD, so in hv only these three set it. T1's is that
 /// TranslateGva's walk loads a word of RAM only where the child's address space maps it: `load_ram`
 /// is hv-paging's load for that walk, and hv-partition's port to it. T4's is that each CPU has one
 /// slot for its checks before an entry (hv-virt's `CheckSlot`), so that a check's token is of the
 /// CPU's latest one: `check_slot` is the one function that makes a slot, and only hv-svm's run
 /// takes a check back from a loan of one (`callers_check`), for its first VMRUN.
-const RESTRICTED: [(&str, &str); 16] = [
+const RESTRICTED: [(&str, &str); 18] = [
     ("callers_check", "T4"),
     ("check_slot", "T4"),
     ("enter_checked", "T8"),
+    ("general_detect_read_dr0", "T6"),
     ("general_detect_write_dr0", "T6"),
     ("load_ram", "T1"),
     ("svm_enter", "T8"),
@@ -49,6 +54,7 @@ const RESTRICTED: [(&str, &str); 16] = [
     ("write_cr2", "T6"),
     ("write_dr", "T6"),
     ("write_dr6", "T6"),
+    ("write_dr7", "T6"),
 ];
 
 /// The names that are restricted in assembly alone, since Rust code may give them to its own items:

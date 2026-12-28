@@ -38,7 +38,7 @@ pub mod takeover;
 #[cfg(feature = "test-smi-lock")]
 use hv_boot::locks::{CONFIG_ADDRESS, CONFIG_DATA};
 #[cfg(feature = "test-db")]
-use hv_intrinsics::dr::{self, DR7_GD, DR7_RESET};
+use hv_intrinsics::dr::{DR7_GD, DR7_RESET};
 #[cfg(feature = "test-db")]
 use hv_intrinsics::hardware;
 #[cfg(feature = "test-gp")]
@@ -154,7 +154,7 @@ fn write_dr0(value: u64, rex: bool) -> bool {
 fn read_dr0(rex: bool) -> (bool, u64) {
     RESUMED_AT.store(0, Ordering::Relaxed);
     // SAFETY: hv runs on its IDT, whose #DB handler resumes the general-detect #DB at the MOV.
-    let (at, dr7, dr6, value) = unsafe { dr::general_detect_read_dr0(rex) };
+    let (at, dr7, dr6, value) = unsafe { hardware::general_detect_read_dr0(rex) };
     (resumed(at, dr7, dr6), value)
 }
 
@@ -174,7 +174,7 @@ pub fn recover_general_detect() {
         .count();
     let kept = rax == 0x1000 && r8 == 0x2000;
     // SAFETY: DR7 gets its value at reset back, which arms nothing.
-    unsafe { dr::write_dr7(DR7_RESET) };
+    unsafe { hardware::write_dr7(DR7_RESET) };
     hardware::write_dr(0, 0);
     info!("general detect: {resumed} of 4 MOVs of DR0 resumed, values kept: {kept}");
 }
