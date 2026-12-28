@@ -65,6 +65,7 @@ use hv_virt::reflect::{self, Recorded, Reflection};
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
+use hv_vmx::vmcs::VmcsRegion;
 use hv_vp::icr;
 use hv_vp::root::{self as exits, Next};
 use hv_vp::signal::{self, Pending, latch};
@@ -80,7 +81,7 @@ use crate::backend::{RootBackend, Vmx};
 use crate::hvctl;
 use crate::hypercall::PartitionTable;
 use crate::log::{error, info};
-use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::ports::space::ChildFormat;
 use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
@@ -606,6 +607,16 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             interrupted = Some(machine_check(index, &block, info, &mut local, &mut held));
             continue;
         }
+        if let Exit::PortIo {
+            port,
+            size,
+            write: true,
+            string: false,
+            ..
+        } = info.exit
+        {
+            native.log_dropped_sleep(port, size.into(), block.reg(Reg::Gpr(0)) as u32);
+        }
         let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
         if K::COPIES_CACHE_DISABLE
             && matches!(info.exit, Exit::CrAccess { cr: 0, .. })
@@ -742,19 +753,25 @@ fn nested_workarounds() -> bool {
 }
 
 /// The root vCPU's VMCS on the CPU with index `index`, `vmx` (`RootBackend::root_block` under
-/// VMX): in the CPU's VMCS region, with the root's filter, the exits that the root needs (NMIs,
-/// which are hv's kicks; PAUSE under another hypervisor; and those that the CPU forces), hv's CR0
-/// and CR4 bits, and the root's EPT.
+/// VMX): in the CPU's VMCS region, which it gives the hardware, with the root's filter, the exits
+/// that the root needs (NMIs, which are hv's kicks; PAUSE under another hypervisor; and those that
+/// the CPU forces), hv's CR0 and CR4 bits, and the root's EPT. The CPU's run loop calls this once.
 pub(crate) fn vmx_block(index: usize, vmx: &mut Cpu, record: &Record<Filter>) -> Block {
     let regions = &raw mut VMCSS;
-    // SAFETY: only this CPU uses its VMCS region.
+    // SAFETY: only this CPU uses its VMCS region, and it writes it only here, before it gives it to
+    // the hardware.
     let region = unsafe { &mut (*regions)[index] };
     region.0[0] = vmx.caps().revision();
     let pa = vmx::physical(region as *const Region as u64);
+    // SAFETY: the region is a frame of hv's image, which starts with the revision identifier, and
+    // which nothing else uses from now on. Trusted premise (`Handle::give`, through
+    // `VmcsRegion::new`): the permission covers the frame's 4 KiB at `pa`, with the provenance of
+    // physical addresses, and the frame is this CPU's own, which nothing else in hv reaches, and
+    // which the CPU gives the hardware once, as its run loop builds its block once
+    // (docs/TRUSTED.md, "The machine").
+    let region = unsafe { VmcsRegion::new(&percpu::handle(), pa, Tracked::assume_new()) };
     let (host, _) = vmx.host();
-    // SAFETY: the region is this CPU's VMCS region, which starts with the revision identifier,
-    // and no other block uses it.
-    let mut block = unsafe { Block::new(vmx.caps(), host, pa, &record.filter, false) };
+    let mut block = Block::new(vmx.caps(), host, region, &record.filter, false);
     let caps = vmx.capabilities();
     block.set_intercepts(Intercepts {
         nmi: true,

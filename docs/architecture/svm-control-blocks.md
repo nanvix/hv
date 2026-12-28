@@ -221,7 +221,7 @@ sequenceDiagram
   from its home and checks it against the block's bits (`Block::conclude_switch`): a value with another bit puts
   back the state from before the entry and reports an unsupported exit. Either way, `Block::run` proves that each
   VMRUN's guest finds the VP's value and that hv gets back the one that it leaves, given what docs/TRUSTED.md says
-  of the trampoline and of VMRUN (`Block::run_raw`).
+  of the trampoline and of what `Block::run_raw`'s VMRUN leaves (`Block::after_vmrun`).
 - IA32_DEBUGCTL: VMRUN loads it only under LBR virtualization, which hv leaves off, so the trampoline loads the VP's
   value after the DIV0 clear (`Block::prepare_switch`), and right after it saves the guest's registers it reads the
   guest's value back and loads hv's, 0. hv's value is 0 from SVM's enabling on (`cpu::enable` clears it), so a VP

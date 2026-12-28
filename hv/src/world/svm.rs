@@ -120,10 +120,14 @@ pub(crate) unsafe fn fresh(parts: &Children, region: u64) -> Block {
     unsafe { vmcb.write_bytes(0, 1) };
     // The frame now holds zeros, the form that `Block::new` takes, and hv reaches it at its linear
     // address, through which only this block accesses it from now on. `CHILD_EFER` leaves SVME out.
+    // Trusted premise (`Handle::claim`, through `Block::new`): the frame holds no frame of hv's
+    // guests' tables while the claim lasts. The block ends the claim as its VP goes
+    // (`Backend::retire`), before hv-vp gives the frame back to the pool.
     Block::new(
         region,
         vmcb,
         Tracked::assume_new(),
+        percpu::handle(),
         &parts.filter,
         true,
         parts.spec_ctrl_virtualized,

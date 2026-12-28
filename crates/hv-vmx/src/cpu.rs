@@ -10,18 +10,29 @@ use core::sync::atomic::AtomicU32;
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::cr;
+use hv_intrinsics::hardware::machine::{Core, Receipt};
+#[cfg(verus_only)]
+use hv_intrinsics::hardware::{CpuId, PAGE, Purpose, physical};
 use hv_intrinsics::msr;
 use hv_intrinsics::vmx::{self, VmFail};
 use hv_virt::caps as virt;
+use hv_virt::flush::Refreshed;
+use hv_virt::held::Held;
 use vstd::prelude::*;
+use vstd::raw_ptr::PointsToRaw;
 
+#[cfg(verus_only)]
+use crate::caps::DEBUGCTL_FREEZES;
 use crate::caps::{
     Caps, Controls, FREEZE_LBRS_ON_PMI, FREEZE_WHILE_SMM, Missing, Raw, discover, listed_freezes,
 };
+use crate::filter::Filter;
 use crate::offer;
 use crate::processor::refused::Refused;
-use crate::run::{CpuRegFile, SoftSwitch};
-use crate::vmcs::{self, Choice};
+use crate::run::{self, CpuRegFile, SoftSwitch};
+#[cfg(verus_only)]
+use crate::vmcs::spec::ept_pointer;
+use crate::vmcs::{self, Choice, Vmcs};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
 pub mod cached;
@@ -232,14 +243,20 @@ pub fn read_raw() -> Raw {
     }
 }
 
-/// `bit`, one IA32_DEBUGCTL bit or none, if this processor takes a write of it alone and then reads
-/// it back, and 0 otherwise. The register holds 0 afterwards, as after every VM exit (§30.5.1).
+/// `bit`, one IA32_DEBUGCTL bit or none, of `caps::DEBUGCTL_FREEZES`, if this processor takes a
+/// write of it alone and then reads it back, and 0 otherwise. The register holds 0 afterwards, as
+/// after every VM exit (§30.5.1).
 ///
 /// # Safety
 ///
-/// The processor runs on hv's IDT, whose #GP handler resumes at the fixups (`msr::try_write`), and
-/// `bit` is one of `caps::DEBUGCTL_FREEZES`, or 0.
-unsafe fn try_debugctl(bit: u64) -> u64 {
+/// The processor runs on hv's IDT, whose #GP handler resumes at the fixups (`msr::try_write`).
+unsafe fn try_debugctl(bit: u64) -> u64
+    requires
+        bit & !DEBUGCTL_FREEZES == 0,
+{
+    proof {
+        assert(0u64 & !0x4800u64 == 0) by (bit_vector);
+    }
     // SAFETY: as the caller guarantees, a #GP resumes at the fixups, and the freezes only stop
     // branch records and performance counters, neither of which hv runs on. 0 turns off every
     // facility that the register controls. Reading it has no side effect.
@@ -277,7 +294,11 @@ unsafe fn try_freezes(cpuid_1_ecx: u32) -> u64 {
         0
     };
     let listed = listed_freezes(leaf_a_eax, capabilities);
-    // SAFETY: as the caller guarantees, and each is one of the freezes or 0.
+    proof {
+        assert((listed & 0x800u64) & !0x4800u64 == 0) by (bit_vector);
+        assert((listed & 0x4000u64) & !0x4800u64 == 0) by (bit_vector);
+    }
+    // SAFETY: as the caller guarantees.
     unsafe { try_debugctl(listed & FREEZE_LBRS_ON_PMI) | try_debugctl(listed & FREEZE_WHILE_SMM) }
 }
 
@@ -322,17 +343,66 @@ pub unsafe fn prepare() -> Result<Caps, Unusable> {
     }
 }
 
-/// Enters VMX root operation with the VMXON region at physical address `region`.
+/// Enters VMX root operation on the processor whose hold on the hardware is `core`, with the VMXON
+/// region at physical address `region`, which the hardware owns for one, as `receipt` says.
 ///
 /// # Safety
 ///
 /// `prepare` succeeded on this processor, with capabilities `caps`, and `region` is a 4-KByte
 /// frame that starts with `caps.revision()`, which nothing else uses until VMXOFF.
-pub unsafe fn enable(region: u64) -> Result<(), Unusable> {
+pub unsafe fn enable(core: &mut Core, region: u64, Tracked(receipt): Tracked<&Receipt>) -> (r:
+    Result<(), Unusable>)
+    requires
+        receipt.base() == region,
+        receipt.region().purpose == Purpose::Vmxon,
+        receipt.region().size >= PAGE,
+    ensures
+        final(core).cpu() == old(core).cpu(),
+        final(core).written() == old(core).written(),
+{
     // SAFETY: the caller guarantees that VMX operation can start and that the region is hv's.
-    match unsafe { vmx::vmxon(region) } {
+    match unsafe { core.vmxon(region, Tracked(receipt)) } {
         Ok(()) => Ok(()),
         Err(failed) => Err(Unusable::Vmxon(failed)),
+    }
+}
+
+/// The machine's name for hv's CPU with index `index` (`hv_intrinsics::hardware::CpuId`): the
+/// processor whose hold on the hardware (`Core`) that CPU's data keeps.
+pub uninterp spec fn machine_cpu(index: u32) -> CpuId;
+
+/// The machine's name for the processor on which hv's record says that a VMCS is active, `cpu`, by
+/// hv's index of the CPU, if any (`machine_cpu`).
+pub open spec fn machine_active(cpu: Option<u32>) -> Option<CpuId> {
+    match cpu {
+        Some(index) => Some(machine_cpu(index)),
+        None => None,
+    }
+}
+
+/// A processor's hold on the hardware (`Core`), through which it executes its VMX instructions,
+/// with hv's index of the processor.
+pub struct Hold {
+    pub(crate) core: Core,
+    pub(crate) index: u32,
+}
+
+impl Hold {
+    /// The hold is that of the CPU with its index.
+    #[verifier::type_invariant]
+    pub open(crate) spec fn inv(&self) -> bool {
+        self.core.cpu() == machine_cpu(self.index)
+    }
+
+    /// hv's index of the processor.
+    pub open(crate) spec fn spec_index(&self) -> u32 {
+        self.index
+    }
+
+    /// The fields that the processor wrote to its current VMCS, which it still holds
+    /// (`Core::written`).
+    pub open(crate) spec fn spec_written(&self) -> Map<u32, u64> {
+        self.core.written()
     }
 }
 
@@ -358,7 +428,14 @@ pub(crate) fn stall()
 pub struct Cpu {
     pub(crate) caps: Caps,
     pub(crate) vmxon: u64,
-    pub(crate) index: u32,
+    /// The processor's hold on the hardware, through which it executes its VMX instructions, and
+    /// hv's index of the processor.
+    pub(crate) hold: Hold,
+    /// The receipt for the VMXON region, which the hardware owns while the processor is in VMX
+    /// operation.
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    pub(crate) receipt: Tracked<Receipt>,
     pub(crate) host: VmcsHost,
     pub(crate) host_sysenter_cs: u32,
     /// The capabilities that every CPU shares (`offer::meet`), which hv-virt's generic code sees:
@@ -437,7 +514,7 @@ impl Cpu {
 
     /// hv's index of the processor.
     pub fn index(&self) -> u32 {
-        self.index
+        self.hold.index
     }
 
     /// What the processor kept of the exit with which its last entry (`Processor::enter`) ended
@@ -603,6 +680,48 @@ impl Cpu {
             clear_bhb: child && bhb_outer != 0,
         }
     }
+
+    /// Runs the root's guest of `vmcs`, a VMCS shadow of the caller's, whose VMCS this processor
+    /// made current (`vmptrld`), until its next exit, without a gate (`run::run`, with the
+    /// processor's capabilities and its hold on the hardware): vmx-smoke's runs from a shadow.
+    ///
+    /// # Safety
+    ///
+    /// As for `run::run`.
+    pub unsafe fn run_shadow(
+        &mut self,
+        vmcs: &mut Vmcs,
+        filter: &Filter,
+        switch: &mut vmx::Switch,
+        soft: &mut SoftSwitch<CpuRegFile>,
+        Tracked(check): Tracked<Refreshed<'_>>,
+        held: &mut Tracked<Held>,
+    ) -> (r: Result<run::Exit, run::NotRun>)
+        requires
+            old(vmcs).checked.controls.eptp == ept_pointer(check.root()),
+    {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            run::run(
+                &self.caps,
+                &mut self.hold,
+                vmcs,
+                filter,
+                None,
+                switch,
+                soft,
+                false,
+                Tracked(check),
+                held,
+            )
+        }
+    }
+
+    /// The VM-instruction error number of the processor's current VMCS, after a VMfailValid
+    /// (`run::instruction_error`).
+    pub fn instruction_error(&self) -> Result<u64, VmFail> {
+        run::instruction_error(&self.hold.core)
+    }
 }
 
 /// A copy of host state `h`.
@@ -634,12 +753,13 @@ pub fn copy_host(h: &VmcsHost) -> (r: VmcsHost)
     }
 }
 
-/// Enters VMX root operation on this processor, hv's CPU `index`: readies it (`prepare`), stamps
-/// `region`, whose physical address is `pa`, with the VMCS revision identifier, executes VMXON
-/// with it, and then drops every translation that the processor caches from EPT. It takes the
-/// processor's host state with its tables, `tables`. A processor that hv can't use stays outside
-/// VMX operation, and the error says why. A usable one has no current VMCS, and no EPT root under
-/// which it may cache translations.
+/// Enters VMX root operation on this processor, hv's CPU `index`, whose hold on the hardware is
+/// `core`: readies it (`prepare`), stamps `region`, whose physical address is `pa`, with the VMCS
+/// revision identifier, gives it to the hardware with `perm`, executes VMXON with it, and then
+/// drops every translation that the processor caches from EPT. It takes the processor's host state
+/// with its tables, `tables`. A processor that hv can't use stays outside VMX operation, and the
+/// error says why, with the hold back. A usable one has no current VMCS, and no EPT root under which
+/// it may cache translations.
 ///
 /// # Safety
 ///
@@ -649,36 +769,58 @@ pub fn copy_host(h: &VmcsHost) -> (r: VmcsHost)
 /// which nothing else uses while the processor is in VMX operation. hv uses the `Cpu` on this
 /// processor alone, and once it enters a guest with it, nothing else of hv's enters one there, or
 /// writes CR2, DR0 to DR3, or DR6 there.
-pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTables) -> (r: Result<
-    Cpu,
-    Unusable,
->)
+pub unsafe fn enter(
+    region: &mut Region,
+    pa: u64,
+    index: u32,
+    tables: &HostTables,
+    core: Core,
+    Tracked(perm): Tracked<PointsToRaw>,
+) -> (r: Result<Cpu, (Unusable, Core)>)
+    requires
+        core.cpu() == machine_cpu(index),
+        perm.is_range(pa as int, PAGE as int),
+        perm.provenance() == physical(),
     ensures
         r is Ok ==> r->Ok_0.spec_current() is None && r->Ok_0.spec_cached() == Set::<u64>::empty()
             && r->Ok_0.spec_linear() == Set::<u64>::empty(),
+        r matches Err((_, back)) ==> back.cpu() == core.cpu(),
 {
+    let mut core = core;
     // SAFETY: as the caller guarantees.
-    let caps = unsafe { prepare()? };
+    let caps = match unsafe { prepare() } {
+        Ok(caps) => caps,
+        Err(why) => return Err((why, core)),
+    };
     region.0[0] = caps.revision();
+    let Tracked(receipt) = core.handle().give(
+        Tracked(perm),
+        Ghost(pa),
+        Ghost(Purpose::Vmxon),
+        Ghost(PAGE as nat),
+    );
     // SAFETY: `prepare` succeeded, the region starts with the revision identifier, and the caller
     // guarantees that it's hv's.
-    unsafe { enable(pa)? };
+    if let Err(why) = unsafe { enable(&mut core, pa, Tracked(&receipt)) } {
+        return Err((why, core));
+    }
     // VMXON keeps what the processor cached from EPT paging structures in an earlier spell of VMX
     // operation, which the SDM's guidelines for INVEPT say to drop right after VMXON.
-    let cached = match cached::drop_all() {
+
+    let cached = match cached::drop_all(&core) {
         Ok(cached) => cached,
         Err(failed) => {
             // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
-            let _ = unsafe { vmx::vmxoff() };
-            return Err(Unusable::Invept(failed));
+            let _ = unsafe { core.vmxoff() };
+            return Err((Unusable::Invept(failed), core));
         },
     };
     let shared = caps.offer();
     let host = host_state(tables);
     if !host_ok(&caps, &host) {
         // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
-        let _ = unsafe { vmx::vmxoff() };
-        return Err(Unusable::Host);
+        let _ = unsafe { core.vmxoff() };
+        return Err((Unusable::Host, core));
     }
     proof {
         use_type_invariant(&caps);
@@ -687,7 +829,8 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
         Cpu {
             caps,
             vmxon: pa,
-            index,
+            hold: Hold { core, index },
+            receipt: Tracked(receipt),
             host,
             host_sysenter_cs: host_sysenter_cs(),
             shared,

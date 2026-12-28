@@ -4,9 +4,20 @@
 //! Test fixtures.
 
 use hv_hwspec::vmx::host::VmcsHost;
+use vstd::prelude::Tracked;
 
 use crate::caps::{Controls, Raw, discover};
-use crate::vmcs::{Checked, Choice, Unchecked, Vmcs, controls, real_mode_guest};
+use crate::vmcs::{Checked, Choice, Unchecked, Vmcs, VmcsRegion, controls, real_mode_guest};
+
+/// A VMCS region at `base`, active nowhere, which no test gives to a processor: its receipt is a
+/// stand-in, which plain builds erase.
+pub fn region(base: u64) -> VmcsRegion {
+    VmcsRegion {
+        base,
+        cpu: None,
+        receipt: Tracked::assume_new(),
+    }
+}
 
 /// A host state like hv's: long mode with SMEP, SMAP, and VMXE; GDT selectors with RPL 0; and
 /// higher-half bases.
@@ -107,5 +118,5 @@ pub fn shadow() -> Vmcs {
         tsc_offset: 0,
         xss_exiting: 0,
     };
-    Vmcs::new(0x0040_0000, checked, unchecked)
+    Vmcs::new(checked, unchecked)
 }

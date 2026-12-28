@@ -230,6 +230,17 @@ pub proof fn lemma_page_served(
             },
         ),
 {
+    // The requires' witnesses are about `post` and `e`, and `apic_allows`'s existentials about
+    // the result's fields. A solver links the two only once it weighs those field terms, which the
+    // postcondition's unfolding alone may never make it do; naming them here does.
+    let result = ApicResult::Written {
+        apic: post,
+        base,
+        deadline: deadline_after(pre, post, deadline),
+        count: after,
+        effect: e,
+    };
+    assert(result->apic == post && result->effect == e);
 }
 
 /// A register write sets no IRR flag below 16 (`access::write_allows`): only an x2APIC SELF IPI

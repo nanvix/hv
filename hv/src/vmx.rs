@@ -17,6 +17,7 @@ use hv_virt::caps::Caps;
 use hv_vmx::caps::LargeLeaves;
 use hv_vmx::cpu::{self, HostTables, Region};
 use hv_vmx::offer;
+use vstd::prelude::Tracked;
 
 use crate::gdt;
 use crate::idt;
@@ -68,9 +69,11 @@ pub fn locate(boot: &BootInfo) {
     IMAGE_OFFSET.store(offset, Ordering::Relaxed);
 }
 
-/// Enters VMX root operation on this CPU, whose data is `cpu`, and records it there. Each CPU
-/// does so on hv's page tables, which it keeps, so that its host state holds their CR3: an AP as
-/// it starts, once it has moved onto them, and the bootstrap processor before it starts the APs.
+/// Enters VMX root operation on this CPU, whose data is `cpu`, and records it there, with the
+/// CPU's hold on the hardware, which it takes from the CPU's data, and puts back if it can't use
+/// VMX. Each CPU does so on hv's page tables, which it keeps, so that its host state holds their
+/// CR3: an AP as it starts, once it has moved onto them, and the bootstrap processor before it
+/// starts the APs.
 ///
 /// # Safety
 ///
@@ -78,17 +81,29 @@ pub fn locate(boot: &BootInfo) {
 /// the page tables that it keeps, with hv's IDT loaded, after the bootstrap processor's `locate`,
 /// and before it comes online.
 pub unsafe fn start(cpu: &PerCpu) {
+    // SAFETY: as the caller guarantees, this is the CPU's own data, and it isn't online yet.
+    let Some(core) = (unsafe { cpu.take_core() }) else {
+        error!("vmx: CPU {}: its hold on the hardware is taken", cpu.index);
+        return;
+    };
     let regions = &raw mut REGIONS;
     // SAFETY: only this CPU uses its region, and only here and while it's in VMX operation.
     let region = unsafe { &mut (*regions)[cpu.index as usize] };
     let pa = physical(region as *const Region as u64);
+    // The permission to the region, which `enter` gives the hardware: its 4 KiB at `pa`, with the
+    // provenance of physical addresses. The region is this CPU's own frame of hv's image, which
+    // nothing else in hv reaches, and which the CPU gives the hardware once (docs/TRUSTED.md,
+    // "hv's VMX bring-up").
+    let perm = Tracked::assume_new();
     // SAFETY: the caller guarantees the CPU's state, with its tables loaded, hv's IDT among them,
     // whose #GP handler resumes at the fixups, and its GS base at `cpu`, and the region is this
     // CPU's own frame in hv's image, at `pa`. The `Cpu` stays in this CPU's data, and hv enters
     // guests here through it alone, once the smoke test's runs from its own VMCS shadow are over.
     // Nothing else writes CR2 or DR0 to DR3 meanwhile, and only hv's #DB handler writes DR6, after
-    // a general-detect #DB, which can't come under VMX (`exception::general_detect`).
-    match unsafe { cpu::enter(region, pa, cpu.index, &tables(cpu)) } {
+    // a general-detect #DB, which can't come under VMX (`exception::general_detect`). Trusted
+    // premise (`cpu::machine_cpu`): `core` is the hold of the CPU whose index is `cpu.index`, as
+    // each CPU's data keeps its own, and each CPU has an index of its own.
+    match unsafe { cpu::enter(region, pa, cpu.index, &tables(cpu), core, perm) } {
         Ok(vmx) => {
             info!(
                 "vmx: CPU {}: VMXON, revision {}",
@@ -99,7 +114,12 @@ pub unsafe fn start(cpu: &PerCpu) {
             // online, and it isn't online yet.
             unsafe { cpu.set_vmx(vmx) };
         }
-        Err(unusable) => error!("vmx: CPU {}: unusable: {unusable:?}", cpu.index),
+        Err((unusable, core)) => {
+            error!("vmx: CPU {}: unusable: {unusable:?}", cpu.index);
+            // SAFETY: this is the CPU's own data, it isn't online yet, and `core` is the hold that
+            // `take_core` took above.
+            unsafe { cpu.put_core(core) };
+        }
     }
 }
 

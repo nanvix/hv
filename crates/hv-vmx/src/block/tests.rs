@@ -10,7 +10,7 @@ use hv_virt::event::Injection;
 use super::*;
 use crate::caps::{PROC2_USER_WAIT, Raw, discover};
 use crate::filter::{Bitmaps, IoBitmaps, MsrBitmap};
-use crate::fixtures::{NESTED, host};
+use crate::fixtures::{NESTED, host, region};
 
 /// A block under nested VMX, with a filter that intercepts only the MSRs it doesn't cover.
 pub(super) fn block() -> (Caps, Block) {
@@ -25,10 +25,8 @@ fn block_of(child: bool) -> (Caps, Block) {
         msr: [0; 512],
     }));
     // SAFETY: the test never hands the filter or the block to a processor.
-    let block = unsafe {
-        let filter = Filter::new(bitmaps, 0x30_0000);
-        Block::new(&caps, host(), 0x40_0000, &filter, child)
-    };
+    let filter = unsafe { Filter::new(bitmaps, 0x30_0000) };
+    let block = Block::new(&caps, host(), region(0x40_0000), &filter, child);
     (caps, block)
 }
 
