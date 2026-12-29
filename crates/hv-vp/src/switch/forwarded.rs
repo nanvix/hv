@@ -9,8 +9,9 @@
 //! hv-spec allows some of these exits only for a reason. An MSR's needs that the partition's policy
 //! doesn't cover it, a nested fault's that the VP's space doesn't allow the access, and a VMCALL's
 //! that hv doesn't have to answer the call itself. hv's run asks its host for these (`grounds`;
-//! docs/composition.md has a row for each): the answers are the host's word, and the run's log has
-//! them, by which `super::follows::told` proves that the run goes by them (#3292). hv-virt's
+//! docs/composition.md has a row for each): the answers are the host's word. The run's log has the
+//! MSR's and the VMCALL's, by which `super::follows::told` proves that the run goes by them (#3292);
+//! a nested fault's are a premise of the run's refinement (`super::follows::spec::Leg::given`). hv-virt's
 //! `lemma_route` gives the step from them.
 
 use vstd::prelude::*;
