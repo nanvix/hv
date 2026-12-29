@@ -49,9 +49,9 @@ use hv_virt::processor::Processor;
 use hv_vp::child::calls::Calls;
 use hv_vp::child::fetch::Port;
 use hv_vp::child::{ApicBus, Host, Stop, Windows};
-use hv_vp::directory::slot::{Claim, Observed};
+use hv_vp::directory::slot::Claim;
 use hv_vp::directory::{MAX_VPS, Phase};
-use hv_vp::dispatch::{Binding, Refusal, dispatch};
+use hv_vp::dispatch::{Binding, dispatch, status};
 use hv_vp::exits;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
@@ -220,16 +220,7 @@ fn run<K: RootBackend>(
             // `Child::end` stopped the machine for a stop that has none.
             None => stop::fatal(|| error!("world: a child's run ended for {stop:?}")),
         },
-        Err(refusal) => Err(match refusal {
-            Refusal::Cpu => Status::FEATURE_UNAVAILABLE,
-            Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
-            Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
-            Refusal::Slot(Observed::Running { .. } | Observed::Shutdown) | Refusal::Shutdown => {
-                Status::INVALID_VP_STATE
-            }
-            Refusal::Inputs => host.bad,
-            Refusal::Invalid | Refusal::Events => Status::INVALID_REGISTER_VALUE,
-        }),
+        Err(refusal) => Err(status(refusal, host.bad)),
     }
 }
 
@@ -961,8 +952,8 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     fn nmi(&mut self, _: &mut Tracked<Calls>) {
         // SAFETY: the run calls it right after the NMI's exit. Where that exit consumed the NMI, as
         // VMX's does, nothing since has run an IRET, so NMIs are still blocked. hv's NMI handler,
-        // which takes the NMI, stops the CPU for good right after it takes the kick if another CPU
-        // has reported a fatal error (`stop::park_if_stopping`).
+        // which takes the NMI, stops the CPU for good if another CPU has reported a fatal error
+        // (`stop::park_if_stopping`).
         unsafe { K::take_nmi() };
     }
 

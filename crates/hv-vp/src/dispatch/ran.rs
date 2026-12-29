@@ -254,4 +254,25 @@ pub(crate) proof fn lemma_saved_cpu<B: ControlBlock>(
     reveal(saved);
 }
 
+/// What the end of a run saved from record `f` (`saved`), shown with `a`'s control block, it saved
+/// from `a`, where `f` is `a` loaded (`loaded`) with `a`'s guest: a VP that sleeps, which never
+/// entered, is handed back with a record saved from the one that the dispatch held.
+pub(crate) proof fn lemma_saved_loaded<B: ControlBlock>(
+    a: Record<B>,
+    f: Record<B>,
+    shown: Record<B>,
+    b: Record<B>,
+    lost: bool,
+)
+    requires
+        loaded(a, f),
+        f.block.guest() == a.block.guest(),
+        saved(f, shown, b, lost),
+    ensures
+        saved(a, Record { block: a.block, ..shown }, b, lost),
+{
+    reveal(saved);
+    reveal(loaded);
+}
+
 } // verus!

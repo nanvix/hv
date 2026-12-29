@@ -196,6 +196,34 @@ pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: 
     }
 }
 
+/// The guest with the first `n` of the registers `gpr`, but for RSP (4).
+pub open spec fn with_gprs(g: Guest, gpr: Seq<u64>, n: nat) -> Guest
+    decreases n,
+{
+    if n == 0 {
+        g
+    } else {
+        let g = with_gprs(g, gpr, (n - 1) as nat);
+        if n - 1 == 4 {
+            g
+        } else {
+            g.with_reg(Reg::Gpr((n - 1) as u8), gpr[n - 1])
+        }
+    }
+}
+
+/// The guest once it has what the firmware's SMI handler left in its registers: `answer`'s
+/// general-purpose ones, but for RSP, and CF.
+pub open spec fn smi_answered(g: Guest, answer: SmiRegs) -> Guest {
+    let g = with_gprs(g, answer.gpr@, 16);
+    let carry = if answer.carry {
+        1u64
+    } else {
+        0
+    };
+    g.with_reg(Reg::Rflags, g.reg(Reg::Rflags) & !1u64 | carry)
+}
+
 pub open spec fn io_step(
     g: Guest,
     len: u8,
@@ -241,13 +269,9 @@ pub open spec fn io_step(
                 } else {
                     done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
                 },
-                // hv's glue makes the access (`Platform::smi`): an IN gets its value. What else the
-                // firmware's SMI handler leaves in registers, the root doesn't get.
-                hv_partition::root::io::Outcome::Smi => if write {
-                    done(g, len)
-                } else {
-                    done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
-                },
+                // hv's glue makes the access (`Platform::smi`), with the root's registers, and the root
+                // gets what the firmware's SMI handler leaves in them, an IN's value in RAX with it.
+                hv_partition::root::io::Outcome::Smi => done(smi_answered(g, o.smi->0), len),
                 hv_partition::root::io::Outcome::Gp => (faulted(g), gp(g)),
             }
         }
