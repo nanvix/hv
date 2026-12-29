@@ -510,7 +510,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         true
     }
 
-    fn covered(&self, _: u32) -> bool {
+    fn covered(&self, _: u32, _: &mut Tracked<Calls>) -> bool {
         false
     }
 
@@ -519,7 +519,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     }
 
     // The smoke test's partition covers no MSR, so its run never calls these.
-    fn page_read(&self, _: u32) -> u64 {
+    fn page_read(&self, _: u32, _: &mut Tracked<Calls>) -> u64 {
         0
     }
 
@@ -535,7 +535,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         false
     }
 
-    fn fast_call(&self, _: u16) -> bool {
+    fn fast_call(&self, _: u16, _: &mut Tracked<Calls>) -> bool {
         false
     }
 

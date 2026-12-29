@@ -242,13 +242,13 @@ pub(super) proof fn lemma_given<B: ControlBlock>(leg: Leg<B>)
     assert(leg.takes(end));
 }
 
-/// A VP's run to its exit, whose `Run` is the exit's, and the end of an exit's handling in stage A: no
-/// step.
+/// A VP's run to its exit, whose `Run` is the exit's, hv's questions of where the exit goes, and the
+/// end of an exit's handling in stage A: no step.
 pub(super) proof fn lemma_no_step<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
         leg.given(),
-        leg.step is Ran || leg.step is PicBack && !leg.from.rec.apic,
+        leg.step is Ran || leg.step is Asked || leg.step is PicBack && !leg.from.rec.apic,
     ensures
         leg.goes(),
 {
@@ -256,7 +256,7 @@ pub(super) proof fn lemma_no_step<B: ControlBlock>(leg: Leg<B>)
     reveal(Leg::given);
     reveal(Leg::takes);
     assert(leg.takes(leg.s));
-    if leg.step is PicBack {
+    if leg.step is PicBack || leg.step is Asked {
         lemma_ended_over(leg.s, leg.s, leg.v, leg.from, leg.to);
     }
 }
