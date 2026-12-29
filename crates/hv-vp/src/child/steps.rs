@@ -8,8 +8,7 @@
 //! run to the next (`Point`): the VP's record, the PIC's vector in its run page, and whether the VP
 //! is out of an entry, about to enter, or at an exit that hv hasn't handled (`Phase`). A step holds
 //! the fact that hv's proofs have of it (`Step::ok`), which a lemma in `switch` shows to be hv-spec's
-//! own step, but for the end of a stage B VP's access to its vLAPIC, whose registers the model leaves
-//! open (#2784).
+//! own step.
 //!
 //! `Steps` lists a run's steps, each from the point where the one before it ended, and `run`'s
 //! contract says where the list ends (`Steps::ends`): at the record and the vector that the run

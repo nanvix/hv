@@ -12,8 +12,9 @@ use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::{Status, status as codes};
 use hv_abi_verus::register::register_name as name;
+use hv_spec::abi;
 use hv_spec::abi::apic::{apic_names, vlapic_names};
-use hv_spec::abi::decode::vp::{page_regs, taken, xmm};
+use hv_spec::abi::decode::vp::{page_regs, taken, without_shadow, xmm};
 use hv_spec::abi::explain::{child_vp, event_valid, is};
 use hv_spec::abi::xsave::area_size;
 use hv_spec::abi::{reg, reg_value};
@@ -23,14 +24,15 @@ use hv_spec::hypercall::vp::{
 };
 use hv_spec::hypercall::{Call, explains, valid};
 use hv_spec::prim::{RegId, Regs, VpRef};
-use hv_spec::state::{Activity, State, Vp};
+use hv_spec::state::{Activity, Event, State, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::processor::Processor;
 
 use super::latch::spec::latched_as;
 use super::spec::{
-    inputs_ok, latches, made, nmi_of, pic_of, read_as, reads, refusal, spares_deliveries,
+    fields_valid, inputs_ok, latches, made, nmi_of, pic_of, read_as, reads, refusal,
+    spares_deliveries,
 };
 use super::{Refusal, Seen};
 use crate::apic::halt::spec::pended;
@@ -41,8 +43,8 @@ use crate::apic::regs::spec::side_regs;
 use crate::child::{Latched, both_pending};
 use crate::exits::MsrRules;
 use crate::inputs::{
-    Inputs, dirty_of, field, lemma_fields_of, lemma_kept_idle, lemma_taken_regs, lemma_taken_view,
-    spec_event_ok, took,
+    Inputs, dirty_of, field, lemma_fields_of, lemma_interrupt_small, lemma_kept_idle,
+    lemma_taken_regs, lemma_taken_view, spec_event_ok, took,
 };
 use crate::record::Record;
 use crate::record::proofs::{lemma_child_guest, lemma_deliverable, lemma_refused};
@@ -52,7 +54,8 @@ use crate::switch::stage_b::valid::{
     apart, lemma_dirty_apart, lemma_enterable_apart, lemma_refused_b, lemma_same,
     lemma_view_b_enterable,
 };
-use crate::vps::regs::spec::{area, interruption, kept};
+use crate::vps::policy::value_valid;
+use crate::vps::regs::spec::{area, interruption, kept, names};
 
 verus! {
 
@@ -142,15 +145,14 @@ pub open spec fn refused_as(s: State, call: Call, f: Refusal) -> bool {
 }
 
 /// Status `bad`, which the glue returns for the VMM's invalid inputs (`child::Host::inputs`), says
-/// which input DispatchVp call `call` of state `s` finds invalid: INVALID_PARAMETER for inputs that
-/// aren't well formed or an event that hv doesn't inject, and INVALID_REGISTER_VALUE for a value
-/// that the VP can't hold. The glue vouches for it, as for the inputs (`super::spec::read_as`).
+/// that DispatchVp call `call` of state `s` finds them invalid: INVALID_PARAMETER for inputs that
+/// aren't well formed or an event that hv doesn't inject. The glue vouches for it, as for the
+/// inputs (`super::spec::read_as`). A value that the VP can't hold is the dispatch's own refusal
+/// (`Refusal::Invalid`, `lemma_values`).
 pub open spec fn bad_as(s: State, call: Call, bad: Status) -> bool {
     match call {
-        Call::DispatchVp { vp: v, dirty, event, inputs_wf, .. } => {
-            ||| is(bad.0 as nat, codes::INVALID_PARAMETER) && !(inputs_wf && event_valid(event))
-            ||| is(bad.0 as nat, codes::INVALID_REGISTER_VALUE) && !values_valid(s.vp(v), dirty)
-        },
+        Call::DispatchVp { event, inputs_wf, .. } => is(bad.0 as nat, codes::INVALID_PARAMETER)
+            && !(inputs_wf && event_valid(event)),
         _ => false,
     }
 }
@@ -170,6 +172,92 @@ pub proof fn lemma_status(s: State, call: Call, f: Refusal, bad: Status)
     reveal(explains);
 }
 
+/// The interrupt state that hv-spec's DispatchVp takes with a dirty RIP, without its shadow
+/// (`abi::decode::vp::without_shadow`), from an interrupt state below 4, is one that any VP can
+/// hold.
+proof fn lemma_state_without_shadow(vp: Vp, value: int)
+    requires
+        0 <= value < 4,
+    ensures
+        abi::value_valid(vp, name::INTERRUPT_STATE.0 as nat, without_shadow(value)),
+{
+    reveal(abi::register_value_valid);
+}
+
+/// A record's view holds an interrupt state below 4: its interrupt shadow and NMI blocking.
+proof fn lemma_state_small<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
+    ensures
+        0 <= reg_value(rec.view(events).regs, name::INTERRUPT_STATE.0 as nat) < 4,
+{
+    let g = rec.block.guest();
+    assert(names().contains(name::INTERRUPT_STATE.0 as nat));
+    lemma_interrupt_small(g.shadow, g.nmi_blocked);
+}
+
+/// hv-spec's DispatchVp finds the registers that it takes from the fields of `inputs` into VP
+/// `vp`, whose interrupt state is below 4 (`inputs::dirty_of`), valid for the VP
+/// (`hypercall::vp::values_valid`) exactly where the dispatch finds the fields valid for the VP's
+/// CPUID table (`super::spec::fields_valid`, which `super::values_ok` decides through
+/// `vps::policy::check`): each field is one of the registers, with its value, and the interrupt
+/// state that a dirty RIP takes, without its shadow, is one that any VP can hold.
+pub proof fn lemma_values(inputs: Inputs, vp: Vp)
+    requires
+        inputs.wf(),
+        0 <= reg_value(vp.regs, name::INTERRUPT_STATE.0 as nat) < 4,
+    ensures
+        values_valid(vp, dirty_of(inputs, vp.regs)) == fields_valid(vp.cpuid, inputs),
+{
+    reveal(values_valid);
+    lemma_fields_of(inputs);
+    let state = name::INTERRUPT_STATE.0 as nat;
+    let d = dirty_of(inputs, vp.regs);
+    assert forall|k: int| 0 <= k < inputs.len implies {
+        let n = #[trigger] inputs.fields@[k].0 as nat;
+        &&& n != state
+        &&& d.contains_key(n)
+        &&& d[n] == inputs.fields@[k].1 as int
+    } by {
+        let n = inputs.fields@[k].0 as nat;
+        assert(field(inputs.fields@[k].0, inputs.fields@[k].1));
+        let j = choose|j: int| 0 <= j < inputs.len && #[trigger] inputs.fields@[j].0 as nat == n;
+        assert(j == k) by {
+            if j < k {
+                assert(inputs.fields@[j].0 < inputs.fields@[k].0);
+            } else if k < j {
+                assert(inputs.fields@[k].0 < inputs.fields@[j].0);
+            }
+        }
+    }
+    if fields_valid(vp.cpuid, inputs) {
+        assert forall|n: RegId| #[trigger] d.contains_key(n) implies abi::value_valid(
+            vp,
+            n,
+            d[n],
+        ) by {
+            if inputs.rip() && n == state {
+                lemma_state_without_shadow(vp, reg_value(vp.regs, state));
+            } else {
+                let k = choose|k: int|
+                    0 <= k < inputs.len && #[trigger] inputs.fields@[k].0 as nat == n;
+                assert(value_valid(
+                    vp.cpuid,
+                    inputs.fields@[k].0 as nat,
+                    inputs.fields@[k].1 as int,
+                ));
+            }
+        }
+    }
+    if values_valid(vp, d) {
+        assert forall|k: int| 0 <= k < inputs.len implies value_valid(
+            vp.cpuid,
+            #[trigger] inputs.fields@[k].0 as nat,
+            inputs.fields@[k].1 as int,
+        ) by {
+            assert(d.contains_key(inputs.fields@[k].0 as nat));
+        }
+    }
+}
+
 /// hv-spec's DispatchVp of stage A VP `v` of state `s` is the call that a dispatch on `cpu`, with
 /// MSR rules `rules`, makes of the VP that it saw as `seen` (T7): it runs the VP exactly where
 /// hv-spec's `valid` allows the call, and the record with the VP's latches applied, from which its
@@ -182,10 +270,11 @@ pub proof fn lemma_status(s: State, call: Call, f: Refusal, bad: Status)
 /// record that it found is checkable and well formed (`Record::wf`, as every parked record is,
 /// `Record::idle`), with an XSAVE area that holds its components; that the model has the found
 /// record's VP, which is idle, of a finalized child that isn't in stage B, and the platform's
-/// enterable set for the CPU and the rules (`record::spec::enterable`); that the glue read the inputs as hv-spec's decode
-/// does where the dispatch reads them (`super::spec::reads`, `super::spec::read_as`), the call's
-/// `dirty`, `event`, `window`, and `inputs_wf`; and that `dirty` holds none of the registers that
-/// the check of the deliveries reads, as hv-spec's decode's never does
+/// enterable set for the CPU and the rules (`record::spec::enterable`); that the glue read the
+/// inputs as hv-spec's decode does where the dispatch reads them (`super::spec::reads`,
+/// `super::spec::read_as`), the call's `dirty`, `event`, `window`, and `inputs_wf`, but for their
+/// values, which the dispatch checks itself (`lemma_values`); and that `dirty` holds none of the
+/// registers that the check of the deliveries reads, as hv-spec's decode's never does
 /// (`super::spec::spares_deliveries`, `lemma_page_spares`). The checks of the partition, the VP,
 /// and the CPU that come before the dispatch, and the slot's for an idle VP, are the glue's.
 pub proof fn lemma_dispatch_a<P: Processor>(
@@ -237,6 +326,8 @@ pub proof fn lemma_dispatch_a<P: Processor>(
     lemma_redo_some(taken.redo);
     if let Some(i) = seen.inputs {
         if super::spec::inputs_ok(seen.inputs) {
+            lemma_state_small(found, events);
+            lemma_values(i, s.vp(v));
             crate::inputs::lemma_kept_idle(found, taken, cpu.caps());
             lemma_taken_regs(found, taken, i, events);
             lemma_refused(cpu, taken, events, rules);
@@ -461,6 +552,8 @@ pub proof fn lemma_dispatch_b<P: Processor>(
         if inputs_ok(seen.inputs) {
             lemma_kept_idle(found, taken, cpu.caps());
             lemma_same(side, r, name::INTERRUPT_STATE.0 as nat);
+            lemma_state_small(found, events);
+            lemma_values(i, s.vp(v));
             assert(dirty == dirty_of(i, r));
             lemma_taken_regs(found, taken, i, events);
             lemma_refused_b(cpu, taken, l, None, part, rules);

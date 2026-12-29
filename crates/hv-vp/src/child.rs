@@ -2191,7 +2191,8 @@ pub trait Host<B: ControlBlock>: fetch::Port {
 
     /// Reads the VMM's inputs for this dispatch of the VP of record `rec`, which the dispatch
     /// holds, from the VP's run page, once each: the register-page fields that the VMM changed, and
-    /// the event that it asks hv to inject (`Inputs::event`). None if an input is invalid.
+    /// the event that it asks hv to inject (`Inputs::event`). None if an input is invalid. Whether
+    /// the VP can hold the fields' values is the dispatch's own check (`dispatch::values_ok`).
     fn inputs(&mut self, rec: &Record<B>) -> Option<Inputs>;
 
     /// The dispatch took the inputs that `inputs` returned into the VP's record, for a run: the

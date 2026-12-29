@@ -299,8 +299,8 @@ that stays unproven; see each path's "Nothing checks".
   A stage B VP's access to its vLAPIC (hv-vp's `apic::access::apply`) is its exit step (`Apic`),
   which linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the
   hold's read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`,
-  #2664), as far as the vLAPIC goes; the registers that the instruction's completion writes are open (#2784). The
-  run completes the instruction or raises #GP once it released the lock; until then the
+  #2664), and the registers that the instruction's completion writes (`switch::synthetic`, `switch::cr_exit`,
+  `switch::stage_b::page`, #2784). The run completes the instruction or raises #GP once it released the lock; until then the
   completion stays pending, unobservable, since only the dispatch reaches a running VP's registers. The VP port
   marks a stage B VP's side with the pending events that its view takes, and the side's activity, at each of its
   holds of the side, and keeps the mark while the VP exists (`LocalHistory::mark`). No dispatch runs a VP that the
@@ -434,11 +434,12 @@ that stays unproven; see each path's "Nothing checks".
   stage A, each plan has one: that the VP's pending events are the ones that the plan's take found in its slot, or,
   where it takes none, that the ones that hv read there are pending, on the word of hv's DispatchVp glue. The run's own
   writes there are its steps, too, but for an interrupt that a plan takes and gives back (`child::plan_a`), and every
-  other one while the VP runs is an AssertInterrupt. Of the four premises that the run's steps are given, two have an
+  other one while the VP runs is an AssertInterrupt. Of the three premises that the run's steps are given, one has an
   issue under #2033: the cross-CPU part of a flush wait's end, and of a stage B VP's events during it and between the
-  run's other steps (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784). The third, the
-  registers of the exits that hv serves itself, `switch::effected` proves from the backends' report of the exit, which
-  `Processor::enter` ensures and the run states (#2787). The fourth, under which `switch::answered` proves the registers
+  run's other steps (#2820). The registers that a stage B VP's vLAPIC access completes, once a premise, hv-vp proves
+  (`switch::follows::stage_b::regs`, #2784). The second, the registers of the exits that hv serves itself,
+  `switch::effected` proves from the backends' report of the exit, which `Processor::enter` ensures and the run states
+  (#2787). The third, under which `switch::answered` proves the registers
   of the exits that take steps of their own, rests on the word of hv's DispatchVp glue since #2938, but for a stage B
   flush's part, which is #2820's. #912, on main, maps a parked VP's record to hv-spec's model of the VP, which it needs.
   For a stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model (`Record::view_b`,
@@ -1010,11 +1011,12 @@ its VMCB and gives hv-svm's fetch the child's memory.
   6. loads the root's block again;
   7. completes the VMCALL.
 - **Verified contracts.**
-  - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's and that the capabilities are the
-    CPU's. It ensures that no block is current once it succeeds, and that a failure leaves the current block as it
-    was. It refuses a VP that it holds exactly as `dispatch::spec::refusal` says, by the records that it saw
-    (`dispatch::Seen`, #3055). That makes it hv-spec's DispatchVp, given that the glue reads the run page as hv-spec's
-    decode does, and for a stage B VP, that the model's APIC side is the one that it saw
+  - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's, that the capabilities are the
+    CPU's, and that the rules' STAR rule is hv-spec's. It ensures that no block is current once it succeeds, and that
+    a failure leaves the current block as it was. It refuses a VP that it holds exactly as `dispatch::spec::refusal`
+    says, by the records that it saw (`dispatch::Seen`, #3055). It checks the register page's values itself, through
+    `policy::check` (`dispatch::values_ok`, #3317). That makes it hv-spec's DispatchVp, given that the glue reads the
+    run page as hv-spec's decode does, and for a stage B VP, that the model's APIC side is the one that it saw
     (`dispatch::model::lemma_dispatch_a` and `lemma_dispatch_b`, #3088, #3106).
     The glue returns each refusal's status from `hv_vp::dispatch::status`, which hv-spec explains for the reason
     that the refusal gives (`dispatch::model::lemma_status`, #3032).
@@ -1072,8 +1074,7 @@ Nothing checks:
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
   promises (#2938), the cross-CPU part of a flush wait's end, and of a stage B VP's events and registers during it and
-  between the run's other steps, and that a VP whose call hv serves waits for no flush already (#2820), and the
-  registers that a stage B VP's vLAPIC access completes (#2784).
+  between the run's other steps, and that a VP whose call hv serves waits for no flush already (#2820).
 
 ## Hypercall entry
 
