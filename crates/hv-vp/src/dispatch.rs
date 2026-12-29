@@ -64,7 +64,9 @@ use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
 use crate::inputs::{Inputs, event_ok, restore, take};
 #[cfg(verus_only)]
-use crate::inputs::{lemma_kept_idle, lemma_kept_same, lemma_kept_trans, lemma_undoes_same, took};
+use crate::inputs::{
+    field, lemma_kept_idle, lemma_kept_same, lemma_kept_trans, lemma_undoes_same, took,
+};
 #[cfg(verus_only)]
 use crate::record::proofs::lemma_active;
 #[cfg(verus_only)]
@@ -84,12 +86,18 @@ use crate::vps::blocks::filtered;
 #[cfg(verus_only)]
 use crate::vps::policy::spec::limits_ok;
 #[cfg(verus_only)]
+use crate::vps::policy::value_valid;
+use crate::vps::policy::{Limits, check};
+#[cfg(verus_only)]
 use crate::vps::regs::spec::{area as area_of, at, kept};
 use crate::vps::xsave::reset_keeping_xmms;
 #[cfg(verus_only)]
 use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
 #[cfg(verus_only)]
+use hv_spec::abi;
+#[cfg(verus_only)]
 use hv_spec::abi::xsave::{area_size, area_valid};
+use hv_spec::state::CpuidKey;
 
 #[cfg(test)]
 mod tests;
@@ -143,7 +151,8 @@ pub enum Refusal {
     /// The VP's control block fails the entry checks, its guest is in 32-bit PAE paging mode
     /// (`pae_paging`), or its switched MSRs hold values that the CPUs wouldn't load
     /// (`exits::msrs_loadable`), with the VMM's inputs, or with a stage B VP's latches, applied
-    /// (`latch::latch_hold`).
+    /// (`latch::latch_hold`); or the VMM's inputs hold a value that the VP can't hold
+    /// (`values_ok`).
     Invalid,
     /// The VP has both a delivery to redo and a pending exception event (`child::both_pending`).
     Events,
@@ -244,6 +253,51 @@ fn invalid<P: Processor>(cpu: &P, rec: &Record<P::Block>, rules: MsrRules) -> (r
         rec.redo,
         rec.event0,
     ) || !msrs_loadable(&rec.msrs, rules)
+}
+
+/// DispatchVp refuses the VP for the VMM's inputs `inputs` (`Refusal::Invalid`) unless each of
+/// their fields holds a value that the VP can hold, as SetVpRegisters takes it: hv-vp's verified
+/// `vps::policy::check` decides it for `limits`, those of the VP's CPUID table `table`, and with
+/// `star_low_reserved` hv-spec's rule for STAR. It's the check of the values that hv-spec's
+/// DispatchVp makes (`values_valid`, `model::lemma_values`).
+fn values_ok(
+    inputs: &Inputs,
+    limits: &Limits,
+    star_low_reserved: bool,
+    Ghost(table): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (r: bool)
+    requires
+        inputs.wf(),
+        limits_ok(table, *limits),
+        star_low_reserved == abi::star_low_reserved(),
+    ensures
+        r == spec::fields_valid(table, *inputs),
+{
+    let mut k: usize = 0;
+    while k < inputs.len
+        invariant
+            inputs.wf(),
+            limits_ok(table, *limits),
+            star_low_reserved == abi::star_low_reserved(),
+            k <= inputs.len,
+            forall|j: int|
+                0 <= j < k ==> value_valid(
+                    table,
+                    #[trigger] inputs.fields@[j].0 as nat,
+                    inputs.fields@[j].1 as int,
+                ),
+        decreases inputs.len - k,
+    {
+        let (n, value) = inputs.fields[k];
+        proof {
+            assert(field(inputs.fields@[k as int].0, inputs.fields@[k as int].1));
+        }
+        if !check(limits, n, value, star_low_reserved, Ghost(table)) {
+            return false;
+        }
+        k += 1;
+    }
+    true
 }
 
 /// What a dispatch returns: its outcome, the claim on a VP that shut down, which the caller
@@ -1036,7 +1090,8 @@ fn hold<P: Processor, M: Records<Record<P::Block>> + Blocks<P::Block>>(
 /// VM entry can make (`child::delivery_ok`), its switched MSRs ones that the CPUs, with rules
 /// `rules`, take (`exits::msrs_loadable`), and its control block, with the VMM's register-page
 /// fields in it, passes the entry checks. It runs the VP only if the inputs are valid, the run
-/// page's event among them (`inputs::event_ok`), and the checks pass, taking that event first
+/// page's event among them (`inputs::event_ok`), with values that the VP can hold (`values_ok`, by
+/// `rules`' STAR rule, which is hv-spec's), and the checks pass, taking that event first
 /// (`take_injection`), with the state that hv switches in software switched to the VP's. A stage B
 /// VP's latched INIT and SIPI then apply, in the hold of its lock in which hv decides for it, and
 /// the state that they give must pass the checks too, or the dispatch refuses the VP as invalid
@@ -1106,6 +1161,7 @@ pub fn dispatch<
         old(root)@.root() is None,
         old(calls)@.made() == Seq::<Call>::empty(),
         old(checks).cpu() == old(cpu).cpu(),
+        rules.star_low_reserved == abi::star_low_reserved(),
         bus.wf(),
         bus.cpu() == old(binding).cpu,
         old(binding).cpu as nat == old(cpu).cpu(),
@@ -1222,6 +1278,7 @@ pub fn dispatch<
                         seen_inputs = Some(inputs);
                     }
                     let ghost before = *rec;
+                    let limits = rec.limits;
                     match take::<P::Block, M>(rec, &inputs) {
                         None => Some(Refusal::Inputs),
                         Some(undo) => {
@@ -1233,7 +1290,12 @@ pub fn dispatch<
                                 taken_seen = taken;
                                 latched_seen = taken;
                             }
-                            let refused = if invalid(cpu, rec, rules) {
+                            let refused = if !values_ok(
+                                &inputs,
+                                &limits,
+                                rules.star_low_reserved,
+                                Ghost(found.table()),
+                            ) || invalid(cpu, rec, rules) {
                                 Some(Refusal::Invalid)
                             } else if rec.event0 & 1 == 1 && rec.redo.is_some() {
                                 Some(Refusal::Events)
