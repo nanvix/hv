@@ -266,7 +266,7 @@ proof fn lemma_live_planned<B: ControlBlock>(
     ensures
         planned(live_plan(l, c), w, live_point(from, c), live_point(to, c)),
 {
-    if let Phase::Planned { plan, carried } = to.phase {
+    if let Phase::Planned { plan, carried, .. } = to.phase {
         lemma_live_plan(l, from.rec, plan.inject, carried is Some, c);
         reveal(pic_from);
     }

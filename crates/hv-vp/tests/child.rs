@@ -2859,6 +2859,39 @@ fn a_held_delivery_keeps_the_vmms_other_window_shut() {
 }
 
 #[test]
+fn the_vmm_gets_the_exit_of_its_nmi_window_and_not_of_hvs_own() {
+    let mut hv = Hv {
+        windows: Some(Windows {
+            interrupt: false,
+            class: 0,
+            nmi: true,
+        }),
+        ..Hv::default()
+    };
+    let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0)]);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::NmiWindow, 0));
+    // An NMI of hv's own waits for NMIs to unblock: the window is hv's, so its exit doesn't reach
+    // the VMM, and the run enters again with the NMI, and goes on to the child's HLT.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0), Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_blocking(false, true);
+    hv.give(Injection::Nmi);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert_eq!(rec.block.injected, [Injection::Nmi]);
+    // A stage B VP's NMI window is the VMM's where hv waits for none, as in stage A.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0)]);
+    stage_b(&mut rec, &hv, Some(x2apic(&[])));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::NmiWindow, 0));
+    // But it's hv's where hv waits for it, unlike a stage B VP's interrupt window.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::NmiWindow, 0), Run::exit(IO, 1)]);
+    rec.block.set_blocking(true, true);
+    let mut local = x2apic(&[]);
+    local.nmi = true;
+    stage_b(&mut rec, &hv, Some(local));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!(rec.block.injected, [Injection::Nmi]);
+}
+
+#[test]
 fn a_pending_single_step_trap_goes_before_an_asserted_interrupt() {
     // The trap of the VP's last instruction, which the entry delivers first: hv holds the
     // interrupt back and opens its window, which brings the VP back once it has taken the trap.
