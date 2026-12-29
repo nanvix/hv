@@ -44,6 +44,17 @@ pub proof fn lemma_tlb_fill(pre: State, post: State, cpu: CpuId, gfn: Gfn)
             assert(e.partition == pre.running(cpu).partition);
         }
     }
+    assert forall|c: CpuId, e: TlbEntry|
+        post.cpus.contains_key(c) && #[trigger] post.cpus[c].tlb.contains(e) && !pre.tlb_current(
+            e,
+        ) implies {
+        &&& pre.running(c).partition != e.partition
+        &&& pre.partitions.contains_key(e.partition) ==> post.cpus[c].flushed_gen(e.partition)
+            < pre.partitions[e.partition].ept_gen
+    } by {
+        // The filled translation is current, so a stale one was there before.
+        assert(pre.cpus[c].tlb.contains(e));
+    }
     lemma_cpus_update(pre, post.cpus);
 }
 
@@ -62,6 +73,16 @@ pub proof fn lemma_tlb_evict(pre: State, post: State, cpu: CpuId, e: TlbEntry)
         post.cpus.contains_key(c) && #[trigger] post.cpus[c].tlb.contains(
             x,
         ) implies pre.partitions.contains_key(x.partition) by {
+        assert(pre.cpus[c].tlb.contains(x));
+    }
+    assert forall|c: CpuId, x: TlbEntry|
+        post.cpus.contains_key(c) && #[trigger] post.cpus[c].tlb.contains(x) && !pre.tlb_current(
+            x,
+        ) implies {
+        &&& pre.running(c).partition != x.partition
+        &&& pre.partitions.contains_key(x.partition) ==> post.cpus[c].flushed_gen(x.partition)
+            < pre.partitions[x.partition].ept_gen
+    } by {
         assert(pre.cpus[c].tlb.contains(x));
     }
     lemma_cpus_update(pre, post.cpus);
@@ -85,6 +106,19 @@ pub proof fn lemma_flush(pre: State, post: State, cpu: CpuId, p: PartitionId)
             e,
         ) implies pre.partitions.contains_key(e.partition) by {
         assert(pre.cpus[c].tlb.contains(e));
+    }
+    assert forall|c: CpuId, e: TlbEntry|
+        post.cpus.contains_key(c) && #[trigger] post.cpus[c].tlb.contains(e) && !pre.tlb_current(
+            e,
+        ) implies {
+        &&& pre.running(c).partition != e.partition
+        &&& pre.partitions.contains_key(e.partition) ==> post.cpus[c].flushed_gen(e.partition)
+            < pre.partitions[e.partition].ept_gen
+    } by {
+        assert(pre.cpus[c].tlb.contains(e));
+        // `cpu` keeps no translation of `p`, and records nothing new for the others.
+        assert(c == cpu ==> e.partition != p);
+        assert(post.cpus[c].flushed_gen(e.partition) == pre.cpus[c].flushed_gen(e.partition));
     }
     lemma_cpus_update(pre, post.cpus);
 }

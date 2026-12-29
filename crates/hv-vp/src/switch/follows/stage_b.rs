@@ -13,6 +13,7 @@ use crate::child::steps::Step;
 
 pub mod exits;
 pub mod planned;
+pub mod regs;
 pub mod work;
 
 use exits::{

@@ -40,8 +40,8 @@ use hv_spec::system::proofs::lemma_runs_inv;
 use hv_virt::block::ControlBlock;
 
 use crate::apic::history::LocalView;
-use crate::child::Stop;
 use crate::child::steps::{Phase, Point, Step, Steps};
+use crate::child::{Stop, concluded};
 use crate::record::Record;
 
 pub mod exits;
@@ -57,7 +57,7 @@ use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
 use live::{lemma_live, lemma_live_over, lemma_live_own, live, live_point, on_cpu};
 use planned::{lemma_given, lemma_no_step, lemma_planned, lemma_refused, lemma_yielded};
 use served::lemma_served;
-use spec::{Leg, at, between, follows, leg, point, sided, sound};
+use spec::{Leg, at, between, ended, follows, holds, leg, point, sided, sound, worked};
 
 verus! {
 
@@ -81,6 +81,15 @@ proof fn lemma_between<B: ControlBlock>(
     reveal(sound);
     lemma_runs_stay(s, others, b, cpu);
     lemma_runs_inv(s, others, b);
+    assert forall|rec: Record<B>| worked(p) && #[trigger] ended(p, rec) implies holds(
+        b,
+        v,
+        rec,
+    ) by {
+        assert(rec.apic == p.rec.apic) by {
+            reveal(concluded);
+        }
+    }
 }
 
 /// hv-spec has steps for a step of the run whose needs are given, and they lead to where it does.

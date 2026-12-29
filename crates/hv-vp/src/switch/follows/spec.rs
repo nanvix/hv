@@ -17,8 +17,8 @@ use vstd::prelude::*;
 use hv_spec::abi::apic::vlapic_names;
 use hv_spec::exit::flush::child_call;
 use hv_spec::exit::{
-    ApicAccess, Exit, ExitInfo as Report, can_take, cr8_source, eoi_broadcast, handled, mov_rights,
-    outranks, refusable, to_root,
+    ApicAccess, Exit, ExitInfo as Report, can_take, eoi_broadcast, handled, mov_rights, outranks,
+    refusable, to_root,
 };
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
@@ -35,7 +35,7 @@ use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{fresh, tied_view};
 use crate::apic::regs::spec::side_regs;
 use crate::child::steps::{Phase, Point, Step, Steps, ran};
-use crate::child::{Accessed, Served, requeued, spec_is_pic, spec_keep};
+use crate::child::{Accessed, Served, concluded, requeued, spec_is_pic, spec_keep};
 use crate::directory::events::spec::vector_of;
 use crate::record::Record;
 use crate::switch::answered::answered_as;
@@ -110,9 +110,9 @@ pub open spec fn sided(x: Vp, l: LocalView, pic: Option<u8>) -> bool {
 /// State `s` holds VP `v`, which CPU `cpu` runs, as point `p` of its run does: out of an entry, as its
 /// record holds it (`holds`); about to enter, with the plan's injection as its pending interruption,
 /// as hv-spec's `Inject` leaves it; and at an exit, but for its registers, as long as hv's work for the
-/// exit hasn't ended the run (`Own::Ends`), after which hv-spec's VP is idle. Once hv completed a HLT
-/// there (`woken`), hv-spec's VP has its registers, too, as the exit's end leaves them (`kept`). Opaque,
-/// so that what only follows the list doesn't look into the VP.
+/// exit hasn't ended the run (`Own::Ends`), after which hv-spec's VP is idle. Once hv did its work
+/// there (`worked`), hv-spec's VP has its registers, too, as the exit's end leaves them (`ended`).
+/// Opaque, so that what only follows the list doesn't look into the VP.
 #[verifier::opaque]
 pub open spec fn at<B: ControlBlock>(s: State, cpu: CpuId, v: VpRef, p: Point<B>) -> bool {
     &&& runs_child(s, cpu, v, p.rec.apic)
@@ -126,7 +126,7 @@ pub open spec fn at<B: ControlBlock>(s: State, cpu: CpuId, v: VpRef, p: Point<B>
             &&& holds_rest(s, v, p.rec)
             &&& s.vp(v).activity is Active
             &&& !(did.own is Ends)
-            &&& woken(p) ==> holds(s, v, kept(p))
+            &&& worked(p) ==> forall|rec: Record<B>| #[trigger] ended(p, rec) ==> holds(s, v, rec)
         },
     }
 }
@@ -222,15 +222,38 @@ pub open spec fn woken<B: ControlBlock>(p: Point<B>) -> bool {
     p.phase matches Phase::Exited { info, did, .. } && info.exit is Hlt && did.own is Done
 }
 
-/// hv-spec's VP may make access `a` with the registers `regs`, as `stage_b::access::lemma_access_b`
-/// asks:
-/// - a MOV to CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`, #2784);
-/// - an access to the xAPIC page is the exit's, at an address that the VP's partition doesn't map for the
-///   MOV. hv asks its host for that (`Host::spurious`), and an answer is the host's word.
-pub open spec fn may_access<B: ControlBlock>(a: Accessed<B>, s: State, regs: Regs) -> bool {
+/// Point `p` is at a stage B VP's exit for which hv did its work, and after which the VP runs on: a
+/// HLT that hv completed (`woken`), or an access to an x2APIC MSR or by CR8 that hv completed or
+/// that faults. hv-spec's VP has the registers that the exit's end leaves there (`at`). An access
+/// to the xAPIC page isn't one yet (#2784).
+pub open spec fn worked<B: ControlBlock>(p: Point<B>) -> bool {
+    ||| woken(p)
+    ||| p.phase matches Phase::Exited { info, did, .. } && (info.exit is Msr
+        || info.exit is CrAccess) && (did.own is Done || did.own is Faulted)
+}
+
+/// Record `rec` is one that the end of the exit at point `p` leaves, as `child::steps::finished`
+/// has it: hv concluded the exit's handling as its work left it (`child::concluded`), and marked
+/// the delivery to redo the PIC's if it's the vector that the entry carried.
+pub open spec fn ended<B: ControlBlock>(p: Point<B>, rec: Record<B>) -> bool {
+    p.phase matches Phase::Exited { info, held, carried, did } && {
+        &&& concluded(
+            p.rec,
+            Record { redo_pic: p.rec.redo_pic, ..rec },
+            info,
+            held,
+            did.own.handled(),
+        )
+        &&& rec.redo_pic == spec_is_pic(rec.redo, carried)
+    }
+}
+
+/// hv-spec's VP may make access `a` in state `s`, as `stage_b::access::lemma_access_b` asks: an
+/// access to the xAPIC page is the exit's, at an address that the VP's partition doesn't map for the
+/// MOV. hv asks its host for that (`Host::spurious`), and an answer is the host's word.
+pub open spec fn may_access<B: ControlBlock>(a: Accessed<B>, s: State) -> bool {
     let info = a.rec.block.exit_report();
-    &&& a.access is Cr8Write ==> a.operand == cr8_source(regs, info)
-    &&& a.op matches ApicAccess::Page { mov, .. } ==> {
+    a.op matches ApicAccess::Page { mov, .. } ==> {
         let (gpa, m) = (info.guest_physical_address, s.aspace(a.vp.partition));
         &&& gpa == page_gpa(a.access)
         &&& !(m.contains_key(gpa / 4096) && mov_rights(mov).within(m[gpa / 4096].perms))
@@ -524,7 +547,7 @@ impl<B: ControlBlock> Leg<B> {
     /// word of hv's DispatchVp glue (`at_take`). In stage B, the VP has an APIC side in hv-spec's state that hv's
     /// could be (`sided`), and where the step holds the VP's lock, that's the side that the hold found (`found`,
     /// `locked`). Besides that:
-    /// - for an access to the vLAPIC, hv-spec's VP may make it (`may_access`, #2784);
+    /// - for an access to the vLAPIC, hv-spec's VP may make it (`may_access`);
     /// - for a stage B VP's HLT, the window that the VMM asks for in the run page is hv-spec's;
     /// - for an exit that hv forwards, but a stage A VP's HLT, hv-spec's state has the grounds on which hv
     ///   forwards it, as the host told the run (`switch::forwarded::grounds`): the partition's policy doesn't
@@ -540,9 +563,10 @@ impl<B: ControlBlock> Leg<B> {
     /// - for an entry that hv's checks refused, hv-spec lets hv refuse the VP (`exit::refusable`), as
     ///   `switch::refused::lemma_refusable` shows from what the run says of its checks
     ///   (`child::turned_away`), on a platform that enters no state that they don't admit;
-    /// - for the end of a stage B VP's exit for which hv did its work, but a HLT, the record that hv leaves
-    ///   holds the VP as hv-spec's `Exit::Apic` left it, with the registers that the access completes
-    ///   (#2784).
+    /// - for the end of a stage B VP's exit for which hv did its work at the xAPIC page, the record
+    ///   that hv leaves holds the VP as hv-spec's `Exit::Apic` left it, with the registers that the
+    ///   access completes (#2784). After a HLT or an access to an x2APIC MSR or by CR8, `at` has it so
+    ///   (`worked`).
     ///
     /// Where hv stops the machine, nothing helps: hv-spec's steps end there.
     #[verifier::opaque]
@@ -553,11 +577,7 @@ impl<B: ControlBlock> Leg<B> {
         &&& self.found() == self.side && self.locked() == self.v
         &&& !apic && self.step is Planned ==> self.at_take()
         &&& match self.step {
-            Step::Accessed(a) => a.outcome is Unclaimed || may_access(
-                a,
-                self.s,
-                self.regs(kept(self.from)),
-            ),
+            Step::Accessed(a) => a.outcome is Unclaimed || may_access(a, self.s),
             Step::Halted(_, d) => d.window == x.window,
             Step::Forwarded(e, _) => e.info.exit is Hlt || grounds(
                 self.ran(e.at()),
@@ -573,7 +593,7 @@ impl<B: ControlBlock> Leg<B> {
             },
             Step::Finished(_) => {
                 ||| self.claimed()
-                ||| woken(self.from)
+                ||| worked(self.from)
                 ||| holds(self.s, self.v, self.to.rec)
             },
             Step::Refused => refusable(self.s, self.v),

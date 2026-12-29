@@ -39,6 +39,7 @@ com1 = [
     "hv: root-smoke: the restart page at ",
     "hv: root-smoke: MTRR ",
     "hv: starting the root",
+    "hv: dropped the root's request for sleep type 1 (byte 1 of PM1a's control register)",
     "hv: root vCPU 1: SIPI to ",
     "hv: root vCPU 1: INIT",
     "hv: root-smoke: root vCPU 1's CPU runs with CR0.CD clear",

@@ -139,7 +139,8 @@ pub proof fn lemma_handled<B: ControlBlock>(s: State, cpu: CpuId, x: Served<B>, 
             &&& Disposition::Handle == #[trigger] route(e, false, covered, vmm_window, sent, apic)
             &&& apic && (e matches HvExit::Msr { msr, .. } && apic_msr(msr)) ==> covered
         };
-    let (g, result, o) = (arbitrary(), arbitrary(), Observed { taken: false, read: 0, input: 0 });
+    let o = Observed { taken: false, read: 0, input: 0, smi: None };
+    let (g, result) = (arbitrary(), arbitrary());
     let insn = Seq::empty();
     let y = model_exit(
         e,
