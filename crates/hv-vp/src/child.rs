@@ -6090,6 +6090,8 @@ proof fn exit_ended<P: Processor>(
         b.held == e.held,
         b.redo == e.rec.redo,
         start.did().fresh(),
+        start.did().asked matches Some(a) && a.route(start.did().vmms) == d && a.exit == e.info.exit
+            && a.apic == e.ran.apic && a.of(e.ran.block.guest()) && a.served() == served is Some,
         hands_window(d, e.info.exit, start.did().vmms),
         steps.quiet_since(start),
         start.calls() == log.0,
@@ -6140,6 +6142,7 @@ proof fn exit_ended<P: Processor>(
     let (ran, rec, info, held) = (e.ran, e.rec, e.info, e.held);
     let (mid, did, carried) = (steps.rec(), steps.did(), b.carried);
     let own = serves_itself(ran.apic, d, info.exit);
+    lemma_child_guest(ran, cpu.caps());
     let stop = match r {
         Some((stop, _)) => Some(stop),
         None => None,
@@ -6172,7 +6175,6 @@ proof fn exit_ended<P: Processor>(
             reveal(routed);
         }
         lemma_halted_off(ran, handled, rec, info, held);
-        lemma_child_guest(ran, cpu.caps());
         halted_out(cpu, e);
         steps.add(mid, b.back, after, Step::Forwarded(e, stop->Some_0), to)
     } else if own && r == Some((Stop::Shutdown, false)) {
@@ -6189,7 +6191,6 @@ proof fn exit_ended<P: Processor>(
         } else {
             lemma_effected_pic(ran, handled, rec, info, held, served, read, syscfg);
         }
-        lemma_child_guest(ran, cpu.caps());
         let x = Served { exited: e, calls: served, read, syscfg };
         handled_itself(x);
         let s = steps.add(mid, b.back, after, Step::Served(x), to);
@@ -6250,6 +6251,9 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         old(calls)@.made() == old(steps)@.calls(),
         old(steps)@.at_exit(*old(rec), pic.left, info, held, pic.carried),
         old(steps)@.did().fresh(),
+        old(steps)@.did().asked matches Some(a) && a.route(old(steps)@.did().vmms) == disposition
+            && a.exit == info.exit && a.apic == old(rec).apic && a.of(old(rec).block.guest())
+            && a.served() == served is Some,
         hands_window(disposition, info.exit, old(steps)@.did().vmms),
         old(rec).wf(),
         old(rec).areas::<H::Memory>(),
@@ -7041,6 +7045,10 @@ fn ask<B: ControlBlock, H: Host<B>>(
         final(steps)@.entries() == old(steps)@.entries(),
         final(steps)@.at_exit(*rec, at.0, info, at.1, at.2),
         final(steps)@.did() == (Did { asked: final(steps)@.did().asked, ..old(steps)@.did() }),
+        final(steps)@.did().asked matches Some(a) && a.exit == info.exit && a.apic == rec.apic
+            && a.covers() == r.0 && a.refused() == r.1 && a.served() == r.2 is Some && a.of(
+            rec.block.guest(),
+        ),
         final(calls)@.made() == final(steps)@.calls(),
         r.0 ==> (info.exit matches Exit::Msr { msr, .. } ==> (rec.apic && spec_apic_msr(msr))
             || spec::handleable(msr)),

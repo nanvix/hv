@@ -168,6 +168,19 @@ pub open spec fn read_as(
     }
 }
 
+/// What hv read of the host to answer VP `v`'s RDMSR or WRMSR (`write`) of the synthetic MSR `msr`
+/// in `s`, of EDX:EAX's `value`, is the model's at some time of the host's TSC (`read_as`).
+pub open spec fn read_some(
+    s: State,
+    v: VpRef,
+    msr: u32,
+    write: bool,
+    value: u64,
+    read: HostRead,
+) -> bool {
+    exists|tsc: nat| #[trigger] read_as(s, v, msr, write, tsc, value, read)
+}
+
 /// hv's value for an RDMSR of `msr`, one that the guest only reads, from the VP's index, the
 /// host's TSC, the partition's TSC offset and the TSC's frequency that it read (`read_only_value`),
 /// is hv-spec's `time_value` where those are the model's (`read_as`).
@@ -386,7 +399,12 @@ proof fn lemma_held_agrees<B: ControlBlock>(
 }
 
 /// Record `rec` holds its register `n`, below 80000H, in its view and its stage B model alike.
-proof fn lemma_held_view<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>, n: nat)
+pub(crate) proof fn lemma_held_view<B: ControlBlock>(
+    rec: Record<B>,
+    l: LocalView,
+    pic: Option<u8>,
+    n: nat,
+)
     requires
         known_register(n),
         n != TSC,
@@ -401,7 +419,7 @@ proof fn lemma_held_view<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Opt
 
 /// `Record::view_b`'s writes of APIC side `l` over registers `regs` keep IA32_EFER, which isn't
 /// the vLAPIC's.
-proof fn lemma_efer_view(regs: Regs, l: LocalView)
+pub(crate) proof fn lemma_efer_view(regs: Regs, l: LocalView)
     ensures
         reg_value(side_regs(regs, l), reg(name::EFER)) == reg_value(regs, reg(name::EFER)),
 {

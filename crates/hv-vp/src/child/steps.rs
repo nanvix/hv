@@ -35,7 +35,7 @@ use hv_spec::prim::CpuId;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::{Injection, Plan};
 #[cfg(verus_keep_ghost)]
-use hv_virt::exit::Disposition;
+use hv_virt::exit::{Disposition, route};
 use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
@@ -162,6 +162,24 @@ impl Asked {
     /// The exit is a VMCALL that hv serves: the hypercall policy lists its code.
     pub open spec fn served(self) -> bool {
         self.listing() && self.listed
+    }
+
+    /// The answers are of the exit of a VP with guest state `g`: while hv keeps the page, the TLFS
+    /// refuses its VMCALL as `refuses` says, and a VMCALL that hv asks the policy about has the
+    /// registers, but for its XMMs, and the call code that `control` and `code` say.
+    pub open spec fn of(self, g: Guest) -> bool {
+        &&& self.exit is Hypercall && self.keeps() ==> self.refuses == spec::vmcall_refused(
+            g,
+            self.page,
+        )
+        &&& self.listing() ==> self.control == of_guest(g, self.control.xmm) && self.code as nat
+            == call_code(model(self.control))
+    }
+
+    /// Where the exit goes, by these answers, with `vmms` whether it's a window's that is the VMM's
+    /// (`Did::vmms`): hv-virt's `route` for a child's exit.
+    pub open spec fn route(self, vmms: bool) -> Disposition {
+        route(self.exit, false, self.covers(), vmms, self.refused() || self.served(), self.apic)
     }
 
     /// The run's calls of its host, which were `made`, with hv's questions and the host's answers, in
@@ -339,8 +357,9 @@ pub enum Step<B> {
     Planned(Late<B>, Windows),
     /// The entry ran the VP to its exit: hv-spec's `Run`.
     Ran(Made),
-    /// hv asked the host what decides where the exit goes, before anything else at the exit, and it
-    /// answered (`Asked::calls`): no step of hv-spec's.
+    /// hv asked the host what decides where the exit goes, before anything else at the exit
+    /// (`Asked::calls`), and the exit's own step goes where the answers send it (`told`): no step
+    /// of hv-spec's.
     Asked(Asked),
     /// The exit's handling gave back an event that it displaced (`Untaken::ok`): hv-spec's `Untake`
     /// (`switch::stage_b::untake::lemma_untake_b`). `Untaken` is about a stage B VP's APIC side, with
@@ -556,6 +575,7 @@ impl<B: ControlBlock> Step<B> {
             Step::Passed(e) => e.ok() && exited(e, from, to) && passes(e.info.exit, from.vmms()),
             Step::Forwarded(e, stop) => {
                 &&& exited(e, from, to) && routed(from.rec.apic, root, e.info.exit)
+                &&& told(from, root)
                 &&& of_window(e.info.exit) ==> from.vmms()
                 &&& if halts_out(root, e.info.exit) {
                     e.halted() && child_guest(e.ran) && !from.rec.apic && handed(e.info, stop)
@@ -568,13 +588,17 @@ impl<B: ControlBlock> Step<B> {
             Step::Shut(e) => {
                 &&& e.shut() && exited(e, from, to)
                 &&& shuts(root, e.info.exit) && routed(from.rec.apic, root, e.info.exit)
+                &&& told(from, root)
             },
             Step::Reflected(e) => {
                 &&& e.reflected() && exited(e, from, to)
                 &&& routed(from.rec.apic, Disposition::Handle, e.info.exit)
+                &&& told(from, Disposition::Handle)
             },
             Step::Served(s) => {
                 &&& s.ok() && exited(s.exited, from, to)
+                &&& told(from, Disposition::Handle)
+                &&& from.phase->Exited_did.asked->Some_0.served() == (s.calls is Some)
                 &&& serves_itself(from.rec.apic, Disposition::Handle, s.exited.info.exit)
                 &&& routed(from.rec.apic, Disposition::Handle, s.exited.info.exit)
             },
@@ -742,11 +766,20 @@ pub open spec fn asked<B: ControlBlock>(a: Asked, from: Point<B>, to: Point<B>) 
         &&& to.phase == Phase::Exited { info, held, carried, did: Did { asked: Some(a), ..did } }
     }
     &&& a.apic == from.rec.apic
-    &&& a.exit is Hypercall && a.keeps() ==> a.refuses == spec::vmcall_refused(g, a.page)
-    &&& a.listing() ==> a.control == of_guest(g, a.control.xmm) && a.code as nat == call_code(
-        model(a.control),
-    )
+    &&& a.of(g)
     &&& to == Point { phase: to.phase, ..from }
+}
+
+/// At the exit at point `from`, the host's answers to where it goes (`Step::Asked`) send it to `d`.
+/// They're of the exit, and of the VP's record there (`Asked::of`), whose guest hv keeps as a ready
+/// block's (`child_guest`).
+pub open spec fn told<B: ControlBlock>(from: Point<B>, d: Disposition) -> bool {
+    &&& from.phase matches Phase::Exited { info, did, .. } && did.asked matches Some(a) && {
+        &&& a.exit == info.exit && a.apic == from.rec.apic
+        &&& a.route(did.vmms) == d
+        &&& a.of(from.rec.block.guest())
+    }
+    &&& child_guest(from.rec)
 }
 
 /// hv gave back delivery `injection` at the exit at point `from`, whose entry carried the PIC's vector
@@ -1462,12 +1495,7 @@ impl<B: ControlBlock> Steps<B> {
             self.did() == Did::nothing(self.did().vmms),
             a.exit == info.exit,
             a.apic == rec.apic,
-            a.exit is Hypercall && a.keeps() ==> a.refuses == spec::vmcall_refused(
-                rec.block.guest(),
-                a.page,
-            ),
-            a.listing() ==> a.control == of_guest(rec.block.guest(), a.control.xmm) && a.code as nat
-                == call_code(model(a.control)),
+            a.of(rec.block.guest()),
         ensures
             r.first() == self.first(),
             r.on() == self.on(),

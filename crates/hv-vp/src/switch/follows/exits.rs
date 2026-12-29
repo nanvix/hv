@@ -15,6 +15,7 @@ use hv_virt::exit::{Disposition, Exit as HvExit};
 
 use super::planned::lemma_sound;
 use super::spec::{Leg, at, holds, runs_child, sound};
+use super::told::lemma_forwarded_grounds;
 use crate::child::steps::{Point, Step, exited};
 use crate::child::{Exited, Stop, forwarded};
 use crate::record::Record;
@@ -270,9 +271,7 @@ proof fn lemma_onward<B: ControlBlock>(leg: Leg<B>, e: Exited<B>, stop: Stop)
     assert(e.at() == e.rec) by {
         reveal(Exited::ok);
     }
-    assert(grounds(b, cpu, e.info.exit)) by {
-        reveal(Leg::given);
-    }
+    lemma_forwarded_grounds(leg, e, stop);
     lemma_sends(leg, e, stop);
     assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
         reveal(Leg::takes);
