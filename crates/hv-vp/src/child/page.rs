@@ -48,7 +48,7 @@ use super::{HeldBus, Host, Last, Stop, fetch, keep, vlapic_access};
 use super::{Probed, concluded, redone, spec};
 #[cfg(verus_keep_ghost)]
 use crate::apic::access::spec::{page_gpa, spec_page_index};
-use crate::apic::access::{Access, Outcome, apply};
+use crate::apic::access::{Access, Outcome};
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
 use crate::record::Record;
@@ -229,27 +229,12 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
     if access.execute || info.interrupted.is_some() || fetch::pae_mode(&rec.block) {
         return None;
     }
-    let (lock, instance) = bus.local();
     // Only whether the vLAPIC claims the page counts here, not what the register reads, so the
     // timer's clock doesn't either.
-    let (probe, Tracked(entries)) = apply(
-        lock,
-        instance,
-        bus.seal(),
-        Ghost(lock.pred().vp),
-        Access::PageRead(gpa),
-        0,
-        0,
-        0,
-    );
+
+    let (probe, Tracked(entries), Ghost(vp)) = bus.apply(Access::PageRead(gpa), 0, 0, 0, last);
     proof {
-        let p = Probed {
-            gpa,
-            outcome: probe,
-            found: entries.0,
-            inst: instance@.id(),
-            vp: lock.pred().vp,
-        };
+        let p = Probed { gpa, outcome: probe, found: entries.0, inst: bus.side_id(), vp };
         let did = steps@.did();
         let phase = Phase::Exited { info, held, carried, did };
         let after = Phase::Exited { info, held, carried, did: Did { own: p.own(), ..did } };
@@ -260,9 +245,6 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
             Step::Probed(p),
             Point { rec: *rec, left, phase: after },
         );
-    }
-    proof {
-        last.borrow_mut().side = Some(entries.1);
     }
     match probe {
         // Tables that now allow the access leave it to `handle_exit`, which runs the VP again.

@@ -27,16 +27,25 @@
 
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
+#[cfg(verus_keep_ghost)]
+use hv_spec::abi::child::call_code;
 use hv_spec::prim::CpuId;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::{Injection, Plan};
-use hv_virt::exit::ExitInfo;
 #[cfg(verus_keep_ghost)]
-use hv_virt::exit::{Disposition, Exit};
+use hv_virt::exit::Disposition;
+use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::held::Held;
+#[cfg(verus_keep_ghost)]
+use hv_vlapic::registers::Effect;
 
+use super::call::CallRegs;
+#[cfg(verus_keep_ghost)]
+use super::call::spec::{model, of_guest};
 #[cfg(verus_keep_ghost)]
 use super::calls::Call;
 use super::held::Write;
@@ -61,11 +70,14 @@ use crate::record::spec::{child_guest, determined};
 #[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
 #[cfg(verus_keep_ghost)]
+use crate::switch::spec::apic_msr;
+#[cfg(verus_keep_ghost)]
 use crate::vps::policy::spec::limits_ok;
 
 verus! {
 
 /// Where a run is between two of its steps.
+#[allow(clippy::large_enum_variant, reason = "only ghost code builds it")]
 pub enum Phase {
     /// The VP is out of an entry: it's as its record and its run page's PIC vector hold it.
     Out,
@@ -94,6 +106,86 @@ pub struct Did {
     /// Whether the exit is one of a window whose exits are the VMM's (`theirs`), as the entry's plan had
     /// it: hv hands the VMM that exit, and no other window's.
     pub vmms: bool,
+    /// What the host answered of where the exit goes (`Step::Asked`), which hv asks first, once.
+    pub asked: Option<Asked>,
+}
+
+/// What the host answered at an exit `exit` of a VP, a stage B VP's if `apic`, of the things that
+/// decide where the exit goes, as the run's log has them (`Asked::calls`): for an MSR that the vLAPIC
+/// doesn't take, whether the partition's MSR policy covers it (`covered`, `Host::covered`); for a
+/// VMCALL, whether the policy covers the guest OS ID MSR (`os`), and then the hypercall MSR (`hc`),
+/// and if both, so that hv keeps the partition's hypercall page, the hypercall MSR's mirror (`page`,
+/// `Host::page_read`), whether the TLFS refuses the VMCALL with that MSR (`refuses`), and if not,
+/// the VMCALL's registers without its XMMs (`control`), its call code (`code`), and whether the
+/// partition's hypercall policy lists that code (`listed`, `Host::fast_call`).
+pub struct Asked {
+    pub exit: Exit,
+    pub apic: bool,
+    pub covered: bool,
+    pub os: bool,
+    pub hc: bool,
+    pub page: u64,
+    pub refuses: bool,
+    pub control: CallRegs,
+    pub code: u16,
+    pub listed: bool,
+}
+
+impl Asked {
+    /// The exit is an access to an MSR that the vLAPIC doesn't take, so that hv asks the host.
+    pub open spec fn asks_msr(self) -> bool {
+        self.exit matches Exit::Msr { msr, .. } && !(self.apic && apic_msr(msr))
+    }
+
+    /// The exit is covered, as hv-spec's `exit::covers` has it: but for an MSR that hv asks about,
+    /// every exit is.
+    pub open spec fn covers(self) -> bool {
+        !self.asks_msr() || self.covered
+    }
+
+    /// hv keeps the partition's hypercall page: the policy covers both of the page's MSRs.
+    pub open spec fn keeps(self) -> bool {
+        self.os && self.hc
+    }
+
+    /// The exit is a VMCALL that hv refuses: the TLFS refuses it, and hv keeps the page.
+    pub open spec fn refused(self) -> bool {
+        self.exit is Hypercall && self.keeps() && self.refuses
+    }
+
+    /// The exit is a VMCALL that hv asks the hypercall policy about: one that the TLFS doesn't refuse,
+    /// while hv keeps the page.
+    pub open spec fn listing(self) -> bool {
+        self.exit is Hypercall && self.keeps() && !self.refuses
+    }
+
+    /// The exit is a VMCALL that hv serves: the hypercall policy lists its code.
+    pub open spec fn served(self) -> bool {
+        self.listing() && self.listed
+    }
+
+    /// The run's calls of its host, which were `made`, with hv's questions and the host's answers, in
+    /// their order.
+    pub open spec fn calls(self, made: Seq<Call>) -> Seq<Call> {
+        if self.asks_msr() {
+            made.push(Call::Covered(self.exit->Msr_msr, self.covered))
+        } else if self.exit is Hypercall {
+            let os = made.push(Call::Covered(MSR_GUEST_OS_ID, self.os));
+            let hc = os.push(Call::Covered(MSR_HYPERCALL, self.hc));
+            let page = hc.push(Call::Page(MSR_HYPERCALL, self.page));
+            if !self.os {
+                os
+            } else if !self.hc {
+                hc
+            } else if self.refuses {
+                page
+            } else {
+                page.push(Call::Listed(self.code, self.listed))
+            }
+        } else {
+            made
+        }
+    }
 }
 
 /// What hv did for an exit under a stage B VP's lock (`Did::own`).
@@ -177,12 +269,12 @@ impl Own {
 impl Did {
     /// Nothing yet, as where the handling of an exit starts, of the VMM's window if `vmms`.
     pub open spec fn nothing(vmms: bool) -> Did {
-        Did { back: Set::empty(), pic: None, own: Own::Not, vmms }
+        Did { back: Set::empty(), pic: None, own: Own::Not, vmms, asked: None }
     }
 
-    /// The handling of the exit starts.
+    /// The handling of the exit starts, perhaps once hv asked where the exit goes.
     pub open spec fn fresh(self) -> bool {
-        self == Did::nothing(self.vmms)
+        self == Did { asked: self.asked, ..Did::nothing(self.vmms) }
     }
 }
 
@@ -247,6 +339,9 @@ pub enum Step<B> {
     Planned(Late<B>, Windows),
     /// The entry ran the VP to its exit: hv-spec's `Run`.
     Ran(Made),
+    /// hv asked the host what decides where the exit goes, before anything else at the exit, and it
+    /// answered (`Asked::calls`): no step of hv-spec's.
+    Asked(Asked),
     /// The exit's handling gave back an event that it displaced (`Untaken::ok`): hv-spec's `Untake`
     /// (`switch::stage_b::untake::lemma_untake_b`). `Untaken` is about a stage B VP's APIC side, with
     /// the entries that the hold of its lock found and left.
@@ -331,7 +426,11 @@ impl<B: ControlBlock> Step<B> {
     /// The stop that the step ends the run with, if it does.
     pub open spec fn stop(self) -> Option<Stop> {
         match self {
-            Step::Planned(..) | Step::Ran(_) | Step::Passed(_) | Step::Served(_) => None,
+            Step::Planned(..)
+            | Step::Ran(_)
+            | Step::Asked(_)
+            | Step::Passed(_)
+            | Step::Served(_) => None,
             Step::Untaken(_) | Step::Given(_) | Step::PicBack(_) | Step::Probed(_) => None,
             Step::Accessed(_) | Step::Halted(..) => None,
             Step::Shut(_) | Step::Reflected(_) => Some(Stop::Shutdown),
@@ -346,8 +445,9 @@ impl<B: ControlBlock> Step<B> {
     /// which found nothing (`looked`), then its check, whose token goes unused if hv then doesn't make
     /// the entry, and the read of the VMM's windows that its plan opens; each entry that hv makes tells
     /// the host first, and each exit that reached the processor tells it after (`entered`); an NMI's
-    /// exit, after which the VP runs on, goes to hv's NMI handler; and an exit that hv served has the
-    /// calls that it asks for (`own::spec::calls`).
+    /// exit, after which the VP runs on, goes to hv's NMI handler; hv's questions of where an exit goes
+    /// have their answers (`Asked::calls`); and an exit that hv served has the calls that it asks for
+    /// (`spec::served_calls`).
     pub open spec fn calls(self, made: Seq<Call>) -> Seq<Call> {
         match self {
             Step::Planned(_, w) => looked(made).push(Call::Refresh).push(Call::Windows(w)),
@@ -357,12 +457,14 @@ impl<B: ControlBlock> Step<B> {
             Step::Yield(_, Reach::Looked) => looked(made),
             Step::Yield(_, Reach::Opened) => made.push(Call::Reopen),
             Step::Yield(_, Reach::Unasked) => made,
-            Step::Served(Served { exited: e, .. }) => own::spec::calls(
+            Step::Served(Served { exited: e, read, .. }) => spec::served_calls(
                 made,
                 e.ran.block.guest(),
                 e.info.exit,
+                read,
             ),
             Step::Ran(m) => entered(made, m.nmi),
+            Step::Asked(a) => a.calls(made),
             Step::Halt(_, true) => entered(made, false),
             Step::Passed(e) => if e.info.exit is Nmi {
                 made.push(Call::Nmi)
@@ -376,18 +478,31 @@ impl<B: ControlBlock> Step<B> {
         }
     }
 
-    /// The run's writes of a stage A VP's slot's event words, which were `made`, with the ones that hv
-    /// has to make for the step (#3292): a stage A VP's plan takes its fresh injection, after the
-    /// take and the give of each interrupt that a second look had it give back (`Planned::writes`),
-    /// and a give-back gives its event back (`Given`). No other step writes the words.
+    /// The run's writes of the held slot (`Write`), which were `made`, with the ones that hv has to
+    /// make for the step (#3292): a stage A VP's plan takes its fresh injection, after the take and
+    /// the give of each interrupt that a second look had it give back (`Planned::writes`), and a
+    /// give-back gives its event back (`Given`); each of a stage B VP's holds that writes its APIC
+    /// side writes it once, with the entries that it found and left: the plan's
+    /// (`PlannedB::found`, `left`), a take-back's (`Untaken`), a halt's (`HaltHeld`), and an
+    /// access's that the vLAPIC took as a write (`Accessed`), which, for an ICR's, sends it after. No
+    /// other step writes the slot.
     pub open spec fn writes(self, made: Seq<Write>) -> Seq<Write> {
         match self {
             Step::Planned(l, _) => if l.rec.apic {
-                made
+                made.push(Write::Side(l.planned.found, l.planned.left))
             } else {
                 made + l.planned_a.writes()
             },
             Step::Given(g) => made.push(Write::Give(g.injection, g.found, g.left)),
+            Step::Untaken(u) => made.push(Write::Side(u.found, u.left)),
+            Step::Halted(_, d) => made.push(Write::Side(d.found, d.left)),
+            Step::Accessed(a) => match a.outcome {
+                Outcome::Written(Effect::Ipi(icr)) => made.push(Write::Side(a.found, a.left)).push(
+                    Write::Send(icr, !(a.access is PageWrite)),
+                ),
+                Outcome::Written(_) => made.push(Write::Side(a.found, a.left)),
+                _ => made,
+            },
             _ => made,
         }
     }
@@ -421,6 +536,7 @@ impl<B: ControlBlock> Step<B> {
         &&& match self {
             Step::Planned(l, w) => planned(l, w, from, to),
             Step::Ran(_) => ran(from, to),
+            Step::Asked(a) => asked(a, from, to),
             Step::Untaken(u) => u.ok() && from.rec.apic && gave_back(
                 u.injection,
                 u.carried,
@@ -612,6 +728,25 @@ pub open spec fn ran<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool {
     &&& from.rec.block.guest().activity@ is Active && to.rec.block.guest().activity@ is Active
     &&& to.rec == Record { block: to.rec.block, ..from.rec }
     &&& to.left == from.left
+}
+
+/// hv asked the host at the exit at point `from`, before anything else there, what decides where
+/// the exit goes, and it answered as `a` says (`Asked`), of the VP's record there, whose guest's
+/// VMCALL the TLFS refuses, or has the registers and the call code, that `a` says. hv changed
+/// nothing else.
+pub open spec fn asked<B: ControlBlock>(a: Asked, from: Point<B>, to: Point<B>) -> bool {
+    let g = from.rec.block.guest();
+    &&& from.phase matches Phase::Exited { info, held, carried, did } && {
+        &&& did == Did::nothing(did.vmms)
+        &&& a.exit == info.exit
+        &&& to.phase == Phase::Exited { info, held, carried, did: Did { asked: Some(a), ..did } }
+    }
+    &&& a.apic == from.rec.apic
+    &&& a.exit is Hypercall && a.keeps() ==> a.refuses == spec::vmcall_refused(g, a.page)
+    &&& a.listing() ==> a.control == of_guest(g, a.control.xmm) && a.code as nat == call_code(
+        model(a.control),
+    )
+    &&& to == Point { phase: to.phase, ..from }
 }
 
 /// hv gave back delivery `injection` at the exit at point `from`, whose entry carried the PIC's vector
@@ -984,6 +1119,7 @@ impl<B: ControlBlock> Steps<B> {
     pub open spec fn gave(self, old: Self, events: Set<Injection>) -> bool {
         &&& self.did().pic == old.did().pic
         &&& self.did().vmms == old.did().vmms
+        &&& self.did().asked == old.did().asked
         &&& self.did().back =~= old.did().back.union(events)
     }
 
@@ -1309,6 +1445,50 @@ impl<B: ControlBlock> Steps<B> {
         }
     }
 
+    /// Adds that hv asked the host, at exit `info`, where the run is, with record `rec` and the run
+    /// page's PIC vector `left`, whose entry held back `held` and carried the PIC's vector `carried`,
+    /// what decides where the exit goes, and it answered as `a` says.
+    pub proof fn ask(
+        self,
+        a: Asked,
+        rec: Record<B>,
+        left: Option<u8>,
+        info: ExitInfo,
+        held: Option<Injection>,
+        carried: Option<u8>,
+    ) -> (r: Self)
+        requires
+            self.at_exit(rec, left, info, held, carried),
+            self.did() == Did::nothing(self.did().vmms),
+            a.exit == info.exit,
+            a.apic == rec.apic,
+            a.exit is Hypercall && a.keeps() ==> a.refuses == spec::vmcall_refused(
+                rec.block.guest(),
+                a.page,
+            ),
+            a.listing() ==> a.control == of_guest(rec.block.guest(), a.control.xmm) && a.code as nat
+                == call_code(model(a.control)),
+        ensures
+            r.first() == self.first(),
+            r.on() == self.on(),
+            r.written == self.written,
+            r.calls() == a.calls(self.calls()),
+            r.writes() == self.writes(),
+            r.entries() == self.entries(),
+            r.at_exit(rec, left, info, held, carried),
+            r.did() == (Did { asked: Some(a), ..self.did() }),
+    {
+        let did = self.did();
+        let phase = Phase::Exited { info, held, carried, did };
+        let to = Point {
+            rec,
+            left,
+            phase: Phase::Exited { info, held, carried, did: Did { asked: Some(a), ..did } },
+        };
+        assert(dated(Step::<B>::Asked(a), self.now()));
+        self.add(rec, left, phase, Step::Asked(a), to)
+    }
+
     /// Adds that hv gave back to a stage B VP's APIC side the delivery that `u` says, at an exit whose
     /// entry carried the PIC's vector that `u` names.
     pub proof fn untake(self, u: Untaken) -> (r: Self)
@@ -1318,7 +1498,7 @@ impl<B: ControlBlock> Steps<B> {
             self.exiting(u.carried),
         ensures
             r.still(self, u.carried),
-            r.writes() == self.writes(),
+            r.writes() == self.writes().push(Write::Side(u.found, u.left)),
             r.did() == (Did { back: self.did().back.insert(u.injection), ..self.did() }),
     {
         let p = self.at(self.steps.len() as int);

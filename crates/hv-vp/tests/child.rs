@@ -520,7 +520,7 @@ impl Host<Block> for Hv<'_> {
         self.owes != Some(self.nmis)
     }
 
-    fn covered(&self, msr: u32) -> bool {
+    fn covered(&self, msr: u32, _: &mut Tracked<Calls>) -> bool {
         (msr == 0x1d9 && self.debugctl)
             || (msr == 0x48 && self.spec_ctrl)
             || (msr >> 1 == GUEST_OS_ID >> 1 && self.page)
@@ -534,7 +534,7 @@ impl Host<Block> for Hv<'_> {
         self.syscfg
     }
 
-    fn page_read(&self, msr: u32) -> u64 {
+    fn page_read(&self, msr: u32, _: &mut Tracked<Calls>) -> u64 {
         match msr {
             GUEST_OS_ID => self.page_msrs.0,
             REFERENCE_TSC => self.reference_tsc,
@@ -563,7 +563,7 @@ impl Host<Block> for Hv<'_> {
         self.malformed
     }
 
-    fn fast_call(&self, _: u16) -> bool {
+    fn fast_call(&self, _: u16, _: &mut Tracked<Calls>) -> bool {
         self.calls
     }
 

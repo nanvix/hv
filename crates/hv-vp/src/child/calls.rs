@@ -13,7 +13,11 @@
 //! that the windows that an entry's plan opens are those of a read that hv made (`steps::opens`). So does
 //! the look for what ends the run, where it found nothing: `Host::reopen`, which opens the CPU's entry
 //! gate first, and `HeldBus::is_stale` (`steps::looked`). Each planned entry asks for a look of its own,
-//! before its check, so that work which comes later finds the gate closed (`signal::window`). The run's
+//! before its check, so that work which comes later finds the gate closed (`signal::window`). So do the
+//! answers that decide where an exit goes, with what they said: whether the partition's MSR policy covers
+//! an MSR (`Host::covered`), the hypercall MSR's value (`Host::page_read`), and whether its hypercall
+//! policy lists a call (`Host::fast_call`), which the exit's steps record as hv got them
+//! (`steps::Asked`), and the RDMSR of a page's MSR, with the value that it read. The run's
 //! steps say which calls hv has to make for them, and in which order (`steps::Step::calls`), and the run
 //! ends with exactly those in its log (`super::run`): none is left out, and none is made twice, or for
 //! nothing.
@@ -64,6 +68,13 @@ pub enum Call {
     Nmi,
     /// The windows that the VMM asked for, which an entry's plan read (`Host::asked`).
     Windows(Windows),
+    /// Whether the partition's MSR policy covers the MSR (`Host::covered`).
+    Covered(u32, bool),
+    /// The value of a synthetic MSR that places a page, from the VP directory's mirror
+    /// (`Host::page_read`).
+    Page(u32, u64),
+    /// Whether the partition's hypercall policy lists the call code (`Host::fast_call`).
+    Listed(u16, bool),
 }
 
 /// The calls that a run made of its host, in their order (`made`).
