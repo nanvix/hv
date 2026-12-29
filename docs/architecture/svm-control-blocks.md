@@ -178,7 +178,9 @@ the view, too, need more than a VMCB field:
   the same way, since the trampoline switches that MSR and takes back only the clear of BTF that a #DB makes, and
   completes a write that the policy lets run natively: it takes BTF alone, raises #GP for a value with another bit,
   which no block holds, and reports an unsupported exit, after putting back the state from before the entry, for one
-  that would give a child's VP a bit, as VMX's check of a child's exit does.
+  that would give a child's VP a bit, as VMX's check of a child's exit does. Every filter's map also intercepts the
+  x2APIC ICR's writes, so that no guest sends an IPI but through hv (T5). There the policy decides, so hv fills maps
+  only from policies that have them exit, as `Filter::new` requires.
 
 Load and clear have no hardware step: a VMCB holds no state on a CPU between runs, since the clean bits stay 0, so
 VP migration needs nothing beyond the interface's rules. A VMCB enables nothing beyond nested paging: no LBR or

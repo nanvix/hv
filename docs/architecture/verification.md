@@ -120,14 +120,18 @@ handed every CPU to its root VP is a start state, and nothing before it is a tra
 such as one root exit that hv handles, or a whole hypercall under hv's lock, abstracted only at its return, once
 its shootdown has finished. [Composition](../composition.md) says how hv's execution divides into transitions.
 
-**T1 at each VM instruction.** Since such a transition isn't atomic, and other CPUs run children meanwhile, T1 is
-also proven at a finer grain, over hv-intrinsics' model of the hardware: it holds at every boundary of a VM
-instruction (#2196). Each wrapper of a VM instruction requires that T1 holds, and that the instruction keeps it after
-whatever steps the hardware and hv take meanwhile without the hardware's token, and hv executes them only through an
-atomic invariant around the token (`hardware::machine`), which keeps T1 with what keeps it across those steps. That hv's
-stores and label edits between its VM instructions, its edits of its children's tables among them, keep that invariant
-is trusted ([TRUSTED.md](../TRUSTED.md#hvs-steps-without-the-hardwares-token)); its writes to its registers and MSRs,
-and the IPIs that it sends, keep it by proof.
+**The isolation theorems at each VM instruction.** Since such a transition isn't atomic, and other CPUs run children
+meanwhile, T1, T2, T3, T4, T5, and T10 are also proven at a finer grain, as far as hv-intrinsics' model of the hardware
+takes them in: they hold at every boundary of a VM instruction (#2196). Each wrapper of a VM instruction requires that
+they hold, and that the instruction keeps them after whatever steps the hardware and hv take meanwhile without the
+hardware's token, and hv executes them only through an atomic invariant around the token (`hardware::machine`), which
+keeps them with what keeps them across those steps. Ghost labels on memory say whom hv keeps each frame for, which
+frames hold its guests' tables and filters, and which roots are its children's (`Labels`): T1, T2, T3, and T10 bound
+where each guest's tables reach, T4 where what each processor caches for its guest does, and T5 has each guest run with
+NMIs exiting, a child with external interrupts exiting too, and its writes of the x2APIC ICR exiting. That hv's stores
+and label edits between its VM instructions, its edits of its guests' tables among them, keep that invariant is trusted
+([TRUSTED.md](../TRUSTED.md#hvs-steps-without-the-hardwares-token)); its writes to its registers and MSRs, and the IPIs
+that it sends, keep it by proof.
 
 ## The theorems and where they're proven
 
