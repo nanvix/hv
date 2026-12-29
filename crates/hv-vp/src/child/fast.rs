@@ -8,13 +8,11 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::status;
-use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
 #[cfg(verus_keep_ghost)]
 use hv_spec::abi::child;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
-use hv_virt::exit::Exit;
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 
@@ -26,6 +24,9 @@ use super::call::spec::bounded;
 #[cfg(verus_keep_ghost)]
 use super::call::spec::{model, models, of_guest};
 use super::call::{CallRegs, call_code, call_regs, returned};
+#[cfg(verus_keep_ghost)]
+use super::calls::Call as Logged;
+use super::calls::Calls;
 #[cfg(verus_keep_ghost)]
 use super::spec::call_returned;
 use super::{Handled, HeldBus, Host};
@@ -71,30 +72,41 @@ pub(super) proof fn lemma_returned_activity<B: ControlBlock>(
 }
 
 /// The registers of the child's VMCALL in `block`, XMM0 to XMM5 included (`Host::xmm`), if hv
-/// serves its call, which exit `exit` is: if hv keeps the partition's hypercall page, by the
-/// partition's MSR policy, the TLFS doesn't refuse the VMCALL (`refused`), and the partition's
-/// hypercall policy lists its code (`Host::fast_call`).
+/// serves its call: if hv asks about it (`listing`), as it does where it keeps the partition's
+/// hypercall page and the TLFS doesn't refuse the VMCALL, and the partition's hypercall policy
+/// lists its code (`Host::fast_call`). It returns the call's registers without the XMMs, its code,
+/// and the policy's answer, which the run's log, `calls`, takes.
 pub(super) fn served<B: ControlBlock, H: Host<B>>(
     block: &B,
     host: &H,
-    exit: Exit,
-    refused: bool,
-) -> (r: Option<CallRegs>)
+    listing: bool,
+    calls: &mut Tracked<Calls>,
+) -> (r: (Option<CallRegs>, Ghost<(CallRegs, u16, bool)>))
     ensures
-        r matches Some(c) ==> exit is Hypercall && of_vmcall(c, block.guest()),
+        r.0 matches Some(c) ==> listing && of_vmcall(c, block.guest()),
+        listing ==> {
+            let (control, code, listed) = r.1@;
+            &&& control == of_guest(block.guest(), control.xmm)
+            &&& code as nat == child::call_code(model(control))
+            &&& r.0 is Some == listed
+            &&& final(calls)@.made() == old(calls)@.made().push(Logged::Listed(code, listed))
+        },
+        !listing ==> final(calls)@ == old(calls)@,
 {
-    if !matches!(exit, Exit::Hypercall) || refused || !host.covered(MSR_GUEST_OS_ID)
-        || !host.covered(MSR_HYPERCALL) {
-        return None;
+    if !listing {
+        return (None, Ghost(arbitrary()));
     }
     // The code is the control word's, which XMM0 to XMM5 don't hold.
 
     let control = call_regs(block, [0u128;6]);
-    if host.fast_call(call_code(&control, Ghost(model(control)))) {
+    let code = call_code(&control, Ghost(model(control)));
+    let listed = host.fast_call(code, calls);
+    let r = if listed {
         Some(call_regs(block, host.xmm()))
     } else {
         None
-    }
+    };
+    (r, Ghost((control, code, listed)))
 }
 
 /// Serves the child's flush call that registers `r` pass, from its VMCALL of `len` bytes in

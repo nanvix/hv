@@ -211,8 +211,8 @@ use runs::{on_own, ran_own};
 use steps::Steps;
 #[cfg(verus_keep_ghost)]
 use steps::{
-    Did, Entered, Made, Own, Phase, Point, Reach, Step, among, displaced, looked, may_be_page,
-    of_window, opening, passes, returns, theirs,
+    Asked, Did, Entered, Made, Own, Phase, Point, Reach, Step, among, displaced, looked,
+    may_be_page, of_window, opening, passes, returns, theirs,
 };
 
 verus! {
@@ -2483,10 +2483,12 @@ pub trait Host<B: ControlBlock>: fetch::Port {
     ;
 
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM. Only
-    /// an MSR that a policy can hold is covered (`spec::handleable`).
-    fn covered(&self, msr: u32) -> (r: bool)
+    /// an MSR that a policy can hold is covered (`spec::handleable`). The run's log, `calls`, takes
+    /// the answer.
+    fn covered(&self, msr: u32, calls: &mut Tracked<Calls>) -> (r: bool)
         ensures
             r ==> spec::handleable(msr),
+            final(calls)@.made() == old(calls)@.made().push(Call::Covered(msr, r)),
     ;
 
     /// Whether the CPUs that run children have AMD's SYSCFG (C001_0010h), as AMD's and Hygon's do,
@@ -2503,8 +2505,12 @@ pub trait Host<B: ControlBlock>: fetch::Port {
     /// holds it, which the run reads without the partition table's lock. A write stores the mirror
     /// last of its locked steps (`page_msr`), after the page, and a read retries while a write
     /// stores the partition's words (hv-vp's `Directory`), so it sees the MSRs as one write left
-    /// them: the old values, or the new ones with the page written.
-    fn page_read(&self, msr: u32) -> u64;
+    /// them: the old values, or the new ones with the page written. The run's log, `calls`, takes
+    /// the value.
+    fn page_read(&self, msr: u32, calls: &mut Tracked<Calls>) -> (v: u64)
+        ensures
+            final(calls)@.made() == old(calls)@.made().push(Call::Page(msr, v)),
+    ;
 
     /// A WRMSR of `value` to the synthetic MSR `msr` that places a page, `MSR_GUEST_OS_ID`,
     /// `MSR_HYPERCALL`, or `MSR_REFERENCE_TSC`, by the VP, whose partition's MSR policy covers it:
@@ -2530,8 +2536,12 @@ pub trait Host<B: ControlBlock>: fetch::Port {
 
     /// The partition's hypercall policy lists call code `code` (hv-spec's `Exit::FastCall`): hv
     /// serves the VP's VMCALL of it in the run (`fast::flush_call`), rather than its VMM. A
-    /// policy lists only the four flush calls, and only where it uses fast path 1.
-    fn fast_call(&self, code: u16) -> bool;
+    /// policy lists only the four flush calls, and only where it uses fast path 1. The run's log,
+    /// `calls`, takes the answer.
+    fn fast_call(&self, code: u16, calls: &mut Tracked<Calls>) -> (r: bool)
+        ensures
+            final(calls)@.made() == old(calls)@.made().push(Call::Listed(code, r)),
+    ;
 
     /// The VP's XMM0 to XMM5, which the CPU holds while the run runs the VP, as `enter` loaded them
     /// and the VP's exit left them, and which a fast call's input continues in. The run reads them
@@ -3008,7 +3018,8 @@ fn write_debugctl<B: ControlBlock>(block: &mut B, len: u8) -> (h: Handled)
 /// EDX:EAX, from the host's mirror (`msr_read`); a WRMSR of EDX:EAX goes to the host's
 /// `page_msr`, and completes if the partition takes the value (`msr_written`), or raises #GP and
 /// changes nothing (`msr_refused`). It leaves what it read of the host in `read`
-/// (`msr_served`). A ready block stays ready.
+/// (`msr_served`), and the run's log, `calls`, takes an RDMSR's read (`spec::paged`). A ready
+/// block stays ready.
 fn page_access<B: ControlBlock, H: Host<B>>(
     block: &mut B,
     host: &mut H,
@@ -3016,6 +3027,7 @@ fn page_access<B: ControlBlock, H: Host<B>>(
     write: bool,
     len: u8,
     read: &mut Ghost<HostRead>,
+    calls: &mut Tracked<Calls>,
 ) -> (h: Handled)
     requires
         msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC,
@@ -3023,6 +3035,11 @@ fn page_access<B: ControlBlock, H: Host<B>>(
         final(block).placement() == old(block).placement(),
         msr_served(*old(block), *final(block), msr, write, len, final(read)@, h),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
+        final(calls)@.made() == spec::paged(
+            old(calls)@.made(),
+            Exit::Msr { msr, write },
+            final(read)@,
+        ),
 {
     let ghost before = *block;
     if write {
@@ -3033,7 +3050,7 @@ fn page_access<B: ControlBlock, H: Host<B>>(
         }
         complete(block, len);
     } else {
-        let v = host.page_read(msr);
+        let v = host.page_read(msr, calls);
         *read =
         Ghost(HostRead { value: v, took: false, vp: 0, tsc: 0, offset: 0, hz: 0, input: None });
         block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
@@ -3230,8 +3247,9 @@ fn places_page(msr: u32) -> (r: bool)
 /// covers (`synthetic`): one that places a page (`page_access`), or one that the guest only reads,
 /// of the VP of `bus`, which its dispatch holds, or of its partition (`read_only_access`), at the
 /// host's TSC and with the partition's TSC offset as it reads them now (`Host::tsc`,
-/// `Host::tsc_offset`). It leaves what it read of the host in `read` (`msr_served`). A ready block
-/// stays ready.
+/// `Host::tsc_offset`). It leaves what it read of the host in `read` (`msr_served`), and the run's
+/// log, `calls`, takes an RDMSR's read of a page's MSR (`spec::paged`). A ready block stays ready.
+#[allow(clippy::too_many_arguments, reason = "the access, and what hv read for it")]
 fn synthetic_access<B: ControlBlock, H: Host<B>>(
     block: &mut B,
     host: &mut H,
@@ -3240,14 +3258,20 @@ fn synthetic_access<B: ControlBlock, H: Host<B>>(
     write: bool,
     len: u8,
     read: &mut Ghost<HostRead>,
+    calls: &mut Tracked<Calls>,
 ) -> (h: Handled)
     ensures
         final(block).placement() == old(block).placement(),
         msr_served(*old(block), *final(block), msr, write, len, final(read)@, h),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
+        final(calls)@.made() == spec::paged(
+            old(calls)@.made(),
+            Exit::Msr { msr, write },
+            final(read)@,
+        ),
 {
     if places_page(msr) {
-        page_access::<B, H>(block, host, msr, write, len, read)
+        page_access::<B, H>(block, host, msr, write, len, read, calls)
     } else {
         let (tsc, offset, vp) = (host.tsc(), host.tsc_offset(), bus.vp());
         *read =
@@ -4537,7 +4561,8 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
 /// `own::handle` handles the others (`vmm_exit`). It keeps `handle_exit`'s frame of the record, as
 /// each exit kind's handling does, and answers a synthetic MSR as `synthetic_exit` does
 /// (`synthetic_served`), with what it read of the host in `read`, and the others as
-/// `msr_handled` says. The run's log, `calls`, takes the VP's IBPB (`own::spec::calls`).
+/// `msr_handled` says. The run's log, `calls`, takes the VP's IBPB and an RDMSR's read of a page's
+/// MSR (`spec::served_calls`).
 #[allow(clippy::too_many_arguments, reason = "`served_exit`'s, with the MSR")]
 fn msr_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
@@ -4577,10 +4602,11 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
             <H::Memory as Blocks<B>>::backend() == Backend::Svm,
             h,
         ),
-        final(calls)@.made() == own::spec::calls(
+        final(calls)@.made() == spec::served_calls(
             old(calls)@.made(),
             old(rec).block.guest(),
             info.exit,
+            final(read)@,
         ),
         Switched::of(old(regs)@, *old(rec)).reloads::<B>(Switched::of(final(regs)@, *final(rec))),
 {
@@ -4592,7 +4618,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
     } else if msr == IA32_SPEC_CTRL {
         Handled::Raise { vector: 13, error_code: Some(0) }
     } else if let Some((msr, write)) = synthetic(info.exit) {
-        synthetic_exit(rec, host, bus, msr, write, info.insn_len, read)
+        synthetic_exit(rec, host, bus, msr, write, info.insn_len, read, calls)
     } else if mtrr::answered(msr) {
         proof {
             assert(msr != exits::IA32_PRED_CMD) by {
@@ -4615,7 +4641,9 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
 /// It changes only the record's block: an RDMSR completes with a value in EDX:EAX
 /// (`spec::msr_answered`), and a WRMSR completes or raises #GP(0), as hv-spec's `msr_read`,
 /// `msr_written` and `msr_refused` have them (`switch::synthetic`), from what it read of the host,
-/// which it leaves in `read` (`synthetic_served`). It keeps `handle_exit`'s frame of the record.
+/// which it leaves in `read` (`synthetic_served`), and the run's log, `calls`, takes an RDMSR's
+/// read of a page's MSR (`spec::paged`). It keeps `handle_exit`'s frame of the record.
+#[allow(clippy::too_many_arguments, reason = "the access, and what hv read for it")]
 fn synthetic_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
@@ -4624,6 +4652,7 @@ fn synthetic_exit<B: ControlBlock, H: Host<B>>(
     write: bool,
     len: u8,
     read: &mut Ghost<HostRead>,
+    calls: &mut Tracked<Calls>,
 ) -> (h: Handled)
     requires
         old(rec).wf(),
@@ -4642,10 +4671,15 @@ fn synthetic_exit<B: ControlBlock, H: Host<B>>(
         !(h is Vmm),
         *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
         synthetic_served(*old(rec), *final(rec), msr, write, len, final(read)@, h),
+        final(calls)@.made() == spec::paged(
+            old(calls)@.made(),
+            Exit::Msr { msr, write },
+            final(read)@,
+        ),
 {
     // The VP's index comes from `bus` in `synthetic_access`, which keeps the bus's invariant out of
     // this query.
-    synthetic_access::<B, H>(&mut rec.block, host, bus, msr, write, len, read)
+    synthetic_access::<B, H>(&mut rec.block, host, bus, msr, write, len, read, calls)
 }
 
 /// How `synthetic_exit` answers an RDMSR or a WRMSR (`write`) of `msr`, `len` bytes long, from
@@ -5347,7 +5381,7 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
 /// access (`msr_exit`), a VMCALL whose registers are `served` (`call_exit`), a control-register
 /// access (`cr_exit`), CPUID (`cpuid_exit`), or an exit that `own::handle` handles (`vmm_exit`).
 /// None goes to the VMM, as `handles` says (`vmm::lemma_host_handles`). The run's log, `calls`, has
-/// every call that the exit asks for (`own::spec::calls`). Its own function, so that `handle_exit`'s
+/// every call that the exit asks for (`spec::served_calls`). Its own function, so that `handle_exit`'s
 /// query sees only this function's frame of the record and its `!(h is Vmm)` (#2483).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, but for what only it uses")]
 fn served_exit<B: ControlBlock, H: Host<B>>(
@@ -5391,10 +5425,11 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
             <H::Memory as Blocks<B>>::backend() == Backend::Svm,
             h,
         ),
-        final(calls)@.made() == own::spec::calls(
+        final(calls)@.made() == spec::served_calls(
             old(calls)@.made(),
             old(rec).block.guest(),
             info.exit,
+            final(read)@,
         ),
         Switched::of(old(regs)@, *old(rec)).reloads::<B>(Switched::of(final(regs)@, *final(rec))),
 {
@@ -5586,7 +5621,7 @@ proof fn lemma_paging<B: ControlBlock>(
 /// what hv read of the host, `read`, and whether the CPUs have SYSCFG, `syscfg`. Of a stage B VP's HLT
 /// and its accesses to its vLAPIC, the run's steps say it (`Steps::finishes`).
 /// The run's calls of its host were `log.0` at the exit, and are `log.1` now: only an exit that hv
-/// serves itself may ask for more (`own::spec::calls`), and an NMI's, which hv's NMI handler takes
+/// serves itself may ask for more (`spec::served_calls`), and an NMI's, which hv's NMI handler takes
 /// (`Host::nmi`). Opaque, so that `finish_exit` passes it on to
 /// `exit_ended`, which goes through the kinds.
 #[verifier::opaque]
@@ -5614,7 +5649,7 @@ pub open spec fn handled_as<B: ControlBlock>(
         &&& !(x is Exception) ==> r is None && e.effected(served, read, syscfg)
     }
     &&& log.1 == if serves_itself(e.ran.apic, d, x) {
-        own::spec::calls(log.0, e.ran.block.guest(), x)
+        spec::served_calls(log.0, e.ran.block.guest(), x, read)
     } else if d is Nmi {
         log.0.push(Call::Nmi)
     } else {
@@ -6972,20 +7007,92 @@ proof fn returned_early<B: ControlBlock>(
     steps.add(rec, left, Phase::Out, Step::Yield(Stop::Interrupted, reach), to)
 }
 
-/// Whether exit `exit`'s MSR is covered, as hv-spec's `exit::covers` has it: a stage B VP's
-/// (`apic`) vLAPIC takes its MSRs regardless of the policy, and otherwise the partition's MSR policy
-/// decides (`Host::covered`). Every other exit is covered. A covered MSR is the vLAPIC's or one that
-/// a policy can hold (`spec::handleable`).
-fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: bool)
+/// Asks the host what decides where exit `info` of the VP with record `rec` goes, at the exit that
+/// `at` places (`Steps::at_exit`), and returns whether the exit is covered, whether hv refuses it,
+/// and the registers of a VMCALL that hv serves, as the host's answers say (`Asked`), which the
+/// run's log, `calls`, and its steps take (`Asked::calls`, `Step::Asked`):
+/// - an MSR is covered as hv-spec's `exit::covers` has it: a stage B VP's vLAPIC takes its MSRs
+///   regardless of the policy, and otherwise the partition's MSR policy decides (`Host::covered`).
+///   Every other exit is covered. A covered MSR is the vLAPIC's or one that a policy can hold
+///   (`spec::handleable`);
+/// - a VMCALL that the TLFS refuses is hv's to refuse while hv keeps the partition's hypercall
+///   page, which it does where the partition's MSR policy covers both of the page's MSRs (hv-spec's
+///   `Exit::VmcallRefused`), by the hypercall MSR's mirror (`Host::page_read`). Otherwise a call
+///   that the partition's hypercall policy lists is hv's to serve (hv-spec's `Exit::FastCall`,
+///   `fast::served`).
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+fn ask<B: ControlBlock, H: Host<B>>(
+    rec: &Record<B>,
+    host: &H,
+    info: ExitInfo,
+    Ghost(at): Ghost<(Option<u8>, Option<Injection>, Option<u8>)>,
+    steps: &mut Ghost<Steps<B>>,
+    calls: &mut Tracked<Calls>,
+) -> (r: (bool, bool, Option<CallRegs>))
+    requires
+        old(calls)@.made() == old(steps)@.calls(),
+        old(steps)@.at_exit(*rec, at.0, info, at.1, at.2),
+        old(steps)@.did() == Did::nothing(old(steps)@.did().vmms),
     ensures
-        r ==> (exit matches Exit::Msr { msr, .. } ==> (apic && spec_apic_msr(msr))
+        final(steps)@.first() == old(steps)@.first(),
+        final(steps)@.on() == old(steps)@.on(),
+        final(steps)@.written == old(steps)@.written,
+        final(steps)@.writes() == old(steps)@.writes(),
+        final(steps)@.entries() == old(steps)@.entries(),
+        final(steps)@.at_exit(*rec, at.0, info, at.1, at.2),
+        final(steps)@.did() == (Did { asked: final(steps)@.did().asked, ..old(steps)@.did() }),
+        final(calls)@.made() == final(steps)@.calls(),
+        r.0 ==> (info.exit matches Exit::Msr { msr, .. } ==> (rec.apic && spec_apic_msr(msr))
             || spec::handleable(msr)),
-        !(exit is Msr) || (apic && spec_apic_msr(exit->Msr_msr)) ==> r,
+        rec.apic && (info.exit matches Exit::Msr { msr, .. } && spec_apic_msr(msr)) ==> r.0,
+        r.2 matches Some(c) ==> fast::of_vmcall(c, rec.block.guest()),
 {
-    match exit {
-        Exit::Msr { msr, .. } => (apic && apic_msr(msr)) || host.covered(msr),
-        _ => true,
+    let (block, apic, exit) = (&rec.block, rec.apic, info.exit);
+    let ghost none = Asked {
+        exit,
+        apic,
+        covered: true,
+        os: false,
+        hc: false,
+        page: 0,
+        refuses: false,
+        control: arbitrary(),
+        code: 0,
+        listed: false,
+    };
+    let (covered, refused, served, asked) = match exit {
+        Exit::Msr { msr, .. } => {
+            if apic && apic_msr(msr) {
+                (true, false, None, Ghost(none))
+            } else {
+                let covered = host.covered(msr, calls);
+                (covered, false, None, Ghost(Asked { covered, ..none }))
+            }
+        },
+        Exit::Hypercall => {
+            let os = host.covered(MSR_GUEST_OS_ID, calls);
+            let hc = os && host.covered(MSR_HYPERCALL, calls);
+            let page = if hc {
+                host.page_read(MSR_HYPERCALL, calls)
+            } else {
+                0
+            };
+            let refuses = hc && vmcall_refused(block, page);
+            let (served, listing) = fast::served(block, host, hc && !refuses, calls);
+            let ghost (control, code, listed) = listing@;
+            (
+                true,
+                refuses,
+                served,
+                Ghost(Asked { os, hc, page, refuses, control, code, listed, ..none }),
+            )
+        },
+        _ => (true, false, None, Ghost(none)),
+    };
+    proof {
+        steps@ = steps@.ask(asked@, *rec, at.0, info, at.1, at.2);
     }
+    (covered, refused, served)
 }
 
 /// The last two of `exits` are kicks' exits: the second one came with no other exit in between.
@@ -7253,23 +7360,20 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 reveal(among);
             }
         }
-        let covered = covers(host, rec.apic, info.exit);
-        // A VMCALL that the TLFS refuses is hv's to refuse while hv keeps the partition's hypercall
-        // page, which it does where the partition's MSR policy covers both of the page's MSRs
-        // (hv-spec's `Exit::VmcallRefused`), by the hypercall MSR's mirror (`Host::page_read`).
-        // Otherwise a call that the partition's hypercall policy lists is hv's to serve (hv-spec's
-        // `Exit::FastCall`, `fast::served`). Every other VMCALL goes to the VMM, which hv-spec's
-        // child `Exit::Vmcall` allows, while hv keeps the page, only for a call outside the
-        // policy. A policy lists only fast path 1's four flush calls
-        // (`fast_path::hypercall_policy_valid`). `route` sends a refused or served VMCALL to hv;
-        // hv-virt's `lemma_route` takes the refusal, and a call outside the policy, as its premises,
-        // and a served call is `fast`'s (hv-spec's `Exit::FastCall`).
-        let refused = match info.exit {
-            Exit::Hypercall => host.covered(MSR_GUEST_OS_ID) && host.covered(MSR_HYPERCALL)
-                && vmcall_refused(&rec.block, host.page_read(MSR_HYPERCALL)),
-            _ => false,
-        };
-        let served = fast::served(&rec.block, host, info.exit, refused);
+        // Every VMCALL that hv neither refuses nor serves goes to the VMM, which hv-spec's child
+        // `Exit::Vmcall` allows, while hv keeps the page, only for a call outside the policy. A
+        // policy lists only fast path 1's four flush calls (`fast_path::hypercall_policy_valid`).
+        // `route` sends a refused or served VMCALL to hv; hv-virt's `lemma_route` takes the
+        // refusal, and a call outside the policy, as its premises, and a served call is `fast`'s
+        // (hv-spec's `Exit::FastCall`). The run's log has hv's questions and the host's answers.
+        let (covered, refused, served) = ask(
+            rec,
+            host,
+            info,
+            Ghost((pic.left, held, pic.carried)),
+            steps,
+            calls,
+        );
         // A stage B VP's HLT is hv's (`halt_exit`); a stage A VP's goes to its VMM.
         let disposition = route(
             info.exit,

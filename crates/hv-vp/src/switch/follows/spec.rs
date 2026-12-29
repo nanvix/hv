@@ -460,7 +460,7 @@ impl<B: ControlBlock> Leg<B> {
             } else {
                 self.injects(s, t, fresh(l.planned_a.redo, l.planned_a.inject), false)
             },
-            Step::Ran(_) | Step::Probed(_) => t == s,
+            Step::Ran(_) | Step::Asked(_) | Step::Probed(_) => t == s,
             Step::Untaken(u) => next(s, t, SpecStep::Untake { cpu, event: u.event }),
             Step::Given(g) => next(s, t, SpecStep::Untake { cpu, event: vmms(g.injection) }),
             Step::PicBack(b) => if apic && b.displaced() && (b.left is None || b.left
@@ -581,7 +581,11 @@ impl<B: ControlBlock> Leg<B> {
                 &&& serving::flushes(b, self.v, y) ==> exists|t: State| #[trigger] self.takes(t)
             },
             Step::Refused => refusable(self.s, self.v),
-            Step::Planned(..) | Step::Ran(_) | Step::Passed(_) | Step::Finished(_) => true,
+            Step::Planned(..)
+            | Step::Ran(_)
+            | Step::Asked(_)
+            | Step::Passed(_)
+            | Step::Finished(_) => true,
             Step::Untaken(_) | Step::Given(_) | Step::PicBack(_) | Step::Probed(_) => true,
             Step::Shut(_) | Step::Reflected(_) | Step::Yield(..) => true,
             Step::Halt(..) => false,

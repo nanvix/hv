@@ -948,7 +948,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         root::reopen(&percpu::cpus()[self.cpu])
     }
 
-    fn covered(&self, msr: u32) -> bool {
+    fn covered(&self, msr: u32, _: &mut Tracked<Calls>) -> bool {
         // The policy decides the accesses that exit, as the filter that the children's bitmaps
         // were filled from says (hv-vp's verified `ChildFilter::any_exits`): of the MSRs that a
         // policy can hold, IA32_XSS's, IA32_PRED_CMD's, IA32_DEBUGCTL's writes, IA32_SPEC_CTRL's
@@ -967,7 +967,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         matches!(K::VENDOR, Vendor::Amd)
     }
 
-    fn page_read(&self, msr: u32) -> u64 {
+    fn page_read(&self, msr: u32, _: &mut Tracked<Calls>) -> u64 {
         let partition = u64::from(self.partition);
         if msr == MSR_GUEST_OS_ID {
             self.vps.guest_os_id(partition)
@@ -1031,7 +1031,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     // The partition's hypercall policy, which SetHypercallPolicy published in the directory and
     // finalization fixed: the calls of its fast paths, which are the remote TLB flush's (fast path
     // 1) or none.
-    fn fast_call(&self, code: u16) -> bool {
+    fn fast_call(&self, code: u16, _: &mut Tracked<Calls>) -> bool {
         FAST_PATHS.iter().any(|path| {
             self.calls & u64::from(path.bit.0) != 0 && path.hypercalls.iter().any(|c| c.0 == code)
         })

@@ -32,7 +32,7 @@ pub(super) proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         leg.starts(),
         leg.given(),
         leg.from.rec.apic,
-        !(leg.step is Ran),
+        !(leg.step is Ran || leg.step is Asked),
     ensures
         leg.goes(),
 {
@@ -51,7 +51,7 @@ pub(super) proof fn lemma_goes<B: ControlBlock>(leg: Leg<B>)
         Step::Finished(_) => lemma_finished(leg),
         Step::Yield(..) => lemma_yielded(leg),
         Step::Refused => lemma_refused(leg),
-        Step::Ran(_) | Step::Given(_) | Step::Halt(..) => {
+        Step::Ran(_) | Step::Asked(_) | Step::Given(_) | Step::Halt(..) => {
             reveal(Leg::given);
         },
     }

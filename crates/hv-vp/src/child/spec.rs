@@ -32,8 +32,10 @@ use hv_vlapic::registers::Effect;
 use super::call::CallRegs;
 use super::call::flush::Call;
 use super::call::spec::{model, models, result_value, returns, with_result};
+use super::calls::Call as Logged;
 use super::fetch::spec::fetched_at;
-use super::{ApicBus, Handled};
+use super::own;
+use super::{ApicBus, Handled, HostRead};
 use crate::apic::access::spec::{page_gpa, spec_page_index};
 use crate::apic::access::{Access, Outcome};
 use crate::directory::Records;
@@ -104,6 +106,29 @@ pub open spec fn source(g: Guest, gpr: u8) -> u64 {
     } else {
         g.reg(Reg::Gpr(gpr)) & 0xffff_ffff
     }
+}
+
+/// `msr` is a synthetic MSR that places a page: the hypercall page's, or the reference TSC page's.
+pub open spec fn places_page(msr: u32) -> bool {
+    msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC
+}
+
+/// The calls that a run made of its host, which were `made`, with the read of the VP directory's
+/// mirror (`Host::page_read`) that exit `e` asks for if it's an RDMSR of a synthetic MSR that places
+/// a page, with the value that hv read, `read`'s.
+pub open spec fn paged(made: Seq<Logged>, e: Exit, read: HostRead) -> Seq<Logged> {
+    if e matches Exit::Msr { msr, write: false } && places_page(msr) {
+        made.push(Logged::Page(e->Msr_msr, read.value))
+    } else {
+        made
+    }
+}
+
+/// The calls that a run made of its host, which were `made`, once hv served exit `e` of a VP with
+/// guest state `g` itself, from what it read of the host, `read`: the read of a page's MSR that an
+/// RDMSR answers (`paged`), and the ones that `own::handle` asks for (`own::spec::calls`).
+pub open spec fn served_calls(made: Seq<Logged>, g: Guest, e: Exit, read: HostRead) -> Seq<Logged> {
+    paged(own::spec::calls(made, g, e), e, read)
 }
 
 /// The TLFS refuses guest `g`'s VMCALL with #UD (hv-spec's `exit::refused`), for a partition whose
