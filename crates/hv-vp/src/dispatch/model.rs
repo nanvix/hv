@@ -272,9 +272,9 @@ pub proof fn lemma_values(inputs: Inputs, vp: Vp)
 /// record's VP, which is idle, of a finalized child that isn't in stage B, and the platform's
 /// enterable set for the CPU and the rules (`record::spec::enterable`); that the glue read the
 /// inputs as hv-spec's decode does where the dispatch reads them (`super::spec::reads`,
-/// `super::spec::read_as`), the call's `dirty`, `event`, `window`, and `inputs_wf`, but for their values, which
-/// the dispatch checks itself (`lemma_values`); and that `dirty` holds none of the registers that
-/// the check of the deliveries reads, as hv-spec's decode's never does
+/// `super::spec::read_as`), the call's `dirty`, `event`, `window`, and `inputs_wf`, but for their
+/// values, which the dispatch checks itself (`lemma_values`); and that `dirty` holds none of the
+/// registers that the check of the deliveries reads, as hv-spec's decode's never does
 /// (`super::spec::spares_deliveries`, `lemma_page_spares`). The checks of the partition, the VP,
 /// and the CPU that come before the dispatch, and the slot's for an idle VP, are the glue's.
 pub proof fn lemma_dispatch_a<P: Processor>(
