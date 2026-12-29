@@ -616,7 +616,8 @@ under WHPX, and QEMU's TCG.
      `index`, in a frame that the partition doesn't map with the access's rights; the fetched bytes encode the MOV in
      the VP's code (IA32_EFER.LMA, CS.L, and CS.D); and the vLAPIC, in xAPIC mode, allows the result as hv-hwspec's
      register model says, with an xAPIC ICR write's send errors. The completions, `exit::page_loaded` and
-     `page_stored`, are opaque, as the MSR and CR8 completions are, for the run's refinement.
+     `page_stored`, write a load's 4-byte value to its register, zero-extended, and move RIP past the MOV that hv
+     decoded, as the MSR and CR8 completions move it past theirs.
    - hv-vp serves the access from the VP's vLAPIC under its slot's lock, as it does an MSR's (`apic::access`), with a
      store's low 32 bits. Outside xAPIC mode, and outside the page that IA32_APIC_BASE gives, which the hold
      checks with the mode, the address isn't the APIC's: the vLAPIC leaves the access, unchanged, to the VMM, as
@@ -644,9 +645,10 @@ under WHPX, and QEMU's TCG.
      page faults there. hv serves only the page's faults, so an access that the partition's nested tables allow reaches
      the memory, not the vLAPIC, while one that they refuse, such as a store to a page mapped read-only, is hv's to
      serve. In the exit model, `route` still returns the fault to the root (`lemma_route`), so T7's refinement of the
-     run takes a served access as `Exit::Apic` ([#2231](https://github.com/nanvix/hv/issues/2231)), as far as the
-     vLAPIC goes: the registers that the MOV's completion writes are open
-     ([#2784](https://github.com/nanvix/hv/issues/2784)).
+     run takes a served access as `Exit::Apic` ([#2231](https://github.com/nanvix/hv/issues/2231)), with the registers
+     that the MOV's completion writes: a load's 4-byte value in its register and RIP past the length that hv decoded
+     (hv-spec's `page_loaded`, `page_stored`; `switch::stage_b::page`,
+     [#2784](https://github.com/nanvix/hv/issues/2784)).
    - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
      approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the

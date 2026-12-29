@@ -8,10 +8,11 @@
 //! same entry (T6). The submodules map a stage B VP's holds to hv-spec's steps on that model, one
 //! module per step: the model's APIC (`side`), the timer's expiry (`expire`), the plan's take
 //! (`inject`), a run that ends before its entry (`early`), the VP's accesses to its vLAPIC
-//! (`access`), the take-backs of the deliveries that an exit's handling displaces (`untake`), the
-//! completion of its HLT (`hlt`), and the HLT's halt, which hv decides on (`halted`). DispatchVp's
-//! checks of the VP don't depend on its vLAPIC, so its timer's expiry can't change them (`valid`),
-//! and the PIC's vector that hv keeps for the VP stands for the model's one PIC event (`pic`).
+//! (`access`), the completion of its MOVs at its xAPIC page (`page`), the take-backs of the
+//! deliveries that an exit's handling displaces (`untake`), the completion of its HLT (`hlt`), and
+//! the HLT's halt, which hv decides on (`halted`). DispatchVp's checks of the VP don't depend on
+//! its vLAPIC, so its timer's expiry can't change them (`valid`), and the PIC's vector that hv
+//! keeps for the VP stands for the model's one PIC event (`pic`).
 
 pub mod access;
 pub mod early;
@@ -19,6 +20,7 @@ pub mod expire;
 pub mod halted;
 pub mod hlt;
 pub mod inject;
+pub mod page;
 pub mod pic;
 pub mod side;
 pub mod untake;

@@ -14,7 +14,7 @@ use hv_spec::system::{Step as SpecStep, next, stays};
 use hv_virt::block::ControlBlock;
 
 use super::super::planned::lemma_sound;
-use super::super::side::{lemma_held_over, lemma_modeled};
+use super::super::side::{lemma_held_over, lemma_modeled, lemma_models};
 use super::super::spec::{Leg, at, ended, holds, kept, may_access, runs_child, worked};
 use super::planned::lemma_expires;
 use super::regs::{lemma_access_ended, lemma_ended_kept};
@@ -232,8 +232,7 @@ proof fn lemma_access_leads<B: ControlBlock>(
         leg.exits(b, t, apic_exit(a, l), a.rec.block.exit_report()),
         models_apic(t.vp(leg.v), kept(leg.from), l, leg.from.left),
         tied_view(l),
-        worked(leg.to) ==> forall|rec: Record<B>| #[trigger]
-            ended(leg.to, rec) ==> holds(t, leg.v, rec),
+        forall|rec: Record<B>| #[trigger] ended(leg.to, rec) ==> holds(t, leg.v, rec),
     ensures
         leg.leads(t),
 {
@@ -244,12 +243,18 @@ proof fn lemma_access_leads<B: ControlBlock>(
         reveal(Leg::exits);
     }
     lemma_sound(b, t, SpecStep::Exit { cpu: leg.cpu, exit: x, info: m });
+    if leg.ends() {
+        assert(ended(leg.to, kept(leg.to))) by {
+            reveal(concluded);
+        }
+        lemma_models(t, leg.v, kept(leg.to), l, leg.to.left);
+    }
 }
 
 /// A stage B VP's access to its vLAPIC: the VP's `Run`, and hv-spec's `Exit::Apic`, which leaves the
 /// side that the hold left (`stage_b::access::lemma_access_b`), or no step for one that the vLAPIC
-/// doesn't claim. After an access to an x2APIC MSR or by CR8, hv-spec's VP has the registers that the
-/// exit's end leaves (`regs::lemma_access_ended`); after one at the xAPIC page, that's still #2784's.
+/// doesn't claim. hv-spec's VP then has the registers that the exit's end leaves
+/// (`regs::lemma_access_ended`), and where an EOI broadcast ends the run, so does the idle VP.
 pub(in crate::switch::follows) proof fn lemma_accessed<B: ControlBlock>(leg: Leg<B>)
     requires
         leg.starts(),
@@ -271,7 +276,7 @@ pub(in crate::switch::follows) proof fn lemma_accessed<B: ControlBlock>(leg: Leg
         }
         lemma_runs(leg, k);
         lemma_access_exits(leg, a, leg.side->Some_0, l, b);
-        assert forall|rec: Record<B>| worked(leg.to) && #[trigger] ended(leg.to, rec) implies holds(
+        assert forall|rec: Record<B>| #[trigger] ended(leg.to, rec) implies holds(
             end,
             leg.v,
             rec,
