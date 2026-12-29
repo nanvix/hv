@@ -1010,11 +1010,12 @@ its VMCB and gives hv-svm's fetch the child's memory.
   6. loads the root's block again;
   7. completes the VMCALL.
 - **Verified contracts.**
-  - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's and that the capabilities are the
-    CPU's. It ensures that no block is current once it succeeds, and that a failure leaves the current block as it
-    was. It refuses a VP that it holds exactly as `dispatch::spec::refusal` says, by the records that it saw
-    (`dispatch::Seen`, #3055). That makes it hv-spec's DispatchVp, given that the glue reads the run page as hv-spec's
-    decode does, and for a stage B VP, that the model's APIC side is the one that it saw
+  - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's, that the capabilities are the
+    CPU's, and that the rules' STAR rule is hv-spec's. It ensures that no block is current once it succeeds, and that
+    a failure leaves the current block as it was. It refuses a VP that it holds exactly as `dispatch::spec::refusal`
+    says, by the records that it saw (`dispatch::Seen`, #3055). It checks the register page's values itself, through
+    `policy::check` (`dispatch::values_ok`, #3317). That makes it hv-spec's DispatchVp, given that the glue reads the
+    run page as hv-spec's decode does, and for a stage B VP, that the model's APIC side is the one that it saw
     (`dispatch::model::lemma_dispatch_a` and `lemma_dispatch_b`, #3088, #3106).
     The glue returns each refusal's status from `hv_vp::dispatch::status`, which hv-spec explains for the reason
     that the refusal gives (`dispatch::model::lemma_status`, #3032).

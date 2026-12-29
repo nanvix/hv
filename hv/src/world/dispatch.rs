@@ -61,7 +61,6 @@ use hv_vp::switch::{
     CHILD_XSTATE, ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_STAR,
     IA32_XSS, SWITCHED_MSRS,
 };
-use hv_vp::vps::policy;
 use hv_vp::vps::{Paging, page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
@@ -745,18 +744,6 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // SAFETY: as above.
         let mut inputs = unsafe { read_dirty(registers, dirty) };
         inputs.event = event;
-        // The values must be ones that SetVpRegisters would take, which the port's verified check
-        // decides for the limits of the VP's CPUID table, which its record keeps, and for the
-        // directory's STAR rule, the backend's, which it keeps (docs/abi.md, the register page).
-        let limits = rec.limits;
-        let star = self.vps.msr_rules().star_low_reserved;
-        if !inputs.fields[..inputs.len]
-            .iter()
-            .all(|&(name, value)| policy::check(&limits, name, value, star, Ghost::assume_new()))
-        {
-            self.bad = Status::INVALID_REGISTER_VALUE;
-            return None;
-        }
         self.windows = Windows {
             interrupt: interrupt == 1,
             class,

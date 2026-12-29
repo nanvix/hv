@@ -7,7 +7,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::{Status, status as codes};
 use hv_abi_verus::register::register_name as name;
-use hv_spec::hypercall::vp::values_valid;
+use hv_spec::abi::registers::Table;
 use hv_spec::prim::Regs;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
@@ -24,6 +24,7 @@ use crate::directory::slot::Observed;
 use crate::exits::{MsrRules, msr_values_ok};
 use crate::inputs::{Inputs, dirty_of, spec_event_ok, took};
 use crate::record::Record;
+use crate::vps::policy::value_valid;
 use crate::vps::regs::spec::kept;
 
 verus! {
@@ -67,10 +68,19 @@ pub open spec fn inputs_ok(inputs: Option<Inputs>) -> bool {
     inputs matches Some(i) && spec_event_ok(i.event) && i.wf()
 }
 
+/// The fields of the VMM's inputs `i` hold values that a VP with CPUID table `t` can hold, as
+/// SetVpRegisters takes them (`vps::policy::value_valid`), which `vps::policy::check` decides
+/// (`super::values_ok`).
+pub open spec fn fields_valid(t: Table, i: Inputs) -> bool {
+    forall|k: int|
+        0 <= k < i.len ==> value_valid(t, #[trigger] i.fields@[k].0 as nat, i.fields@[k].1 as int)
+}
+
 /// Why a dispatch on `cpu`, with MSR rules `rules`, refuses the VP that it saw as `s`, if it does
 /// (`super::dispatch`), in the order that it checks: the VP shut down; it has both a pending
 /// exception event and a delivery to redo (`child::both_pending`); the VMM's inputs are invalid
-/// (`inputs_ok`); the record with them taken fails the checks
+/// (`inputs_ok`); their fields hold values that the VP, with the CPUID table of the record that the
+/// dispatch found, can't hold (`fields_valid`); the record with them taken fails the checks
 /// (`checks_fail`), or has both events; or a stage B VP's record with its latches applied fails
 /// the checks (`super::latch::latch_hold`).
 pub open spec fn refusal<P: Processor>(cpu: &P, s: Seen<P::Block>, rules: MsrRules) -> Option<
@@ -82,6 +92,8 @@ pub open spec fn refusal<P: Processor>(cpu: &P, s: Seen<P::Block>, rules: MsrRul
         Some(Refusal::Events)
     } else if !inputs_ok(s.inputs) {
         Some(Refusal::Inputs)
+    } else if !fields_valid(s.found.table(), s.inputs->Some_0) {
+        Some(Refusal::Invalid)
     } else if checks_fail(cpu, s.taken, rules) {
         Some(Refusal::Invalid)
     } else if both_pending(s.taken) {
@@ -140,11 +152,12 @@ pub open spec fn made<B: ControlBlock>(s: Seen<B>) -> bool {
 }
 
 /// The dispatch that saw its VP as `s`, on `cpu` with MSR rules `rules`, applies a stage B VP's
-/// latches (`super::latch::latch_hold`): it read valid inputs, and the record with them taken
-/// passes the checks and has no two events.
+/// latches (`super::latch::latch_hold`): it read valid inputs, with values that the VP can hold,
+/// and the record with them taken passes the checks and has no two events.
 pub open spec fn latches<P: Processor>(cpu: &P, s: Seen<P::Block>, rules: MsrRules) -> bool {
     &&& reads(s)
     &&& inputs_ok(s.inputs)
+    &&& fields_valid(s.found.table(), s.inputs->Some_0)
     &&& !checks_fail(cpu, s.taken, rules)
     &&& !both_pending(s.taken)
     &&& s.taken.apic
@@ -227,11 +240,11 @@ pub open spec fn spares_deliveries(dirty: Regs) -> bool {
 /// The host read the VMM's inputs `inputs` for a dispatch of a VP that hv-spec's model has as `vp`
 /// from its run page, as hv-spec's decode of DispatchVp reads the registers `dirty`, the event
 /// `event`, and whether they're well formed, `inputs_wf` (`abi::decode::vp::dispatch`): the inputs
-/// are valid (`inputs_ok`) exactly where they're well formed, their values are ones that the VP can
-/// hold, and their event is one that DispatchVp takes, as the host's checks of the run page and
-/// `policy::check` decide (`child::Host::inputs`); and valid inputs are `dirty` and `event`
-/// (`inputs::dirty_of`, `event_of`). The glue vouches for it where the dispatch reads the inputs
-/// (`reads`).
+/// are valid (`inputs_ok`) exactly where they're well formed and their event is one that DispatchVp
+/// takes, as the host's checks of the run page decide (`child::Host::inputs`); and valid inputs are
+/// `dirty` and `event` (`inputs::dirty_of`, `event_of`). The glue vouches for it where the dispatch
+/// reads the inputs (`reads`). Whether the VP can hold their values is the dispatch's own check
+/// (`fields_valid`).
 pub open spec fn read_as(
     inputs: Option<Inputs>,
     vp: Vp,
@@ -239,7 +252,7 @@ pub open spec fn read_as(
     event: Option<nat>,
     inputs_wf: bool,
 ) -> bool {
-    &&& inputs_ok(inputs) == (inputs_wf && values_valid(vp, dirty) && match event {
+    &&& inputs_ok(inputs) == (inputs_wf && match event {
         Some(vector) => vector == 2 || 16 <= vector <= 255,
         None => true,
     })

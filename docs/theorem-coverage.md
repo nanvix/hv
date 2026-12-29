@@ -1249,9 +1249,9 @@ For both, a trusted row vouches (hv's run loop through a hold, below).
 | The bytes that hv makes of a VP's registers for its register page show them in that page's layout, which hv-partition defines after docs/abi.md, and those of its state for GetVpState are the model's encoding | hv-vp `vps::page::encode`, by hv-partition's `partition::vp::page::shows`; hv-vp `vps::xsave::write`; hv-partition `got_pages` |
 | Every parked VP's record is one that hv can check and the CPUs can load, and a dispatch leaves it so | hv-vp `Record::parkable`, which `Slot::park` requires; `child::run` keeps it checkable, and `dispatch::finish_run` makes it parkable again |
 | DispatchVp's checks of a VP's registers fail exactly where the model's `state_valid` does, for a record whose invariant holds (`Record::wf`, which has its event to redo well formed, `redo_wf`) | hv-vp `lemma_refused`; stage B: `switch::stage_b::valid::lemma_refused_b`, `lemma_expire_valid`; hv-partition `spec::represents` |
-| A dispatch that holds a stage A VP refuses it exactly where hv-spec's `valid` refuses DispatchVp, and the record with the latches applied, from which a VP that it runs starts once it takes its pending event, has the VP that hv-spec's DispatchVp enters, given the glue's reading of the run page where the dispatch reads it (`dispatch::spec::reads`, `read_as`) and that the call's registers spare the VP's deliveries, as hv-spec's decode's do (`spares_deliveries`); a refusal gives the reason why the call isn't valid (`refused_as`) | hv-vp `dispatch::model::lemma_dispatch_a` and `lemma_page_spares`, from `dispatch::spec::refusal` and `made`, `inputs::lemma_taken_regs` |
+| A dispatch that holds a stage A VP refuses it exactly where hv-spec's `valid` refuses DispatchVp, and the record with the latches applied, from which a VP that it runs starts once it takes its pending event, has the VP that hv-spec's DispatchVp enters, given the glue's reading of the run page where the dispatch reads it (`dispatch::spec::reads`, `read_as`), but for the register page's values, which the dispatch checks itself as hv-spec does (`values_valid`), and that the call's registers spare the VP's deliveries, as hv-spec's decode's do (`spares_deliveries`); a refusal gives the reason why the call isn't valid (`refused_as`) | hv-vp `dispatch::model::lemma_dispatch_a`, `lemma_values`, and `lemma_page_spares`, from `dispatch::values_ok`, `dispatch::spec::refusal` and `made`, `inputs::lemma_taken_regs` |
 | So does a dispatch that holds a stage B VP, whose latches it applies to the APIC side that it saw (`dispatch::Seen::side`, `dispatch::latch::spec::latched_as`), given also that the model's APIC side is that side | hv-vp `dispatch::model::lemma_dispatch_b`, `lemma_take_b`; `dispatch::latch::latch_hold`; `switch::stage_b::valid::lemma_refused_b` |
-| The status of a dispatch's refusal of a child's VP (`dispatch::status`) is one that hv-spec's DispatchVp explains, for the reason that the refusal gives, given for invalid inputs that the glue's status says which input is invalid (`bad_as`) | hv-vp `dispatch::model::lemma_status`, `refused_as` |
+| The status of a dispatch's refusal of a child's VP (`dispatch::status`) is one that hv-spec's DispatchVp explains, for the reason that the refusal gives, given for inputs that the glue finds invalid that its status is INVALID_PARAMETER, as hv-spec's for them (`bad_as`) | hv-vp `dispatch::model::lemma_status`, `refused_as` |
 | A refused dispatch leaves the VP's view as it was, and the VMM's inputs make of a VP that runs what hv-spec's `take_inputs` says | hv-vp `inputs::lemma_restored_view`, `lemma_taken_view`; `Refused::ok`, which `Host::unchanged` requires |
 | In the model, DispatchVp fails with FEATURE_UNAVAILABLE on exactly the CPUs on which one of the two checks of hv's DispatchVp glue fails, since boot's record takes the CPUs that can run children from these checks (`Enumerations::of`) | hv-vp `dispatch::cpus::proofs::lemma_child_cpus`, `lemma_unavailable` |
 | SetVpState drops, replaces, or keeps a VP's latched INIT and SIPI as the model says, and once a VMM has written the saved ones back, the VP starts as it would have | hv-spec `lemma_set_state_latches`, `abi::latched::proofs::lemma_restored`; hv-partition's `Vps::set_apic`, `set_apic_state` |
@@ -1990,10 +1990,11 @@ returns, under the premises that stand below, under "Not proved", "Trusted", and
     is none exactly where hv-spec's `valid` allows the call, and the record with the latches applied, from which the run
     starts once it takes the pending event, has the model of the VP that hv-spec's DispatchVp enters (`take_inputs`,
     `apply_latches`), given that the glue read the run page as hv-spec's decode does where the dispatch reads it
-    (`dispatch::spec::reads`, `read_as`), that the call's registers hold none that the check of the deliveries reads,
-    as hv-spec's decode's never do (`spares_deliveries`, `lemma_page_spares`), and that the record that it found is
-    well formed (`Record::wf`), as every parked record is. `dispatch::model::lemma_dispatch_b` says the same for a
-    stage B VP, whose latches the dispatch applies in its hold to the APIC side that it saw (`dispatch::Seen::side`,
+    (`dispatch::spec::reads`, `read_as`), but for the register page's values, which the dispatch checks itself through
+    `policy::check`'s contract (`dispatch::values_ok`, `dispatch::model::lemma_values`, #3317), that the call's
+    registers hold none that the check of the deliveries reads, as hv-spec's decode's never do (`spares_deliveries`,
+    `lemma_page_spares`), and that the record that it found is well formed (`Record::wf`), as every parked record is.
+    `dispatch::model::lemma_dispatch_b` says the same for a stage B VP, whose latches the dispatch applies in its hold to the APIC side that it saw (`dispatch::Seen::side`,
     `dispatch::latch::spec::latched_as`), given also that the model's APIC side is that side, which the glue vouches
     for. Neither lemma says yet that hv's decision that the VP sleeps (`Seen::sleeps`) is hv-spec's `sleeps`, nor how
     hv-spec gets from the VP that its DispatchVp enters to the run's first point, where hv took the pending event and
@@ -2587,7 +2588,8 @@ What M8 proves of SVM and AMD-Vi is in the theorems' own tables.
     target, which a child's own WRMSR may set, and DispatchVp's loads take any 64-bit value there (`world::msr_rules`,
     #1972). The set calls take it too, by the same rule: hv-spec's `abi::star_low_reserved`, which the model leaves
     open and hv-vp's port reads from the directory's rules (`Children::new` requires them equal, which hv's glue
-    vouches for), and hv-vp's `policy::check` decides it (#2155).
+    vouches for), and hv-vp's `policy::check` decides it (#2155), in hv-vp's dispatch too, whose precondition
+    requires the rules that the glue passes it to have hv-spec's STAR rule (#3317).
   - T8: hv-hwspec's SVM models (T8, "Open"), and hv-svm's VMRUN path, whose parts are each proved against them. Each
     VMRUN requires the VMCB that `Block::compose` wrote, and so one that passes VMRUN's checks (`Block::run_raw`,
     `lemma_t8`, #3021). The models of SVM's capabilities, the VMCB's fields, what enabling SVM takes, and VMRUN's
