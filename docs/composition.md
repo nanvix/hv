@@ -245,8 +245,9 @@ that stays unproven; see each path's "Nothing checks".
   its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`). Its latch
   hold takes the held slot's side (`latch::latch_hold`); its other holds of the side (`shown_cr8`,
   `run_page_deadline`, and `finish_run`'s unhalt), the run's steps' holds, and their sends of the VP's ICRs, are
-  that `HeldBus`'s methods, which hold the held slot's side themselves (#3292) and send within the bus's partition,
-  and never hand out the bus itself, whose fields are private (#2302). So the glue's bus
+  that `HeldBus`'s methods, which hold the held slot's side themselves, log each write of it and each send
+  (`child::held::Last`'s `writes`, #3292), and send within the bus's partition, and never hand out the bus itself,
+  whose fields are private (#2302). So the glue's bus
   decides only which VP the call dispatches (#2195). Before each entry, the dispatch's hold (hv-vp's
   `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if it's due, then its take of what the entry injects
   (`Inject`), an unchanged write when it injects nothing fresh. The step linearizes at that write even when it
@@ -429,8 +430,9 @@ that stays unproven; see each path's "Nothing checks".
   (`child::steps::Steps`), and the dispatch hands them on. hv-vp proves that hv-spec's go along with them, whatever
   comes from elsewhere in between, under premises that it names (`switch::follows::lemma_run`, `spec::Leg::given`). One
   of these is argued here: that each hold of a stage B VP's lock found the APIC side that hv-spec's steps left. The
-  side's history orders the holds. The run's own are its steps, but for an IPI that the VP sent itself, and every other
-  one that writes the side while the VP runs is a delivery, which is hv-spec's step at this VP (`apic::send`, above). In
+  side's history orders the holds. The run's own are its steps, an IPI that the VP sent itself among them, by proof
+  (`Step::writes`, #3292), and every other one that writes the side while the VP runs is a delivery, which is
+  hv-spec's step at this VP (`apic::send`, above). In
   stage A, each plan has one: that the VP's pending events are the ones that the plan's take found in its slot, or,
   where it takes none, that the ones that hv read there are pending, on the word of hv's DispatchVp glue. The run's own
   writes there are its steps, too, but for an interrupt that a plan takes and gives back (`child::plan_a`), and every
@@ -1068,9 +1070,9 @@ Nothing checks:
   a dispatch, that the records that it saw are the VP's own, that its VP sleeps where the model's does, and that the run
   checks for 32-bit PAE paging before each entry (#3032). All of this is code and review, as
   [theorem coverage](theorem-coverage.md#t7-hypercall-correctness) says;
-- that a child's run writes a stage B VP's APIC side only in its steps, but for an IPI that the VP sends itself (it
-  writes a stage A VP's slot's event words only as its steps ask, by proof: `Steps::writes`, #3292), and forwards, serves, or refuses an exit by what its host
-  answered of that exit (#3292). This is the run's code: review checks it, and hv-vp's run tests, in part;
+- that a child's run forwards, serves, or refuses an exit by what its host answered of that exit (#3292); that it
+  writes a stage A VP's slot's event words and a stage B VP's APIC side only as its steps ask is proved
+  (`Steps::writes`, #3292). This is the run's code: review checks it, and hv-vp's run tests, in part;
 - the premises of the T7 refinement of the run's steps, which is on main and builds on #912's mapping too (#2231): that
   what hv reads of the host for the exits that take steps of their own is the model's, which hv's DispatchVp glue
   promises (#2938), the cross-CPU part of a flush wait's end, and of a stage B VP's events and registers during it and

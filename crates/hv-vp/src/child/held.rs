@@ -66,15 +66,23 @@ pub tracked struct NoMark {
     ghost private: (),
 }
 
-/// A write of a stage A VP's slot's event words, with the event that it wrote, an NMI or an
-/// external interrupt, and the entries of the words' history that it found and left (#3292). The
-/// entries alone don't fix the event: a take of one that the words lacked, or a give of one that
-/// they had, leaves them as it found them.
+/// A write that a dispatch or its run made of the held slot (#3292): of a stage A VP's event words,
+/// with the event that it wrote, an NMI or an external interrupt, and the entries of the words'
+/// history that it found and left; of a stage B VP's APIC side, with the entries of the side's
+/// history that its hold found and left; or a send of the VP's ICR. The entries alone don't fix a
+/// stage A event: a take of one that the words lacked, or a give of one that they had, leaves them
+/// as it found them.
 pub enum Write {
     /// The take of an event that hv injects (`HeldBus::take`).
     Take(Injection, Entry, Entry),
     /// The give of an event (`HeldBus::give`).
     Give(Injection, Entry, Entry),
+    /// A hold of the APIC side that wrote it (`HeldBus::plan_take`, `untake`, `apply`, `hold`,
+    /// `unhalt`).
+    Side(LocalHistory::history, LocalHistory::history),
+    /// The send of a completed ICR, an x2APIC one if `true` and an xAPIC one otherwise
+    /// (`HeldBus::send_ipi`).
+    Send(u64, bool),
 }
 
 /// The writes that a dispatch made of its stage A VP's slot's event words before its run
@@ -89,7 +97,7 @@ pub open spec fn given_writes(event: Option<Injection>, given: Option<(Entry, En
     }
 }
 
-/// The writes of the held slot's event words, in their order (`made`). Its field is private, and
+/// The writes of the held slot (`Write`), in their order (`made`). Its field is private, and
 /// only `HeldBus::new` makes one, empty, with the `Last` of the dispatch that holds the slot, so
 /// only `HeldBus`'s writes add to it, and a run, which never has the `ApicBus` that `HeldBus::new`
 /// takes, can't drop what it wrote (`super::run`).
@@ -111,7 +119,7 @@ impl Writes {
 /// if any (`side`), the seal of the slot's event words (`words`), which the dispatch took from
 /// its claim, unsealed (`Slot::take_unsealed`), for the reads and writes of the words
 /// (`HeldBus::snapshot`, `take`, `give`), and puts back before it parks the VP, and the writes of
-/// the words that were made with it (`writes`). The run passes them on as one value.
+/// the slot that were made with it (`writes`). The run passes them on as one value.
 pub tracked struct Last {
     pub side: Option<LocalHistory::history>,
     pub words: EventProtocol::seal,
@@ -121,19 +129,19 @@ pub tracked struct Last {
 /// The APIC bus of a dispatch that holds the bus's slot (`ApicBus::holds`) and checked the bus well
 /// formed (`ApicBus::wf`), for the holds of the VP's APIC side and the ICR sends of the dispatch
 /// and of the run that it starts. They take from it only the held slot's side, in holds that write
-/// it with the seal that the dispatch took from its claim, unsealed (`plan_take`, `untake`, `apply`,
-/// `hold`, `unhalt`), or that only read it (`apply`, `cr8`, `deadline`), the slot's event words
-/// (`snapshot`, `take`, `give`), the VP's index (`vp`) and its partition (`partition`), its stale
-/// mark (`take_stale`, `is_stale`), its remote TLB flushes (`flush`, `finish_flush`), and sends
-/// within the bus's partition (`send_ipi`), with no proof of their own that it's well formed, and
-/// never the bus itself, whose fields are private, nor the side's lock or seal: so verified code
-/// can't point them at another slot's side, or another partition, nor hold the side but in these
-/// holds (#3292). It borrows the claim's seal, the side's only one, rather than the claim, from
-/// which the dispatch takes the VP's record for the run, so the one that `dispatch` builds can't
-/// outlive the claim. The slot parks the VP only with the seal back in the claim (`Slot::park`),
-/// and parking one shut without it needs the side's mark (`Slot::park_shut`), which `dispatch`
-/// never gets: `Slot::create` gives it to its caller, and its only production caller is the VP
-/// port's CreateVp.
+/// it with the seal that the dispatch took from its claim, unsealed, each of which `Last`'s writes
+/// take (`plan_take`, `untake`, `apply`, `hold`, `unhalt`), or that only read it (`apply`, `cr8`,
+/// `deadline`), the slot's event words (`snapshot`, `take`, `give`), the VP's index (`vp`) and its
+/// partition (`partition`), its stale mark (`take_stale`, `is_stale`), its remote TLB flushes
+/// (`flush`, `finish_flush`), and sends within the bus's partition (`send_ipi`), with no proof of
+/// their own that it's well formed, and never the bus itself, whose fields are private, nor the
+/// side's lock or seal: so verified code can't point them at another slot's side, or another
+/// partition, nor write the side, or send, unseen by `Last`. It borrows the claim's seal, the
+/// side's only one, rather than the claim, from which the dispatch takes the VP's record for the
+/// run, so the one that `dispatch` builds can't outlive the claim. The slot parks the VP only with
+/// the seal back in the claim (`Slot::park`), and parking one shut without it needs the side's mark
+/// (`Slot::park_shut`), which `dispatch` never gets: `Slot::create` gives it to its caller, and its
+/// only production caller is the VP port's CreateVp.
 pub struct HeldBus<'b, 'a, R, M: Records<R>, K: Kick> {
     bus: &'b ApicBus<'a, R, M, K>,
     // Only ghost code reads it, and plain builds erase ghost code.
@@ -233,7 +241,9 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
 
     /// Plans the next entry of the bus's VP, a stage B one, and takes what the plan injects fresh,
     /// in one hold of its APIC side (`apic::plan::plan_take`), and returns the VP that the side's
-    /// slot holds, from which the timer's expiry pends its events.
+    /// slot holds, from which the timer's expiry pends its events. A plan, which writes the side,
+    /// goes into `last`'s writes (`Write::Side`), with the entries that its hold found and left;
+    /// `None`, for a side that the hold leaves as it is, adds none.
     // Plain builds erase `last`, which only ghost code reads; the plan needs each of its inputs.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     #[allow(clippy::too_many_arguments)]
@@ -252,7 +262,10 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             self.of_side(final(last)@),
             final(last)@.side == Some(r.1@.2),
             final(last)@.words == old(last)@.words,
-            final(last)@.writes == old(last)@.writes,
+            r.0 is None ==> final(last)@.writes.made() == old(last)@.writes.made(),
+            r.0 is Some ==> final(last)@.writes.made() == old(last)@.writes.made().push(
+                Write::Side(r.1@.0, r.1@.2),
+            ),
             r.1@.0.instance_id() == self.side_id(),
             r.1@.1.instance_id() == self.side_id(),
             r.1@.2.instance_id() == self.side_id(),
@@ -307,13 +320,17 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         proof {
             let tracked l = last.borrow_mut();
             l.side = Some(entries.2);
+            if r is Some {
+                l.writes.made = l.writes.made.push(Write::Side(entries.0, entries.2));
+            }
         }
         (r, Tracked(entries), Ghost(vp))
     }
 
     /// Takes back injection `i`, an NMI or an external interrupt that the VMM's event `e` stands
     /// for, into the APIC side of the bus's VP, a stage B one, in one hold (`apic::untake::untake`),
-    /// and returns the VP that the side's slot holds.
+    /// and returns the VP that the side's slot holds. The hold goes into `last`'s writes
+    /// (`Write::Side`), with the entries that it found and left.
     // Plain builds erase `e` and `last`, which only ghost code reads.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn untake(&self, Ghost(e): Ghost<Event>, i: Injection, last: &mut Tracked<Last>) -> (r: (
@@ -328,7 +345,9 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             self.of_side(final(last)@),
             final(last)@.side == Some(r.0@.1),
             final(last)@.words == old(last)@.words,
-            final(last)@.writes == old(last)@.writes,
+            final(last)@.writes.made() == old(last)@.writes.made().push(
+                Write::Side(r.0@.0, r.0@.1),
+            ),
             r.0@.0.instance_id() == self.side_id(),
             r.0@.1.instance_id() == self.side_id(),
             r.0@.1.key() == r.0@.0.key() + 1,
@@ -342,12 +361,15 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         proof {
             let tracked l = last.borrow_mut();
             l.side = Some(entries.1);
+            l.writes.made = l.writes.made.push(Write::Side(entries.0, entries.1));
         }
         (Tracked(entries), Ghost(vp))
     }
 
     /// Serves the access `access` of the bus's VP, a stage B one, from its APIC side
-    /// (`apic::access::apply`), and returns the VP that the side's slot holds.
+    /// (`apic::access::apply`), and returns the VP that the side's slot holds. A write that the
+    /// vLAPIC takes goes into `last`'s writes (`Write::Side`), with the entries that its hold found
+    /// and left; any other outcome, whose hold writes nothing, adds none.
     // Plain builds erase `last`, which only ghost code reads.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn apply(
@@ -367,7 +389,10 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             self.of_side(final(last)@),
             final(last)@.side == Some(r.1@.1),
             final(last)@.words == old(last)@.words,
-            final(last)@.writes == old(last)@.writes,
+            r.0 is Written ==> final(last)@.writes.made() == old(last)@.writes.made().push(
+                Write::Side(r.1@.0, r.1@.1),
+            ),
+            !(r.0 is Written) ==> final(last)@.writes.made() == old(last)@.writes.made(),
             r.1@.0.instance_id() == self.side_id(),
             r.1@.1.instance_id() == self.side_id(),
             r.0 is Gone <==> r.1@.0.value() is None,
@@ -402,12 +427,16 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         proof {
             let tracked l = last.borrow_mut();
             l.side = Some(entries.1);
+            if o is Written {
+                l.writes.made = l.writes.made.push(Write::Side(entries.0, entries.1));
+            }
         }
         (o, Tracked(entries), Ghost(vp))
     }
 
     /// Decides what hv does with the bus's VP, a stage B one, at its HLT or as its APIC side says,
-    /// in one hold of the side (`apic::halt::hold`).
+    /// in one hold of the side (`apic::halt::hold`). The hold goes into `last`'s writes
+    /// (`Write::Side`), with the entries that it found and left.
     // Plain builds erase `last`, which only ghost code reads; the decision needs each of its inputs.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     #[allow(clippy::too_many_arguments)]
@@ -426,7 +455,9 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             self.of_side(final(last)@),
             final(last)@.side == Some(r.1@.2),
             final(last)@.words == old(last)@.words,
-            final(last)@.writes == old(last)@.writes,
+            final(last)@.writes.made() == old(last)@.writes.made().push(
+                Write::Side(r.1@.0, r.1@.2),
+            ),
             r.1@.0.instance_id() == self.side_id(),
             r.1@.1.instance_id() == self.side_id(),
             r.1@.2.instance_id() == self.side_id(),
@@ -468,12 +499,14 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         proof {
             let tracked l = last.borrow_mut();
             l.side = Some(entries.2);
+            l.writes.made = l.writes.made.push(Write::Side(entries.0, entries.2));
         }
         (r, Tracked(entries), Ghost(vp))
     }
 
     /// Makes the bus's VP, a stage B one, active again if its APIC side says that it's halted, in
-    /// one hold of the side (`apic::shut::unhalt`).
+    /// one hold of the side (`apic::shut::unhalt`). The hold goes into `last`'s writes
+    /// (`Write::Side`), with the entries that it found and left.
     // Plain builds erase `last`, which only ghost code reads.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn unhalt(&self, last: &mut Tracked<Last>) -> (r: Tracked<send::Entries>)
@@ -483,7 +516,7 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             self.of_side(final(last)@),
             final(last)@.side == Some(r@.1),
             final(last)@.words == old(last)@.words,
-            final(last)@.writes == old(last)@.writes,
+            final(last)@.writes.made() == old(last)@.writes.made().push(Write::Side(r@.0, r@.1)),
             r@.0.instance_id() == self.side_id(),
             r@.1.instance_id() == self.side_id(),
             r@.1.key() == r@.0.key() + 1,
@@ -495,6 +528,7 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         proof {
             let tracked l = last.borrow_mut();
             l.side = Some(entries.1);
+            l.writes.made = l.writes.made.push(Write::Side(entries.0, entries.1));
         }
         Tracked(entries)
     }
@@ -723,9 +757,10 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
 
     /// Sends `icr`, a completed ICR of the bus's VP, of its x2APIC interface if `x2apic` and of its
     /// xAPIC page otherwise, to the VPs of the bus's partition (`Directory::send_ipi`): the
-    /// receivers that it woke, if any, and the send's trace. `last` takes the last entry of the VP's
-    /// side that the send's holds found or wrote, if it held the side: the scan reads every VP's,
-    /// and a delivery that names the sender writes its own.
+    /// receivers that it woke, if any, and the send's trace. The send goes into `last`'s writes
+    /// (`Write::Send`), and `last` takes the last entry of the VP's side that the send's holds found
+    /// or wrote, if it held the side: the scan reads every VP's, and a delivery that names the
+    /// sender writes its own.
     // Plain builds erase `last`, which only ghost code reads.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn send_ipi(&self, icr: u64, x2apic: bool, last: &mut Tracked<Last>) -> (r: (
@@ -739,16 +774,18 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             r.0 is Some <==> reported(r.0).contains(true),
             self.of_side(final(last)@),
             final(last)@.words == old(last)@.words,
-            final(last)@.writes == old(last)@.writes,
+            final(last)@.writes.made() == old(last)@.writes.made().push(Write::Send(icr, x2apic)),
     {
         proof {
             use_type_invariant(self);
         }
         let (wake, trace, Tracked(own)) = self.bus.send_ipi(icr, x2apic);
         proof {
+            let tracked l = last.borrow_mut();
             if own is Some {
-                last.borrow_mut().side = own;
+                l.side = own;
             }
+            l.writes.made = l.writes.made.push(Write::Send(icr, x2apic));
         }
         (wake, trace)
     }

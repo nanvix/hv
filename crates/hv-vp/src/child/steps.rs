@@ -36,6 +36,8 @@ use hv_virt::exit::{Disposition, Exit};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::held::Held;
+#[cfg(verus_keep_ghost)]
+use hv_vlapic::registers::Effect;
 
 #[cfg(verus_keep_ghost)]
 use super::calls::Call;
@@ -376,18 +378,31 @@ impl<B: ControlBlock> Step<B> {
         }
     }
 
-    /// The run's writes of a stage A VP's slot's event words, which were `made`, with the ones that hv
-    /// has to make for the step (#3292): a stage A VP's plan takes its fresh injection, after the
-    /// take and the give of each interrupt that a second look had it give back (`Planned::writes`),
-    /// and a give-back gives its event back (`Given`). No other step writes the words.
+    /// The run's writes of the held slot (`Write`), which were `made`, with the ones that hv has to
+    /// make for the step (#3292): a stage A VP's plan takes its fresh injection, after the take and
+    /// the give of each interrupt that a second look had it give back (`Planned::writes`), and a
+    /// give-back gives its event back (`Given`); each of a stage B VP's holds that writes its APIC
+    /// side writes it once, with the entries that it found and left: the plan's
+    /// (`PlannedB::found`, `left`), a take-back's (`Untaken`), a halt's (`HaltHeld`), and an
+    /// access's that the vLAPIC took as a write (`Accessed`), which, for an ICR's, sends it after. No
+    /// other step writes the slot.
     pub open spec fn writes(self, made: Seq<Write>) -> Seq<Write> {
         match self {
             Step::Planned(l, _) => if l.rec.apic {
-                made
+                made.push(Write::Side(l.planned.found, l.planned.left))
             } else {
                 made + l.planned_a.writes()
             },
             Step::Given(g) => made.push(Write::Give(g.injection, g.found, g.left)),
+            Step::Untaken(u) => made.push(Write::Side(u.found, u.left)),
+            Step::Halted(_, d) => made.push(Write::Side(d.found, d.left)),
+            Step::Accessed(a) => match a.outcome {
+                Outcome::Written(Effect::Ipi(icr)) => made.push(Write::Side(a.found, a.left)).push(
+                    Write::Send(icr, !(a.access is PageWrite)),
+                ),
+                Outcome::Written(_) => made.push(Write::Side(a.found, a.left)),
+                _ => made,
+            },
             _ => made,
         }
     }
@@ -1318,7 +1333,7 @@ impl<B: ControlBlock> Steps<B> {
             self.exiting(u.carried),
         ensures
             r.still(self, u.carried),
-            r.writes() == self.writes(),
+            r.writes() == self.writes().push(Write::Side(u.found, u.left)),
             r.did() == (Did { back: self.did().back.insert(u.injection), ..self.did() }),
     {
         let p = self.at(self.steps.len() as int);

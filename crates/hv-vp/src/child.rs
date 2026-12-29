@@ -433,15 +433,18 @@ pub open spec fn back_writes(back: Seq<Back>) -> Seq<Write>
 /// What a stage B VP's run planned an entry from (T5), for the proofs: the entries of the VP's APIC
 /// history that the plan's hold found, read and wrote (`start`, `before`, `after`), and whether the
 /// read one is the found one (`same`), which it isn't once the timer expired at the time that the
-/// hold took (`now`); the VP that the plan names (`vp`); the blocking, the pending debug exception,
-/// the record, and the delivery to redo, as in `Planned`; the PIC's vector in the run page (`pic`),
-/// which the dispatch decoded, from 16 to 255; and the plan, with whether it injects the PIC's
-/// vector fresh (`from`).
+/// hold took (`now`); the history's entries themselves for the found and the written ones (`found`,
+/// `left`), which the run's writes take (`held::Write::Side`, #3292); the VP that the plan names
+/// (`vp`); the blocking, the pending debug exception, the record, and the delivery to redo, as in
+/// `Planned`; the PIC's vector in the run page (`pic`), which the dispatch decoded, from 16 to 255;
+/// and the plan, with whether it injects the PIC's vector fresh (`from`).
 pub struct PlannedB<B> {
     pub start: LocalView,
     pub before: LocalView,
     pub after: LocalView,
     pub same: bool,
+    pub found: LocalHistory::history,
+    pub left: LocalHistory::history,
     pub vp: hv_spec::prim::VpRef,
     pub state: Interruptibility,
     pub debug: bool,
@@ -462,7 +465,8 @@ impl<B: ControlBlock> PlannedB<B> {
     /// and of the one that it read are as hv-vlapic's always are
     /// (`apic::plan::spec::vlapic_regs_wf`), so that the VP's model reads them, before and after the
     /// timer's expiry (`switch::stage_b::expire`). The plan is a function of the record, that side
-    /// and the PIC's vector, which T6's `switch::stage_b::lemma_same_plan_b` takes.
+    /// and the PIC's vector, which T6's `switch::stage_b::lemma_same_plan_b` takes. The found and
+    /// the written entries are those of the found and the written sides.
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view_b(self.before, self.pic);
         let g = self.rec.block.guest();
@@ -487,6 +491,8 @@ impl<B: ControlBlock> PlannedB<B> {
         &&& self.debug == debug_pending_spec(g.reg(Reg::PendingDebug), g.reg(Reg::Dr7))
         &&& self.redo == self.rec.redo
         &&& agrees(self.state, vp.regs, vp.activity)
+        &&& self.found.value() == Some(self.start)
+        &&& self.left.value() == Some(self.after)
     }
 
     /// The run page's vector and the PIC's vector of the VP's delivery (`Pic`), `left` and
@@ -4099,7 +4105,11 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
             )
         },
         bus.of_side(final(last)@),
-        final(last)@.writes == old(last)@.writes,
+        final(last)@.words == old(last)@.words,
+        r is None ==> final(last)@.writes.made() == old(last)@.writes.made(),
+        r matches Some((_, _, _, planned)) ==> final(last)@.writes.made() == old(
+            last,
+        )@.writes.made().push(Write::Side(planned@.found, planned@.left)),
 {
     let left = pic.left;
     let now = timer_now(host);
@@ -4122,6 +4132,8 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         before: entries.1.value()->Some_0,
         after: entries.2.value()->Some_0,
         same: entries.1.key() == entries.0.key(),
+        found: entries.0,
+        left: entries.2,
         vp,
         state,
         debug,
@@ -4346,7 +4358,10 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
         bus.of_side(old(last)@),
     ensures
         bus.of_side(final(last)@),
-        final(last)@.writes == old(last)@.writes,
+        final(last)@.words == old(last)@.words,
+        final(last)@.writes.made() == old(last)@.writes.made().push(
+            Write::Side(r.1@.found, r.1@.left),
+        ),
         halting && !nmi ==> r.1@.ok(*rec, pic) && r.0 == r.1@.stop(),
 {
     let window = host.windows().interrupt;
