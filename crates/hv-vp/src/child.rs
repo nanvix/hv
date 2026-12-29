@@ -7059,7 +7059,8 @@ fn at_bound(
 /// (`Host::shown`), or `last` as it was if it holds the side in none. Its log, `calls`, has exactly
 /// the calls of the host that its steps ask for (`Steps::calls`), and `last`'s log of the writes of a
 /// stage A VP's slot's event words has exactly the ones that its steps ask for (`Steps::writes`, which
-/// start with its dispatch's). Where its last step says that the gate held the entry back (`Steps::gated`), it leaves the block of such an entry (`held_back`), and
+/// start with its dispatch's). Where its last step says that the gate held the entry back
+/// (`Steps::gated`), it leaves the block of such an entry (`held_back`), and
 /// where it says that hv's checks refused it (`Steps::refused`), a VP whose state they don't admit,
 /// unless it has a delivery to redo (`turned_away`). The runs of guests that the CPU made meanwhile
 /// are the ones of its steps' entries, and in each the VP ran on its own registers
