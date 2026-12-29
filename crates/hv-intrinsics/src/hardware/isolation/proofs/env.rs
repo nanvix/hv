@@ -8,8 +8,8 @@
 use vstd::prelude::*;
 
 use super::super::super::*;
-use super::super::nested::{lemma_svm_tlb_evicts_ok, lemma_svm_tlb_fill_ok};
-use super::super::walks::{lemma_tlb_evicts_ok, lemma_tlb_fill_ok};
+use super::super::nested::{lemma_svm_tlb_evicts_ok, lemma_svm_tlb_fill_ok, svm_tlb_ok};
+use super::super::walks::{lemma_tlb_evicts_ok, lemma_tlb_fill_ok, tlb_ok};
 use super::super::*;
 use super::state::*;
 
@@ -104,8 +104,8 @@ proof fn lemma_env_step(s: State, t: State)
 }
 
 /// The hardware's own changes to memory and to what the processors cache keep a safe state safe:
-/// no guest writes the tables, and what a processor caches comes from the tables of the guest
-/// that it runs.
+/// no guest writes the frames of the tables or the filters, and what a processor caches comes from
+/// the tables of the guest that it runs.
 proof fn lemma_background(s: State, t: State)
     requires
         s.safe(),
@@ -129,7 +129,9 @@ proof fn lemma_background(s: State, t: State)
 }
 
 /// What processor `c` caches after it evicts mappings, or caches more from the tables of the
-/// guest that it runs, stays as `State::aux` wants it.
+/// guest that it runs, stays as `State::aux` wants it: a processor leases one root at most, so an
+/// EPT that it leases is its guest's, and the ASIDs that it's committed to with other nested roots
+/// than its guest's are other ASIDs.
 proof fn lemma_caches_ok(s: State, t: State, c: CpuId)
     requires
         s.safe(),
@@ -150,32 +152,86 @@ proof fn lemma_caches_ok(s: State, t: State, c: CpuId)
         t.mem,
         t.ept_caps,
         t.labels.tables,
+        t.labels.lands(Root::Ept(eptp)),
         q.tlb,
         eptp,
     ) by {
+        let lands = s.labels.lands(Root::Ept(eptp));
         if tlb_evicts(p.tlb, q.tlb) {
-            lemma_tlb_evicts_ok(s.mem, s.ept_caps, tables, p.tlb, q.tlb, eptp);
+            lemma_tlb_evicts_ok(s.mem, s.ept_caps, tables, lands, p.tlb, q.tlb, eptp);
         } else {
             let controls = s.vmcss[p.current_vmcs()->Some_0].controls();
+            assert(s.labels.leased.contains((Root::Ept(controls.eptp), c)));
+            assert(Root::Ept(eptp) == Root::Ept(controls.eptp));
             lemma_leased_root(s, Root::Ept(controls.eptp), c);
-            lemma_tlb_fill_ok(s.mem, s.ept_caps, tables, vmx_context(controls), p.tlb, q.tlb, eptp);
+            lemma_tlb_fill_ok(
+                s.mem,
+                s.ept_caps,
+                tables,
+                lands,
+                vmx_context(controls),
+                p.tlb,
+                q.tlb,
+                eptp,
+            );
         }
     }
     if svm_tlb_evicts(p.svm_tlb, q.svm_tlb) {
         if let Activity::SvmGuest { entered: true, controls, .. } = p.activity {
-            lemma_svm_tlb_evicts_ok(s.mem, s.npt_caps, tables, p.svm_tlb, q.svm_tlb, controls.asid);
+            lemma_svm_tlb_evicts_ok(
+                s.mem,
+                s.npt_caps,
+                tables,
+                s.labels.lands(Root::Npt(controls.ncr3)),
+                p.svm_tlb,
+                q.svm_tlb,
+                controls.asid,
+            );
         }
-        assert forall|asid: u32| #[trigger]
-            t.labels.committed.contains((c, asid)) implies t.asid_ok(c, asid) by {
-            lemma_svm_tlb_evicts_ok(s.mem, s.npt_caps, tables, p.svm_tlb, q.svm_tlb, asid);
+        assert forall|asid: u32, ncr3: u64| #[trigger]
+            t.labels.committed.contains((c, asid, ncr3)) implies t.asid_ok(c, asid, ncr3) by {
+            lemma_svm_tlb_evicts_ok(
+                s.mem,
+                s.npt_caps,
+                tables,
+                s.labels.lands(Root::Npt(ncr3)),
+                p.svm_tlb,
+                q.svm_tlb,
+                asid,
+            );
         }
     } else if let Activity::SvmGuest { controls, .. } = p.activity {
         let ctx = svm_context(controls);
+        let lands_ctx = s.labels.lands(Root::Npt(controls.ncr3));
         lemma_leased_root(s, Root::Npt(controls.ncr3), c);
-        lemma_svm_tlb_fill_ok(s.mem, s.npt_caps, tables, ctx, p.svm_tlb, q.svm_tlb, controls.asid);
-        assert forall|asid: u32| #[trigger]
-            t.labels.committed.contains((c, asid)) implies t.asid_ok(c, asid) by {
-            lemma_svm_tlb_fill_ok(s.mem, s.npt_caps, tables, ctx, p.svm_tlb, q.svm_tlb, asid);
+        lemma_svm_tlb_fill_ok(
+            s.mem,
+            s.npt_caps,
+            tables,
+            lands_ctx,
+            lands_ctx,
+            ctx,
+            p.svm_tlb,
+            q.svm_tlb,
+            controls.asid,
+        );
+        assert forall|asid: u32, ncr3: u64| #[trigger]
+            t.labels.committed.contains((c, asid, ncr3)) implies t.asid_ok(c, asid, ncr3) by {
+            assert(s.asid_ok(c, asid, ncr3));
+            if asid == controls.asid {
+                assert(ncr3 == controls.ncr3);
+            }
+            lemma_svm_tlb_fill_ok(
+                s.mem,
+                s.npt_caps,
+                tables,
+                lands_ctx,
+                s.labels.lands(Root::Npt(ncr3)),
+                ctx,
+                p.svm_tlb,
+                q.svm_tlb,
+                asid,
+            );
         }
     }
 }
@@ -274,6 +330,12 @@ proof fn lemma_receives_ok(s: State, t: State, d: CpuId, icr: u64)
     if t.cpus[d] != s.cpus[d] {
         lemma_receives_keeps(s, t, d, icr);
         lemma_no_mappings_ok(s.mem, s.ept_caps, s.npt_caps, s.labels.tables);
+        assert forall|asid: u32, ncr3: u64| #[trigger]
+            t.labels.committed.contains((d, asid, ncr3)) implies t.asid_ok(d, asid, ncr3) by {
+            if !initialized(t.cpus[d]) {
+                assert(s.asid_ok(d, asid, ncr3));
+            }
+        }
     }
 }
 
@@ -309,7 +371,7 @@ proof fn lemma_vmx_exit(s: State, t: State, c: CpuId)
 }
 
 /// A #VMEXIT keeps a safe state safe, and keeps what `State::env_keeps` names: it writes only the
-/// guest's VMCB, which holds no frame of the tables.
+/// guest's VMCB, which holds no frame of the tables or the filters.
 proof fn lemma_svm_exit(s: State, t: State, c: CpuId)
     requires
         s.safe(),
@@ -331,7 +393,7 @@ proof fn lemma_svm_exit(s: State, t: State, c: CpuId)
 }
 
 /// A guest's WRMSR that doesn't exit keeps a safe state safe, and keeps what `State::env_keeps`
-/// names.
+/// names. Its write of the x2APIC ICR exits (T5).
 proof fn lemma_guest_msr_write(s: State, t: State, c: CpuId, msr: u32, value: u64)
     requires
         s.safe(),
@@ -342,14 +404,7 @@ proof fn lemma_guest_msr_write(s: State, t: State, c: CpuId, msr: u32, value: u6
 {
     let p = s.cpus[c];
     if msr == MSR_X2APIC_ICR {
-        assert forall|d: CpuId| #![trigger t.cpu_ok(d)] t.cpus.contains_key(d) implies t.cpu_ok(d)
-            && current_ok(t, d) by {
-            lemma_receives_ok(s, t, d, value);
-        }
-        lemma_cpus_step(s, t);
-        assert forall|d: CpuId| #[trigger] s.cpus.contains_key(d) implies s.cpu_keeps(t, d) by {
-            lemma_receives_ok(s, t, d, value);
-        }
+        assert(s.interrupts_ok(c));
     } else if msr == MSR_PAT && p.svm_nested() {
         lemma_env_keeps_refl(s);
     } else {

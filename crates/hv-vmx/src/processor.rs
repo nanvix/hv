@@ -567,7 +567,9 @@ impl Cpu {
     /// unknown, so the processor stops there. `check` is the CPU's check of the tables that the guest
     /// runs on, which this uses up (T4). Of `run::run`'s contract, this one passes on only what
     /// `enter` needs, which keeps `enter`'s proof apart from the rest. The guest's writes of an MSR
-    /// exit by its block's filter, whose bitmaps the controls that `ready` wrote name.
+    /// exit by its block's filter, whose bitmaps the controls that `ready` wrote name. Those make
+    /// its NMIs exit, and its physical interrupts too if it's a child's (T5,
+    /// `run::spec::interrupts_exit`).
     fn run(
         &mut self,
         block: &mut Block,
@@ -581,6 +583,7 @@ impl Cpu {
             old(block).vmcs.checked.controls.io_bitmaps(),
             old(block).vmcs.checked.controls.msr_bitmaps(),
             old(block).filter.named_by(old(block).vmcs.checked.controls),
+            run::spec::interrupts_exit(old(block).vmcs.checked.controls, old(block).child),
         ensures
             *final(self) == (Cpu { soft: final(self).soft, hold: final(self).hold, ..*old(self) }),
             final(self).hold.index == old(self).hold.index,
@@ -624,7 +627,9 @@ impl Cpu {
         let ghost before = switch;
         // SAFETY: the block's VMCS is current here, its host state is this processor's, its
         // controls confine the guest to what hv gave it, and the processor supports the
-        // mitigations that `set_mitigations` turned on.
+        // mitigations that `set_mitigations` turned on. The block is a child's if its EPT is one
+        // of hv's children's: hv labels as children's (`Labels`) only the tables of its children's
+        // VPs, and makes their blocks as children's (`Block::new`).
         let outcome = unsafe {
             run::run(
                 &self.caps,
@@ -1642,6 +1647,7 @@ impl Processor for Cpu {
         self.ready(block);
         proof {
             proofs::exits::lemma_bitmaps_on(*self, *old(block));
+            proofs::exits::lemma_interrupts_exit(*self, *old(block));
         }
         let ghost prepared = *block;
         let saved = save(block);

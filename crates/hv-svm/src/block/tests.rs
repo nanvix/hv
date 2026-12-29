@@ -16,8 +16,8 @@ use vstd::prelude::Tracked;
 use super::events::{insn_matches, interrupted, window_exit};
 use super::{Block, GuestBits, NP_ENABLE, SVME};
 use crate::decode::Decoded;
-use crate::filter::{Filter, Maps};
-use crate::fixtures::{KEPT, handle};
+use crate::filter::Filter;
+use crate::fixtures::{KEPT, handle, icr_only};
 use crate::intercepts::IRET;
 use crate::vmcb::{Segment, Vmcb};
 
@@ -30,8 +30,7 @@ const BITS: GuestBits = GuestBits {
 
 /// A filter over maps that the test leaks, which it names at physical address `pa`.
 fn filter(pa: u64) -> Filter {
-    // SAFETY: the maps are integers, for which zero is a value.
-    let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
+    let maps = icr_only();
     // SAFETY: no processor reads the maps.
     unsafe { Filter::new(maps, pa, KEPT) }
 }
@@ -331,8 +330,8 @@ fn a_vp_s_sfmask_is_its_bits_31_0_alone_whatever_the_vmcb_holds_above() {
 #[test]
 fn the_hooks_read_the_filters_msr_decisions_and_the_guests_efer_bits() {
     let (b, _) = block();
-    // The tests' filter makes IA32_EFER's accesses exit, its zeroed maps no covered MSR's, and the
-    // MSRPM's third range always exits.
+    // The tests' filter makes IA32_EFER's accesses exit, its maps no covered MSR's but the x2APIC
+    // ICR's writes, and the MSRPM's third range always exits.
     assert!(b.msr_exits(0xc000_0080, false) && b.msr_exits(0xc000_0080, true));
     assert!(!b.msr_exits(0x10, true));
     assert!(b.msr_exits(0xc001_0114, true));

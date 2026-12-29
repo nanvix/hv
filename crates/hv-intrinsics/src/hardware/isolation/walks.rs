@@ -2,10 +2,12 @@
 // Licensed under the MIT License.
 
 //! What `State::aux` keeps of the EPT walks from hv's guests' roots, and of what processors cache
-//! of them, for a set of frames, the tables' (`Labels`): a walk from a root reads only entries in
-//! those frames, and translates to no address in them (`ept_root_ok`); and so does a walk that
-//! resumes from a cached guest-physical mapping, and a cached combined mapping reaches no frame of
-//! them (`tlb_ok`). So no guest writes them, and memories that agree on them walk alike.
+//! of them, for two sets of frames, the tables' (`Labels`) and those that a root may reach
+//! (`Labels::lands`): a walk from a root reads only entries in the tables' frames, and translates
+//! to an address in a frame that the root may reach (`ept_root_ok`); and so does a walk that
+//! resumes from a cached guest-physical mapping, and a cached combined mapping reaches such a
+//! frame (`tlb_ok`). As no root may reach a frame of the tables, no guest writes them, and
+//! memories that agree on them walk alike.
 
 use vstd::prelude::*;
 
@@ -43,38 +45,36 @@ pub open spec fn ept_reads_within(
         ept_walk_reads(mem, caps, gpa, level, table, a) ==> tables.contains(frame_number(a))
 }
 
-/// Whether outcome `r` of translating `gpa` is no address in the frames in `tables`.
-pub open spec fn ept_lands_outside(
-    r: EptResult,
-    gpa: GuestPhysAddr,
-    tables: Set<FrameNumber>,
-) -> bool {
-    r matches EptResult::Translated(t) ==> !tables.contains(frame_number(ept_phys_addr(t, gpa)))
+/// Whether outcome `r` of translating `gpa` is an address in a frame in `lands`.
+pub open spec fn ept_lands_in(r: EptResult, gpa: GuestPhysAddr, lands: ISet<FrameNumber>) -> bool {
+    r matches EptResult::Translated(t) ==> lands.contains(frame_number(ept_phys_addr(t, gpa)))
 }
 
 /// Whether the walk of `gpa` that continues in the table at `table`, at `level`, with permissions
-/// `perms`, keeps within the frames in `tables`: it reads only entries in them, and translates to
-/// no address in them.
+/// `perms`, keeps within the frames in `tables` and `lands`: it reads only entries in `tables`,
+/// and translates to an address in `lands`.
 pub open spec fn ept_walk_ok(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     gpa: GuestPhysAddr,
     level: nat,
     table: PhysAddr,
     perms: Perms,
 ) -> bool {
     &&& ept_reads_within(mem, caps, tables, gpa, level, table)
-    &&& ept_lands_outside(ept_walk_from(mem, caps, gpa, level, table, perms), gpa, tables)
+    &&& ept_lands_in(ept_walk_from(mem, caps, gpa, level, table, perms), gpa, lands)
 }
 
 /// Whether translating `gpa` from cached mapping `d`, if `d` covers it, keeps within the frames in
-/// `tables`: the walk that resumes below `d`'s entry reads only entries in them, and the outcome
-/// is no address in them.
+/// `tables` and `lands`: the walk that resumes below `d`'s entry reads only entries in `tables`,
+/// and the outcome is an address in `lands`.
 pub open spec fn gp_resume_ok(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     d: GuestPhysCached,
     gpa: GuestPhysAddr,
 ) -> bool {
@@ -87,50 +87,60 @@ pub open spec fn gp_resume_ok(
             (d.level - 1) as nat,
             d.entry & mask(51, 12),
         )
-        &&& ept_lands_outside(resume_from(mem, caps, d, gpa), gpa, tables)
+        &&& ept_lands_in(resume_from(mem, caps, d, gpa), gpa, lands)
     }
 }
 
 /// Whether translating each address that cached mapping `d` covers keeps within the frames in
-/// `tables`.
+/// `tables` and `lands`.
 pub open spec fn gp_ok(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     d: GuestPhysCached,
 ) -> bool {
     &&& 1 <= d.level <= 5
-    &&& forall|gpa: GuestPhysAddr| #[trigger] gp_resume_ok(mem, caps, tables, d, gpa)
+    &&& forall|gpa: GuestPhysAddr| #[trigger] gp_resume_ok(mem, caps, tables, lands, d, gpa)
 }
 
-/// Whether the walks from EPTP `eptp` keep within the frames in `tables`, with 5 levels at most.
+/// Whether the walks from EPTP `eptp` keep within the frames in `tables` and `lands`, with 5
+/// levels at most.
 #[verifier::opaque]
 pub open spec fn ept_root_ok(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     eptp: u64,
 ) -> bool {
     &&& ept_levels(eptp) <= 5
     &&& forall|gpa: GuestPhysAddr| #[trigger]
-        ept_walk_ok(mem, caps, tables, gpa, ept_levels(eptp), eptp, Perms::all())
+        ept_walk_ok(mem, caps, tables, lands, gpa, ept_levels(eptp), eptp, Perms::all())
 }
 
-/// Whether what `tlb` caches under the EPTRTA of `eptp` keeps within the frames in `tables`: each
-/// guest-physical mapping translates as `gp_ok` says, and each combined mapping reaches a frame
-/// outside them.
+/// Whether what `tlb` caches under the EPTRTA of `eptp` keeps within the frames in `tables` and
+/// `lands`: each guest-physical mapping translates as `gp_ok` says, and each combined mapping
+/// reaches a frame in `lands`.
 #[verifier::opaque]
 pub open spec fn tlb_ok(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     tlb: TlbState,
     eptp: u64,
 ) -> bool {
     &&& forall|d: GuestPhysCached| #[trigger]
-        tlb.guest_phys.contains(d) && d.eptrta == eptrta(eptp) ==> gp_ok(mem, caps, tables, d)
+        tlb.guest_phys.contains(d) && d.eptrta == eptrta(eptp) ==> gp_ok(
+            mem,
+            caps,
+            tables,
+            lands,
+            d,
+        )
     &&& forall|e: CombinedCached| #[trigger]
-        tlb.combined.contains(e) && e.eptrta == eptrta(eptp) ==> !tables.contains(
+        tlb.combined.contains(e) && e.eptrta == eptrta(eptp) ==> lands.contains(
             frame_number(e.frame),
         )
 }
@@ -201,13 +211,14 @@ pub proof fn lemma_ept_reads_eq(
     }
 }
 
-/// A walk that keeps within `tables` keeps within them, with the same outcome, in memories that
-/// agree on them.
+/// A walk that keeps within `tables` and `lands` keeps within them, with the same outcome, in
+/// memories that agree on `tables`.
 pub proof fn lemma_ept_walk_transfer(
     m1: PhysMem,
     m2: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     gpa: GuestPhysAddr,
     level: nat,
     table: PhysAddr,
@@ -215,9 +226,9 @@ pub proof fn lemma_ept_walk_transfer(
 )
     requires
         agree_on(m1, m2, tables),
-        ept_walk_ok(m1, caps, tables, gpa, level, table, perms),
+        ept_walk_ok(m1, caps, tables, lands, gpa, level, table, perms),
     ensures
-        ept_walk_ok(m2, caps, tables, gpa, level, table, perms),
+        ept_walk_ok(m2, caps, tables, lands, gpa, level, table, perms),
         ept_walk_from(m1, caps, gpa, level, table, perms) == ept_walk_from(
             m2,
             caps,
@@ -231,76 +242,79 @@ pub proof fn lemma_ept_walk_transfer(
     lemma_ept_walk_from_frame(m1, m2, caps, gpa, level, table, perms);
 }
 
-/// A cached mapping whose translations keep within `tables` keeps within them in memories that
-/// agree on them.
+/// A cached mapping whose translations keep within `tables` and `lands` keeps within them in
+/// memories that agree on `tables`.
 pub proof fn lemma_gp_ok_transfer(
     m1: PhysMem,
     m2: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     d: GuestPhysCached,
 )
     requires
         agree_on(m1, m2, tables),
-        gp_ok(m1, caps, tables, d),
+        gp_ok(m1, caps, tables, lands, d),
     ensures
-        gp_ok(m2, caps, tables, d),
+        gp_ok(m2, caps, tables, lands, d),
 {
-    assert forall|gpa: GuestPhysAddr| #[trigger] gp_resume_ok(m2, caps, tables, d, gpa) by {
-        assert(gp_resume_ok(m1, caps, tables, d, gpa));
+    assert forall|gpa: GuestPhysAddr| #[trigger] gp_resume_ok(m2, caps, tables, lands, d, gpa) by {
+        assert(gp_resume_ok(m1, caps, tables, lands, d, gpa));
         if d.prefix == gpa >> level_shift(d.level) && !ept_is_leaf(d.entry, d.level) {
             let (below, next) = ((d.level - 1) as nat, d.entry & mask(51, 12));
-            lemma_ept_walk_transfer(m1, m2, caps, tables, gpa, below, next, d.perms);
+            lemma_ept_walk_transfer(m1, m2, caps, tables, lands, gpa, below, next, d.perms);
         }
     }
 }
 
-/// The walks from an EPTP that keep within `tables` keep within them, with the same outcomes, in
-/// memories that agree on them.
+/// The walks from an EPTP that keep within `tables` and `lands` keep within them, with the same
+/// outcomes, in memories that agree on `tables`.
 pub proof fn lemma_ept_root_transfer(
     m1: PhysMem,
     m2: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     eptp: u64,
 )
     requires
         agree_on(m1, m2, tables),
-        ept_root_ok(m1, caps, tables, eptp),
+        ept_root_ok(m1, caps, tables, lands, eptp),
     ensures
-        ept_root_ok(m2, caps, tables, eptp),
+        ept_root_ok(m2, caps, tables, lands, eptp),
         forall|gpa: GuestPhysAddr| #[trigger]
             ept_walk(m2, caps, eptp, gpa) == ept_walk(m1, caps, eptp, gpa),
 {
     reveal(ept_root_ok);
     let levels = ept_levels(eptp);
     assert forall|gpa: GuestPhysAddr| #[trigger]
-        ept_walk_ok(m2, caps, tables, gpa, levels, eptp, Perms::all()) by {
-        assert(ept_walk_ok(m1, caps, tables, gpa, levels, eptp, Perms::all()));
-        lemma_ept_walk_transfer(m1, m2, caps, tables, gpa, levels, eptp, Perms::all());
+        ept_walk_ok(m2, caps, tables, lands, gpa, levels, eptp, Perms::all()) by {
+        assert(ept_walk_ok(m1, caps, tables, lands, gpa, levels, eptp, Perms::all()));
+        lemma_ept_walk_transfer(m1, m2, caps, tables, lands, gpa, levels, eptp, Perms::all());
     }
     assert forall|gpa: GuestPhysAddr| #[trigger]
         ept_walk(m2, caps, eptp, gpa) == ept_walk(m1, caps, eptp, gpa) by {
-        assert(ept_walk_ok(m1, caps, tables, gpa, levels, eptp, Perms::all()));
-        lemma_ept_walk_transfer(m1, m2, caps, tables, gpa, levels, eptp, Perms::all());
+        assert(ept_walk_ok(m1, caps, tables, lands, gpa, levels, eptp, Perms::all()));
+        lemma_ept_walk_transfer(m1, m2, caps, tables, lands, gpa, levels, eptp, Perms::all());
     }
 }
 
-/// What a processor caches under an EPTRTA keeps within `tables` in memories that agree on them,
-/// if it does in one.
+/// What a processor caches under an EPTRTA keeps within `tables` and `lands` in memories that
+/// agree on `tables`, if it does in one.
 pub proof fn lemma_tlb_ok_transfer(
     m1: PhysMem,
     m2: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     tlb: TlbState,
     eptp: u64,
 )
     requires
         agree_on(m1, m2, tables),
-        tlb_ok(m1, caps, tables, tlb, eptp),
+        tlb_ok(m1, caps, tables, lands, tlb, eptp),
     ensures
-        tlb_ok(m2, caps, tables, tlb, eptp),
+        tlb_ok(m2, caps, tables, lands, tlb, eptp),
 {
     reveal(tlb_ok);
     assert forall|d: GuestPhysCached| #[trigger]
@@ -308,9 +322,10 @@ pub proof fn lemma_tlb_ok_transfer(
         m2,
         caps,
         tables,
+        lands,
         d,
     ) by {
-        lemma_gp_ok_transfer(m1, m2, caps, tables, d);
+        lemma_gp_ok_transfer(m1, m2, caps, tables, lands, d);
     }
 }
 
@@ -348,27 +363,29 @@ pub proof fn lemma_ept_reads_through(
     }
 }
 
-/// A mapping that a walk from a root that keeps within `tables` reaches keeps within them.
+/// A mapping that a walk from a root that keeps within `tables` and `lands` reaches keeps within
+/// them.
 proof fn lemma_gp_fill_root(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     eptp: u64,
     seen: GuestPhysAddr,
     c: GuestPhysCached,
 )
     requires
         ept_walk_reaches(mem, caps, seen, ept_levels(eptp), eptp, Perms::all(), c),
-        ept_root_ok(mem, caps, tables, eptp),
+        ept_root_ok(mem, caps, tables, lands, eptp),
     ensures
-        gp_ok(mem, caps, tables, c),
+        gp_ok(mem, caps, tables, lands, c),
 {
     reveal(ept_root_ok);
     let levels = ept_levels(eptp);
     lemma_reaches(mem, caps, seen, levels, eptp, Perms::all(), c);
-    assert forall|gpa: GuestPhysAddr| #[trigger] gp_resume_ok(mem, caps, tables, c, gpa) by {
+    assert forall|gpa: GuestPhysAddr| #[trigger] gp_resume_ok(mem, caps, tables, lands, c, gpa) by {
         if c.prefix == gpa >> level_shift(c.level) {
-            assert(ept_walk_ok(mem, caps, tables, gpa, levels, eptp, Perms::all()));
+            assert(ept_walk_ok(mem, caps, tables, lands, gpa, levels, eptp, Perms::all()));
             lemma_walk_through_cached(mem, caps, seen, gpa, levels, eptp, Perms::all(), c);
             if !ept_is_leaf(c.entry, c.level) {
                 let (below, next) = ((c.level - 1) as nat, c.entry & mask(51, 12));
@@ -383,30 +400,31 @@ proof fn lemma_gp_fill_root(
     }
 }
 
-/// A mapping that a walk from a cached mapping `d` that keeps within `tables` reaches keeps within
-/// them.
+/// A mapping that a walk from a cached mapping `d` that keeps within `tables` and `lands` reaches
+/// keeps within them.
 proof fn lemma_gp_fill_cached(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     seen: GuestPhysAddr,
     c: GuestPhysCached,
     d: GuestPhysCached,
 )
     requires
-        gp_ok(mem, caps, tables, d),
+        gp_ok(mem, caps, tables, lands, d),
         d.prefix == seen >> level_shift(d.level),
         !ept_is_leaf(d.entry, d.level),
         ept_walk_reaches(mem, caps, seen, (d.level - 1) as nat, d.entry & mask(51, 12), d.perms, c),
     ensures
-        gp_ok(mem, caps, tables, c),
+        gp_ok(mem, caps, tables, lands, c),
 {
     let (below, next) = ((d.level - 1) as nat, d.entry & mask(51, 12));
     lemma_reaches(mem, caps, seen, below, next, d.perms, c);
-    assert forall|gpa: GuestPhysAddr| #[trigger] gp_resume_ok(mem, caps, tables, c, gpa) by {
+    assert forall|gpa: GuestPhysAddr| #[trigger] gp_resume_ok(mem, caps, tables, lands, c, gpa) by {
         if c.prefix == gpa >> level_shift(c.level) {
             lemma_prefix_above(seen, gpa, c.level, d.level);
-            assert(gp_resume_ok(mem, caps, tables, d, gpa));
+            assert(gp_resume_ok(mem, caps, tables, lands, d, gpa));
             lemma_walk_through_cached(mem, caps, seen, gpa, below, next, d.perms, c);
             if !ept_is_leaf(c.entry, c.level) {
                 let (under, from) = ((c.level - 1) as nat, c.entry & mask(51, 12));
@@ -421,22 +439,23 @@ proof fn lemma_gp_fill_cached(
     }
 }
 
-/// A guest-physical mapping that a processor running with `eptp` may cache keeps within `tables`,
-/// if the walks from `eptp` and what it caches under `eptp`'s EPTRTA do.
+/// A guest-physical mapping that a processor running with `eptp` may cache keeps within `tables`
+/// and `lands`, if the walks from `eptp` and what it caches under `eptp`'s EPTRTA do.
 pub proof fn lemma_gp_fill(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     tlb: TlbState,
     eptp: u64,
     c: GuestPhysCached,
 )
     requires
         ept_may_cache(mem, caps, tlb.guest_phys, eptp, c),
-        ept_root_ok(mem, caps, tables, eptp),
-        tlb_ok(mem, caps, tables, tlb, eptp),
+        ept_root_ok(mem, caps, tables, lands, eptp),
+        tlb_ok(mem, caps, tables, lands, tlb, eptp),
     ensures
-        gp_ok(mem, caps, tables, c),
+        gp_ok(mem, caps, tables, lands, c),
 {
     if exists|gpa: GuestPhysAddr|
         (ept_levels(eptp) == 5 || gpa & mask(51, 48) == 0) && #[trigger] ept_walk_reaches(
@@ -458,7 +477,7 @@ pub proof fn lemma_gp_fill(
                 Perms::all(),
                 c,
             );
-        lemma_gp_fill_root(mem, caps, tables, eptp, seen, c);
+        lemma_gp_fill_root(mem, caps, tables, lands, eptp, seen, c);
     } else {
         let (seen, d) = choose|gpa: GuestPhysAddr, d: GuestPhysCached|
             #![trigger tlb.guest_phys.contains(d), usable_for(d, eptp, gpa)]
@@ -473,16 +492,17 @@ pub proof fn lemma_gp_fill(
                 c,
             );
         reveal(tlb_ok);
-        lemma_gp_fill_cached(mem, caps, tables, seen, c, d);
+        lemma_gp_fill_cached(mem, caps, tables, lands, seen, c, d);
     }
 }
 
-/// A processor running with `eptp` translates within `tables`, if the walks from `eptp` and what
-/// it caches under `eptp`'s EPTRTA keep within them.
-pub proof fn lemma_ept_translate_outside(
+/// A processor running with `eptp` translates to an address in `lands`, if the walks from `eptp`
+/// and what it caches under `eptp`'s EPTRTA keep within `tables` and `lands`.
+pub proof fn lemma_ept_translate_in(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     tlb: TlbState,
     eptp: u64,
     gpa: GuestPhysAddr,
@@ -490,15 +510,15 @@ pub proof fn lemma_ept_translate_outside(
 )
     requires
         ept_may_translate(mem, caps, tlb.guest_phys, eptp, gpa, r),
-        ept_root_ok(mem, caps, tables, eptp),
-        tlb_ok(mem, caps, tables, tlb, eptp),
+        ept_root_ok(mem, caps, tables, lands, eptp),
+        tlb_ok(mem, caps, tables, lands, tlb, eptp),
     ensures
-        ept_lands_outside(r, gpa, tables),
+        ept_lands_in(r, gpa, lands),
 {
     reveal(ept_root_ok);
     reveal(tlb_ok);
     if r == ept_walk(mem, caps, eptp, gpa) {
-        assert(ept_walk_ok(mem, caps, tables, gpa, ept_levels(eptp), eptp, Perms::all()));
+        assert(ept_walk_ok(mem, caps, tables, lands, gpa, ept_levels(eptp), eptp, Perms::all()));
     } else {
         let c = choose|c: GuestPhysCached| #[trigger]
             tlb.guest_phys.contains(c) && usable_for(c, eptp, gpa) && r == resume_from(
@@ -507,16 +527,18 @@ pub proof fn lemma_ept_translate_outside(
                 c,
                 gpa,
             );
-        assert(gp_resume_ok(mem, caps, tables, c, gpa));
+        assert(gp_resume_ok(mem, caps, tables, lands, c, gpa));
     }
 }
 
 /// A fill in context `ctx` keeps what a processor caches under the EPTRTA of `eptp` within
-/// `tables`, if the walks from `ctx`'s EPTP keep within them, and what it caches does under both.
+/// `tables` and `lands`, if the walks from `ctx`'s EPTP keep within them, and what it caches does
+/// under both.
 pub proof fn lemma_tlb_fill_ok(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     ctx: TlbContext,
     pre: TlbState,
     post: TlbState,
@@ -524,11 +546,11 @@ pub proof fn lemma_tlb_fill_ok(
 )
     requires
         tlb_fill(mem, caps, ctx, pre, post),
-        ept_root_ok(mem, caps, tables, ctx.eptp),
-        tlb_ok(mem, caps, tables, pre, ctx.eptp),
-        tlb_ok(mem, caps, tables, pre, eptp),
+        ept_root_ok(mem, caps, tables, lands, ctx.eptp),
+        tlb_ok(mem, caps, tables, lands, pre, ctx.eptp),
+        tlb_ok(mem, caps, tables, lands, pre, eptp),
     ensures
-        tlb_ok(mem, caps, tables, post, eptp),
+        tlb_ok(mem, caps, tables, lands, post, eptp),
 {
     if exists|c: GuestPhysCached| #[trigger]
         ept_may_cache(mem, caps, pre.guest_phys, ctx.eptp, c) && post == (TlbState {
@@ -540,7 +562,7 @@ pub proof fn lemma_tlb_fill_ok(
                 guest_phys: pre.guest_phys.insert(c),
                 ..pre
             };
-        lemma_gp_fill(mem, caps, tables, pre, ctx.eptp, c);
+        lemma_gp_fill(mem, caps, tables, lands, pre, ctx.eptp, c);
         reveal(tlb_ok);
     } else {
         let c = choose|c: CombinedCached| #[trigger]
@@ -553,10 +575,11 @@ pub proof fn lemma_tlb_fill_ok(
                 && frame_number(c.frame) == frame_number(ept_phys_addr(t, gpa)) && c.perms.within(
                 t.perms,
             );
-        lemma_ept_translate_outside(
+        lemma_ept_translate_in(
             mem,
             caps,
             tables,
+            lands,
             pre,
             ctx.eptp,
             gpa,
@@ -566,30 +589,32 @@ pub proof fn lemma_tlb_fill_ok(
     }
 }
 
-/// An eviction keeps what a processor caches under an EPTRTA within `tables`.
+/// An eviction keeps what a processor caches under an EPTRTA within `tables` and `lands`.
 pub proof fn lemma_tlb_evicts_ok(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     pre: TlbState,
     post: TlbState,
     eptp: u64,
 )
     requires
         tlb_evicts(pre, post),
-        tlb_ok(mem, caps, tables, pre, eptp),
+        tlb_ok(mem, caps, tables, lands, pre, eptp),
     ensures
-        tlb_ok(mem, caps, tables, post, eptp),
+        tlb_ok(mem, caps, tables, lands, post, eptp),
 {
     reveal(tlb_ok);
 }
 
-/// What an access by a processor in context `ctx` reaches is outside `tables`, if the walks from
-/// `ctx`'s EPTP, and what it caches under its EPTRTA, keep within them.
-pub proof fn lemma_may_access_outside(
+/// What an access by a processor in context `ctx` reaches is in `lands`, if the walks from
+/// `ctx`'s EPTP, and what it caches under its EPTRTA, keep within `tables` and `lands`.
+pub proof fn lemma_may_access_in(
     mem: PhysMem,
     caps: EptCaps,
     tables: Set<FrameNumber>,
+    lands: ISet<FrameNumber>,
     tlb: TlbState,
     ctx: TlbContext,
     a: PhysAddr,
@@ -597,10 +622,10 @@ pub proof fn lemma_may_access_outside(
 )
     requires
         may_access(mem, caps, tlb, ctx, a, kind),
-        ept_root_ok(mem, caps, tables, ctx.eptp),
-        tlb_ok(mem, caps, tables, tlb, ctx.eptp),
+        ept_root_ok(mem, caps, tables, lands, ctx.eptp),
+        tlb_ok(mem, caps, tables, lands, tlb, ctx.eptp),
     ensures
-        !tables.contains(frame_number(a)),
+        lands.contains(frame_number(a)),
 {
     if exists|gpa: GuestPhysAddr, t: EptTranslation| #[trigger]
         ept_may_translate(mem, caps, tlb.guest_phys, ctx.eptp, gpa, EptResult::Translated(t))
@@ -608,10 +633,11 @@ pub proof fn lemma_may_access_outside(
         let (gpa, t) = choose|gpa: GuestPhysAddr, t: EptTranslation| #[trigger]
             ept_may_translate(mem, caps, tlb.guest_phys, ctx.eptp, gpa, EptResult::Translated(t))
                 && t.perms.allows(kind) && frame_number(ept_phys_addr(t, gpa)) == frame_number(a);
-        lemma_ept_translate_outside(
+        lemma_ept_translate_in(
             mem,
             caps,
             tables,
+            lands,
             tlb,
             ctx.eptp,
             gpa,

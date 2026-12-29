@@ -61,6 +61,15 @@ pub fn root_choice() -> Choice {
     }
 }
 
+/// An MSR bitmap whose only set bit makes the guest's writes of the x2APIC ICR exit, as every
+/// filter's must (`Filter::inv`): bit 48 of word 120h, for MSR 830h in the write bitmap for low
+/// MSRs.
+pub const ICR_ONLY: [u64; 512] = {
+    let mut words = [0; 512];
+    words[0x120] = 1 << 48;
+    words
+};
+
 /// What nested VMX under QEMU/WHPX reports, the same on every CPU (docs/nested-probe.md).
 pub const NESTED: Raw = Raw {
     cpuid_1_ecx: 0xf7fa_3223,

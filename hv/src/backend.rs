@@ -437,7 +437,8 @@ pub trait RootBackend: Backend {
     /// # Safety
     ///
     /// Only the call to `root::share` that claimed what the root's vCPUs share calls this, once,
-    /// before it publishes the filter.
+    /// before it publishes the filter. `policy` makes the guest's writes of the x2APIC ICR exit,
+    /// as every filter must (T5).
     unsafe fn root_filter<P: FilterPolicy>(policy: &P) -> Self::Filter;
 
     /// Whether the CPU with index `index` runs guests: it's in the backend's operation, with the
@@ -595,7 +596,7 @@ impl RootBackend for Svm {
     }
 
     unsafe fn root_filter<P: FilterPolicy>(policy: &P) -> hv_svm::filter::Filter {
-        // SAFETY: as the caller guarantees.
+        // SAFETY: as the caller, `root::share`, guarantees, with the root's policy.
         unsafe { root::svm::filter(policy) }
     }
 

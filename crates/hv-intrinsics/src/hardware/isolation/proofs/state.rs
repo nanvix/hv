@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What the proofs of the steps share: no guest writes the tables' frames, so a step keeps them
-//! (`lemma_tables_kept`), and a safe state stays safe with memory that agrees with its own on them
+//! What the proofs of the steps share: no guest writes a frame that hv keeps for itself, the
+//! frames of the tables and the filters among them, so a step keeps those (`lemma_tables_kept`),
+//! and a safe state stays safe with memory that agrees with its own on them
 //! (`lemma_mem_transfer`); and a step that changes only the processors and the VMCSs keeps a safe
 //! state safe if each processor ends as `State::aux` wants it (`lemma_cpus_step`), as when it
 //! changes only one processor (`lemma_one_cpu`).
@@ -11,13 +12,15 @@ use vstd::prelude::*;
 
 use super::super::super::*;
 use super::super::nested::{
-    lemma_npt_root_transfer, lemma_npt_walk_may_write_keeps, lemma_svm_may_access_outside,
-    lemma_svm_tlb_evicts_ok, lemma_svm_tlb_ok_transfer,
+    lemma_npt_root_transfer, lemma_npt_walk_may_write_keeps, lemma_svm_may_access_in,
+    lemma_svm_tlb_evicts_ok, lemma_svm_tlb_ok_transfer, svm_tlb_ok,
 };
 use super::super::walks::{
-    lemma_ept_root_transfer, lemma_may_access_outside, lemma_tlb_evicts_ok, lemma_tlb_ok_transfer,
+    lemma_ept_root_transfer, lemma_may_access_in, lemma_tlb_evicts_ok, lemma_tlb_ok_transfer,
+    tlb_ok,
 };
 use super::super::*;
+use super::theorems::{lemma_allowed_not_hv, lemma_inv, lemma_svm_icr, lemma_vmx_icr};
 
 verus! {
 
@@ -32,13 +35,13 @@ pub open spec fn current_ok(s: State, c: CpuId) -> bool {
     }
 }
 
-/// Whether the walks from root `r` translate alike in `s` and `t`.
-pub open spec fn walks_agree(s: State, t: State, r: Root) -> bool {
-    match r {
-        Root::Ept(eptp) => forall|gpa: GuestPhysAddr| #[trigger]
-            ept_walk(t.mem, t.ept_caps, eptp, gpa) == ept_walk(s.mem, s.ept_caps, eptp, gpa),
-        Root::Npt(ncr3) => forall|gpa: GuestPhysAddr| #[trigger]
-            npt_walk(t.mem, t.npt_caps, ncr3, gpa) == npt_walk(s.mem, s.npt_caps, ncr3, gpa),
+/// Whether what processor `c` caches under the ASID of the SVM guest that it runs, once VMRUN has
+/// entered it, is as `State::cached_ok` wants it.
+pub open spec fn entered_ok(s: State, c: CpuId) -> bool {
+    s.cpus[c].activity matches Activity::SvmGuest { entered: true, controls, .. } ==> {
+        &&& s.asid_ok(c, controls.asid, controls.ncr3)
+        &&& forall|ncr3: u64| #[trigger]
+            s.labels.committed.contains((c, controls.asid, ncr3)) ==> ncr3 == controls.ncr3
     }
 }
 
@@ -56,7 +59,7 @@ pub proof fn lemma_aux(s: State)
     reveal(State::aux);
 }
 
-/// `State::aux` from its conjuncts.
+/// `State::aux` from its conjuncts, which imply the isolation theorems too.
 pub proof fn lemma_aux_intro(s: State)
     requires
         s.labels_ok(),
@@ -66,8 +69,10 @@ pub proof fn lemma_aux_intro(s: State)
         s.cpus_ok(),
     ensures
         s.aux(),
+        s.inv(),
 {
     reveal(State::aux);
+    lemma_inv(s);
 }
 
 /// What a processor caches after INIT keeps within any frames.
@@ -78,14 +83,17 @@ pub proof fn lemma_no_mappings_ok(
     tables: Set<FrameNumber>,
 )
     ensures
-        forall|eptp: u64| #[trigger] tlb_ok(mem, ept_caps, tables, no_mappings(), eptp),
-        forall|asid: u32| #[trigger] svm_tlb_ok(mem, npt_caps, tables, no_svm_mappings(), asid),
+        forall|lands: ISet<FrameNumber>, eptp: u64| #[trigger]
+            tlb_ok(mem, ept_caps, tables, lands, no_mappings(), eptp),
+        forall|lands: ISet<FrameNumber>, asid: u32| #[trigger]
+            svm_tlb_ok(mem, npt_caps, tables, lands, no_svm_mappings(), asid),
 {
     reveal(tlb_ok);
     reveal(svm_tlb_ok);
 }
 
-/// A root that a processor leases keeps its walks within the tables' frames.
+/// A root that a processor leases keeps its walks within the tables' frames and those that its
+/// guest may reach.
 pub proof fn lemma_leased_root(s: State, r: Root, c: CpuId)
     requires
         s.aux(),
@@ -97,14 +105,14 @@ pub proof fn lemma_leased_root(s: State, r: Root, c: CpuId)
     lemma_aux(s);
 }
 
-/// A guest's write reaches no word of the tables' frames, but for a nested walk's update of their
-/// accessed and dirty flags, which leaves the word as it is.
+/// A guest's write reaches no word of a frame that hv keeps for itself, but for a nested walk's
+/// update of the accessed and dirty flags of the tables' entries, which leaves the word as it is.
 pub proof fn lemma_guest_write_keeps(s: State, c: CpuId, a: PhysAddr, v: u64)
     requires
         s.aux(),
         s.cpus.contains_key(c),
         s.guest_writes(c, a, v),
-        s.labels.tables.contains(frame_number(a)),
+        (s.labels.frames)(frame_number(a)) is Hv,
     ensures
         v == (s.mem)(a),
 {
@@ -114,35 +122,42 @@ pub proof fn lemma_guest_write_keeps(s: State, c: CpuId, a: PhysAddr, v: u64)
     match p.activity {
         Activity::Guest => {
             let controls = s.vmcss[p.current_vmcs()->Some_0].controls();
-            lemma_leased_root(s, Root::Ept(controls.eptp), c);
-            lemma_may_access_outside(
+            let r = Root::Ept(controls.eptp);
+            lemma_leased_root(s, r, c);
+            lemma_may_access_in(
                 s.mem,
                 s.ept_caps,
                 s.labels.tables,
+                s.labels.lands(r),
                 p.tlb,
                 vmx_context(controls),
                 a,
                 AccessKind::Write,
             );
+            lemma_allowed_not_hv(s.labels, r, frame_number(a));
         },
         Activity::SvmGuest { controls, .. } => {
             let ctx = svm_context(controls);
-            lemma_leased_root(s, Root::Npt(controls.ncr3), c);
+            let r = Root::Npt(controls.ncr3);
+            lemma_leased_root(s, r, c);
             if svm_may_access(s.mem, s.npt_caps, p.svm_tlb, ctx, a, AccessKind::Write) {
-                lemma_svm_may_access_outside(
+                lemma_svm_may_access_in(
                     s.mem,
                     s.npt_caps,
                     s.labels.tables,
+                    s.labels.lands(r),
                     p.svm_tlb,
                     ctx,
                     a,
                     AccessKind::Write,
                 );
+                lemma_allowed_not_hv(s.labels, r, frame_number(a));
             } else {
                 lemma_npt_walk_may_write_keeps(
                     s.mem,
                     s.npt_caps,
                     s.labels.tables,
+                    s.labels.lands(r),
                     p.svm_tlb,
                     ctx,
                     a,
@@ -154,19 +169,25 @@ pub proof fn lemma_guest_write_keeps(s: State, c: CpuId, a: PhysAddr, v: u64)
     }
 }
 
-/// A step that changes memory as `State::mem_changes` says, with `extra` outside the tables'
-/// frames, keeps the tables' frames.
+/// A step that changes memory as `State::mem_changes` says, with `extra` outside the frames of the
+/// tables and the filters, keeps those frames.
 pub proof fn lemma_tables_kept(s: State, t: State, extra: spec_fn(PhysAddr) -> bool)
     requires
         s.aux(),
         s.mem_changes(t, extra),
-        forall|a: PhysAddr| #[trigger] extra(a) ==> !s.labels.tables.contains(frame_number(a)),
+        forall|a: PhysAddr| #[trigger]
+            extra(a) ==> !s.labels.tables.contains(frame_number(a)) && !s.labels.filters.contains(
+                frame_number(a),
+            ),
     ensures
         agree_on(s.mem, t.mem, s.labels.tables),
+        agree_on(s.mem, t.mem, s.labels.filters),
 {
-    assert forall|a: PhysAddr| #[trigger] s.labels.tables.contains(frame_number(a)) implies (s.mem)(
-        a,
-    ) == (t.mem)(a) by {
+    lemma_aux(s);
+    assert forall|a: PhysAddr|
+        s.labels.tables.contains(frame_number(a)) || s.labels.filters.contains(
+            frame_number(a),
+        ) implies #[trigger] (s.mem)(a) == (t.mem)(a) by {
         if (t.mem)(a) != (s.mem)(a) {
             assert(extra(a) || s.may_change(t, a));
             let c = choose|c: CpuId| #[trigger]
@@ -176,81 +197,106 @@ pub proof fn lemma_tables_kept(s: State, t: State, extra: spec_fn(PhysAddr) -> b
     }
 }
 
-/// Whether a root reaches a frame in `t` as in `s`, if its walks translate alike.
-pub proof fn lemma_reaches_eq(s: State, t: State, r: Root, a: PhysAddr)
-    requires
-        walks_agree(s, t, r),
-    ensures
-        t.reaches(r, a) == s.reaches(r, a),
-{
-    if t.reaches(r, a) {
-        let gpa = choose|gpa: GuestPhysAddr| #[trigger] t.walk_reaches(t.mem, r, gpa, a);
-        assert(s.walk_reaches(s.mem, r, gpa, a));
-    }
-    if s.reaches(r, a) {
-        let gpa = choose|gpa: GuestPhysAddr| #[trigger] s.walk_reaches(s.mem, r, gpa, a);
-        assert(t.walk_reaches(t.mem, r, gpa, a));
-    }
-}
-
-/// T1 holds in `t` if it holds in `s`, with the same children, whose walks translate alike.
-pub proof fn lemma_t1_transfer(s: State, t: State)
-    requires
-        s.t1(),
-        t.labels.children == s.labels.children,
-        forall|r: Root| #[trigger] s.labels.children.contains(r) ==> walks_agree(s, t, r),
-    ensures
-        t.t1(),
-{
-    assert forall|r1: Root, r2: Root, a: PhysAddr|
-        #![trigger t.reaches(r1, a), t.reaches(r2, a)]
-        t.labels.children.contains(r1) && t.labels.children.contains(r2) && r1 != r2 implies !(
-    t.reaches(r1, a) && t.reaches(r2, a)) by {
-        lemma_reaches_eq(s, t, r1, a);
-        lemma_reaches_eq(s, t, r2, a);
-    }
-}
-
-/// A safe state stays safe with memory that agrees with its own on the tables' frames.
+/// A safe state stays safe with memory that agrees with its own on the frames of the tables and
+/// the filters.
 pub proof fn lemma_mem_transfer(s: State, t: State)
     requires
         s.safe(),
         t == (State { mem: t.mem, ..s }),
         agree_on(s.mem, t.mem, s.labels.tables),
+        agree_on(s.mem, t.mem, s.labels.filters),
     ensures
         t.safe(),
 {
     lemma_aux(s);
     let tables = s.labels.tables;
-    assert forall|r: Root| #[trigger] s.labels.roots.contains(r) implies t.root_ok(r)
-        && walks_agree(s, t, r) by {
+    assert forall|r: Root| #[trigger] t.labels.roots.contains(r) implies t.root_ok(r) by {
         assert(s.root_ok(r));
+        let lands = s.labels.lands(r);
         match r {
-            Root::Ept(eptp) => lemma_ept_root_transfer(s.mem, t.mem, s.ept_caps, tables, eptp),
-            Root::Npt(ncr3) => lemma_npt_root_transfer(s.mem, t.mem, s.npt_caps, tables, ncr3),
+            Root::Ept(eptp) => lemma_ept_root_transfer(
+                s.mem,
+                t.mem,
+                s.ept_caps,
+                tables,
+                lands,
+                eptp,
+            ),
+            Root::Npt(ncr3) => lemma_npt_root_transfer(
+                s.mem,
+                t.mem,
+                s.npt_caps,
+                tables,
+                lands,
+                ncr3,
+            ),
         }
     }
-    assert(s.labels.children.subset_of(s.labels.roots));
-    lemma_t1_transfer(s, t);
     assert forall|c: CpuId| #![trigger t.cpu_ok(c)] t.cpus.contains_key(c) implies t.cpu_ok(c) by {
         assert(s.cpu_ok(c));
         let p = s.cpus[c];
+        match p.activity {
+            Activity::Guest => {
+                if let Some(v) = p.current_vmcs() {
+                    let controls = s.vmcss[v].controls();
+                    lemma_vmx_icr(s.mem, controls);
+                    lemma_vmx_icr(t.mem, controls);
+                    if controls.msr_bitmaps() {
+                        assert(s.labels.filters.contains(
+                            frame_number(vmx_icr_word(controls.msr_bitmap)),
+                        ));
+                    }
+                }
+            },
+            Activity::SvmGuest { controls, .. } => {
+                lemma_svm_icr(s.mem, controls);
+                lemma_svm_icr(t.mem, controls);
+                assert(s.labels.filters.contains(frame_number(svm_icr_word(controls.msrpm))));
+            },
+            _ => {},
+        }
+        assert(t.guest_ok(c));
         assert forall|eptp: u64| #[trigger]
             t.labels.leased.contains((Root::Ept(eptp), c)) implies tlb_ok(
             t.mem,
             t.ept_caps,
             tables,
+            t.labels.lands(Root::Ept(eptp)),
             p.tlb,
             eptp,
         ) by {
-            lemma_tlb_ok_transfer(s.mem, t.mem, s.ept_caps, tables, p.tlb, eptp);
+            lemma_tlb_ok_transfer(
+                s.mem,
+                t.mem,
+                s.ept_caps,
+                tables,
+                s.labels.lands(Root::Ept(eptp)),
+                p.tlb,
+                eptp,
+            );
         }
         if let Activity::SvmGuest { entered: true, controls, .. } = p.activity {
-            lemma_svm_tlb_ok_transfer(s.mem, t.mem, s.npt_caps, tables, p.svm_tlb, controls.asid);
+            lemma_svm_tlb_ok_transfer(
+                s.mem,
+                t.mem,
+                s.npt_caps,
+                tables,
+                s.labels.lands(Root::Npt(controls.ncr3)),
+                p.svm_tlb,
+                controls.asid,
+            );
         }
-        assert forall|asid: u32| #[trigger]
-            t.labels.committed.contains((c, asid)) implies t.asid_ok(c, asid) by {
-            lemma_svm_tlb_ok_transfer(s.mem, t.mem, s.npt_caps, tables, p.svm_tlb, asid);
+        assert forall|asid: u32, ncr3: u64| #[trigger]
+            t.labels.committed.contains((c, asid, ncr3)) implies t.asid_ok(c, asid, ncr3) by {
+            lemma_svm_tlb_ok_transfer(
+                s.mem,
+                t.mem,
+                s.npt_caps,
+                tables,
+                s.labels.lands(Root::Npt(ncr3)),
+                p.svm_tlb,
+                asid,
+            );
         }
     }
     lemma_aux_intro(t);
@@ -269,16 +315,15 @@ pub proof fn lemma_cpus_step(s: State, t: State)
         t.safe(),
 {
     lemma_aux(s);
-    lemma_t1_transfer(s, t);
     assert forall|c: CpuId| #[trigger] t.cpus.contains_key(c) implies current_ok(t, c) by {
         assert(t.cpu_ok(c));
     }
     lemma_aux_intro(t);
 }
 
-/// What processor `c` caches stays as `State::aux` wants it if it only evicts mappings, and, if
-/// it ends in an SVM guest that VMRUN has entered, keeps the guest's ASID's mappings within the
-/// tables' frames.
+/// What processor `c` caches stays as `State::aux` wants it if it only evicts mappings, and it
+/// either keeps running what it ran, or caches for the SVM guest that it ends in, if VMRUN has
+/// entered it, as `entered_ok` says.
 pub proof fn lemma_cached_evicts(s: State, t: State, c: CpuId)
     requires
         s.aux(),
@@ -289,31 +334,58 @@ pub proof fn lemma_cached_evicts(s: State, t: State, c: CpuId)
         t.labels == s.labels,
         tlb_evicts(s.cpus[c].tlb, t.cpus[c].tlb),
         svm_tlb_evicts(s.cpus[c].svm_tlb, t.cpus[c].svm_tlb),
-        t.cpus[c].activity matches Activity::SvmGuest { entered: true, controls, .. } ==> t.asid_ok(
-            c,
-            controls.asid,
-        ),
+        t.cpus[c].activity == s.cpus[c].activity || entered_ok(t, c),
     ensures
         t.cached_ok(c),
 {
     lemma_aux(s);
     assert(s.cpu_ok(c));
     let (p, q) = (s.cpus[c], t.cpus[c]);
+    let tables = s.labels.tables;
     assert forall|eptp: u64| #[trigger]
         t.labels.leased.contains((Root::Ept(eptp), c)) implies tlb_ok(
         t.mem,
         t.ept_caps,
         t.labels.tables,
+        t.labels.lands(Root::Ept(eptp)),
         q.tlb,
         eptp,
     ) by {
-        lemma_tlb_evicts_ok(s.mem, s.ept_caps, s.labels.tables, p.tlb, q.tlb, eptp);
+        lemma_tlb_evicts_ok(
+            s.mem,
+            s.ept_caps,
+            tables,
+            s.labels.lands(Root::Ept(eptp)),
+            p.tlb,
+            q.tlb,
+            eptp,
+        );
     }
-    assert forall|asid: u32| #[trigger] t.labels.committed.contains((c, asid)) implies t.asid_ok(
-        c,
-        asid,
-    ) by {
-        lemma_svm_tlb_evicts_ok(s.mem, s.npt_caps, s.labels.tables, p.svm_tlb, q.svm_tlb, asid);
+    if q.activity == p.activity {
+        if let Activity::SvmGuest { entered: true, controls, .. } = p.activity {
+            lemma_svm_tlb_evicts_ok(
+                s.mem,
+                s.npt_caps,
+                tables,
+                s.labels.lands(Root::Npt(controls.ncr3)),
+                p.svm_tlb,
+                q.svm_tlb,
+                controls.asid,
+            );
+        }
+    }
+    assert(entered_ok(t, c));
+    assert forall|asid: u32, ncr3: u64| #[trigger]
+        t.labels.committed.contains((c, asid, ncr3)) implies t.asid_ok(c, asid, ncr3) by {
+        lemma_svm_tlb_evicts_ok(
+            s.mem,
+            s.npt_caps,
+            tables,
+            s.labels.lands(Root::Npt(ncr3)),
+            p.svm_tlb,
+            q.svm_tlb,
+            asid,
+        );
     }
 }
 

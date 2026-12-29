@@ -13,8 +13,8 @@ use vstd::prelude::Tracked;
 
 use super::{Armed, BS, Finished, TF, arm, disarm, finish};
 use crate::block::{Block, GuestBits};
-use crate::filter::{Filter, Maps};
-use crate::fixtures::{KEPT, handle};
+use crate::filter::Filter;
+use crate::fixtures::{KEPT, handle, icr_only};
 use crate::vmcb::Vmcb;
 
 const NONE: Intercepts = Intercepts {
@@ -47,8 +47,7 @@ const SYSRETQ: [u8; 4] = [0x48, 0x0f, 0x07, 0x90];
 fn block(x: Intercepts) -> Block {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
-    // SAFETY: the maps are integers too.
-    let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
+    let maps = icr_only();
     // SAFETY: no processor reads the maps.
     let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     let bits = GuestBits {

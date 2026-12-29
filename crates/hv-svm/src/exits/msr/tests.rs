@@ -13,8 +13,8 @@ use vstd::prelude::Tracked;
 use super::complete;
 use crate::block::{Block, GuestBits};
 use crate::exits::Handled;
-use crate::filter::{DEBUGCTL, EFER, EferExits, Filter, Kept, Maps};
-use crate::fixtures::handle;
+use crate::filter::{DEBUGCTL, EFER, EferExits, Filter, Kept};
+use crate::fixtures::{handle, icr_only};
 use crate::vmcb::Vmcb;
 
 /// EFER's SCE (bit 0), LME (8), LMA (10), and NXE (11): what the tests' VPs may set, and the EFER
@@ -31,8 +31,7 @@ const GP: Handled = Handled::Raise {
 /// `kept` for the accesses that it keeps and whose VP may set EFER's bits `efer`: a guest in 64-bit
 /// code at RIP 1000h, with paging on and EFER `LONG`, RAX and RDX all ones.
 fn block(kept: Kept, efer: u64, child: bool) -> Block {
-    // SAFETY: the maps are integers, for which zero is a value.
-    let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
+    let maps = icr_only();
     // SAFETY: no processor reads the maps.
     let filter = unsafe { Filter::new(maps, 0x10_0000, kept) };
     // SAFETY: a VMCB is integers, for which zero is a value.

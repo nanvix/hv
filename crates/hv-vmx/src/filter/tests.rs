@@ -8,15 +8,16 @@ use std::boxed::Box;
 
 use super::*;
 
-/// Intercepts writes to IA32_TIME_STAMP_COUNTER (10h), every access to IA32_EFER (C000_0080h)
-/// and to the last MSR of each covered range, and COM1's ports 3F8h to 3FFh.
+/// Intercepts writes to IA32_TIME_STAMP_COUNTER (10h) and to the x2APIC ICR (830h), which every
+/// filter must intercept, every access to IA32_EFER (C000_0080h) and to the last MSR of each
+/// covered range, and COM1's ports 3F8h to 3FFh.
 struct Policy;
 
 impl FilterPolicy for Policy {
     fn msr_exits(&self, msr: u32, write: bool) -> bool {
         matches!(
             (msr, write),
-            (0x10, true) | (0xc000_0080 | 0x1fff | 0xc000_1fff, _)
+            (0x10 | 0x830, true) | (0xc000_0080 | 0x1fff | 0xc000_1fff, _)
         )
     }
 
@@ -69,6 +70,9 @@ fn the_bits_sit_where_the_processor_reads_them() {
     let (_, bitmaps) = filled();
     // The write bitmap for low MSRs starts at byte 800h; MSR 10h is bit 0 of its byte 2.
     assert_eq!(bitmaps.msr[0x4010 / 64], 1 << (0x4010 % 64));
+    // The x2APIC ICR is bit 0 of its byte 106h, at byte 906h: bit 48 of the word at byte 900h,
+    // word 120h, which `Filter::icr_word` names.
+    assert_eq!(bitmaps.msr[0x900 / 8], 1 << 48);
     // IA32_EFER is bit 0 of byte 10h of the read bitmap for high MSRs, at byte 400h.
     assert_eq!(bitmaps.msr[0x2080 / 64], 1 << (0x2080 % 64));
     // COM1 is byte 7Fh of I/O bitmap A.

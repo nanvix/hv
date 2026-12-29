@@ -284,7 +284,9 @@ impl<'a> Written<'a> {
 }
 
 /// Writes every field of `v` to the current VMCS, for the one entry that `check` buys, and returns
-/// the record of what it holds then (`spec::holds`).
+/// the record of what it holds then (`spec::holds`). The processor's record of the writes then
+/// holds `v`'s controls where the entry reads them, as `hardware::machine::entry_ready` and
+/// `interrupts_ready` do.
 ///
 /// # Safety
 ///
@@ -299,6 +301,8 @@ pub unsafe fn write_fields<'a>(
     ensures
         final(hold).spec_index() == old(hold).spec_index(),
         r is Ok ==> entry_ready(final(hold).spec_written()),
+        r is Ok ==> written_controls(final(hold).spec_written()).pin == v.checked.controls.pin,
+        r is Ok ==> written_controls(final(hold).spec_written()).proc1 == v.checked.controls.proc1,
         r matches Ok(n) ==> spec::holds(n@.fields(), *v) && n@.check() == check,
 {
     let tracked begun = Writes::begin();
@@ -359,13 +363,15 @@ proof fn lemma_masks(c: VmcsControls)
 }
 
 /// Fields that hold controls `c` where a VM entry requires them written, which are within the
-/// model, are ready for the entry.
+/// model, are ready for the entry, and hold `c`'s pin-based and primary processor-based controls.
 proof fn lemma_ready(w: Map<u32, u64>, c: VmcsControls)
     requires
         controls_held(w, c),
         controls_modeled(c),
     ensures
         entry_ready(w),
+        written_controls(w).pin == c.pin,
+        written_controls(w).proc1 == c.proc1,
 {
     let d = written_controls(w);
     assert(d.pin == c.pin && d.proc1 == c.proc1 && d.proc2 == c.proc2);

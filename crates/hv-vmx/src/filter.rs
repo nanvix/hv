@@ -235,7 +235,8 @@ fn msr_word<P: FilterPolicy>(policy: &P, w: u64) -> (word: u64)
 
 impl Filter {
     /// The filter of `bitmaps`, whose physical address is `pa`: I/O bitmap A at `pa`, B at
-    /// `pa + 1000h`, and the MSR bitmap at `pa + 2000h`.
+    /// `pa + 1000h`, and the MSR bitmap at `pa + 2000h`, which makes the guest's writes of the
+    /// x2APIC ICR exit, as every filter's does (`inv`).
     ///
     /// # Safety
     ///
@@ -246,6 +247,7 @@ impl Filter {
         requires
             pa % 0x1000 == 0,
             pa + 0x2000 < 0x10_0000_0000_0000,
+            spec::icr_exits(bitmaps.msr@),
         ensures
             f@ == spec::view(*bitmaps),
             f.io_pa() == pa,
@@ -255,7 +257,8 @@ impl Filter {
     }
 
     /// The filter of I/O bitmaps `io` and MSR bitmap `msr`, at physical addresses `io_pa` and
-    /// `msr_pa`, which needn't be next to each other: filters can share `io`.
+    /// `msr_pa`, which needn't be next to each other: filters can share `io`. `msr` makes the
+    /// guest's writes of the x2APIC ICR exit, as every filter's MSR bitmap does (`inv`).
     ///
     /// # Safety
     ///
@@ -274,6 +277,7 @@ impl Filter {
             io_pa < 0x10_0000_0000_0000,
             msr_pa % 0x1000 == 0,
             msr_pa < 0x10_0000_0000_0000,
+            spec::icr_exits(msr.words@),
         ensures
             f@ == spec::view_of(io.words@, msr.words@),
             f.io_pa() == io_pa,
@@ -282,11 +286,14 @@ impl Filter {
         Filter { io: &io.words, io_pa, msr: &msr.words, msr_pa }
     }
 
-    /// A filter's bitmaps start on pages that the processor can address.
+    /// A filter's bitmaps start on pages that the processor can address, and its MSR bitmap makes
+    /// the guest's writes of the x2APIC ICR exit (`spec::icr_exits`), as each VM entry needs
+    /// (T5, `hardware::machine::interrupts_ready`).
     #[verifier::type_invariant]
     pub open(crate) spec fn inv(&self) -> bool {
         &&& self.io_pa % 0x1000 == 0 && self.io_pa < 0x10_0000_0000_0000
         &&& self.msr_pa % 0x1000 == 0 && self.msr_pa < 0x10_0000_0000_0000
+        &&& spec::icr_exits(self.msr@)
     }
 
     pub closed spec fn spec_io_pa(&self) -> u64 {

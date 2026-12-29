@@ -275,6 +275,17 @@ pub open spec fn passes(e: Entry) -> bool {
     vm_entry_checks_pass(e.caps, e.vmcs, e.launched, e.resume)
 }
 
+/// Controls `c` make a guest's NMIs exit, and its physical interrupts too if it's a child's
+/// (`child`), as each entry requires (T5, `hardware::machine::interrupts_ready`). It's opaque, so
+/// that the run path hands it on without reasoning about those pin-based controls, which the entry
+/// checks read too: only `run::run`, which uses it, and those that make it
+/// (`processor::proofs::exits::lemma_interrupts_exit`, `Cpu::run_shadow`) reveal it.
+#[verifier::opaque]
+pub open spec fn interrupts_exit(c: VmcsControls, child: bool) -> bool {
+    &&& c.nmi_exiting()
+    &&& child ==> c.external_interrupt_exiting()
+}
+
 /// A current VMCS that holds `w` holds shadow `v`: hv wrote every field of it (`writes`), over
 /// whatever the VMCS held before.
 pub open spec fn holds(w: Map<u32, u64>, v: Vmcs) -> bool {

@@ -22,12 +22,13 @@
 //! trust-report` fails if one appears in another file, other than the guest code that hv only
 //! hands to a guest, which docs/TRUSTED.md lists ("Privileged instructions").
 //!
-//! The wrappers of the VM instructions take the token, and require that T1 holds and that the
-//! instruction keeps it (`isolation`); hv executes them only through `machine`, which keeps the
-//! token in an atomic invariant and proves both at each call. The other wrappers don't take the
-//! token: each one's documentation names the transition that models it, and the models document
-//! what they leave out. Each of those transitions changes only the processors, as hv's steps
-//! without the token may (`State::hv_reg_step`, `proofs::lemma_register_steps`), which keeps T1
+//! The wrappers of the VM instructions take the token, and require that the isolation theorems
+//! hold (`State::inv`: T1, T2, T3, T4, T5, and T10) and that the instruction keeps them
+//! (`isolation`); hv executes them only through `machine`, which keeps the token in an atomic
+//! invariant and proves both at each call. The other wrappers don't take the token: each one's
+//! documentation names the transition that models it, and the models document what they leave
+//! out. Each of those transitions changes only the processors, as hv's steps without the token
+//! may (`State::hv_reg_step`, `proofs::lemma_register_steps`), which keeps the theorems
 //! (`isolation::proofs::lemma_hv_reg_step`).
 
 use core::arch::{asm, naked_asm};
@@ -219,7 +220,8 @@ pub ghost struct VmxOperation {
 
 /// The VMCB controls that the model tracks, as VMRUN reads them (APM §15.5.1, Appendix B): the
 /// guest's ASID and the TLB control, whether nested paging is on and its N_CR3, whether the MSR
-/// permission map applies and where it is, and whether XSETBV is intercepted.
+/// permission map applies and where it is, and whether XSETBV, physical interrupts (INTR), and
+/// NMIs are intercepted.
 pub ghost struct SvmControls {
     pub asid: u32,
     pub tlb_control: u8,
@@ -228,6 +230,8 @@ pub ghost struct SvmControls {
     pub msr_prot: bool,
     pub msrpm: PhysAddr,
     pub xsetbv: bool,
+    pub intr: bool,
+    pub nmi: bool,
 }
 
 /// What a processor runs.
@@ -326,22 +330,37 @@ pub ghost enum Root {
     Npt(u64),
 }
 
+/// Whom hv keeps a frame of memory for, as hv-spec's frame states say (`FrameState`): hv itself
+/// (`Hv`, for hv's own frames and its pool's), the root partition (`Root`, for the root's frames
+/// and those that hv reserves for it), or a child, whose guest-physical memory maps the frame,
+/// by the root of the child's tables (`Shared`).
+pub ghost enum FrameLabel {
+    Hv,
+    Root,
+    Shared { child: Root },
+}
+
 /// hv's ghost labels on the hardware's memory, which no instruction reads or writes: the roots of
 /// the tables that hv keeps for its guests (`roots`), those of its children's (`children`), the
-/// frames that hold the tables' entries (`tables`), the roots that each processor may be running a
-/// guest on, or about to, which hv keeps as roots (`leased`), the pages that hv keeps as VMCBs of
-/// its guests, which hold no table's frame (`vmcbs`), and the ASIDs that each processor is about
-/// to VMRUN with, without flushing what it caches under them (`committed`). T1 (`State::t1`)
-/// speaks of them, and only hv's own steps change them (`State::hv_store_step`), but for the
-/// leases and the commitments, which only the processors that hold them change, and the VMCBs,
-/// which hv claims and ends the claims of (`machine`).
+/// frames that hold the tables' entries (`tables`), whom hv keeps each frame for (`frames`), the
+/// frames of the MSR bitmaps and permission maps that keep its guests from writing the x2APIC ICR
+/// (`filters`), the roots that each processor may be running a guest on, or about to, which hv
+/// keeps as roots (`leased`), the pages that hv keeps as VMCBs of its guests, which hold no
+/// table's or filter's frame (`vmcbs`), and the ASIDs that each processor is about to VMRUN with,
+/// with the nested CR3s that it is to run them on, without flushing what it caches under them
+/// (`committed`). The isolation theorems (`State::inv`) speak of them, and only hv's own steps
+/// change them (`State::hv_store_step`), but for the leases and the commitments, which only the
+/// processors that hold them change, and the VMCBs, which hv claims and ends the claims of
+/// (`machine`).
 pub ghost struct Labels {
     pub roots: Set<Root>,
     pub children: Set<Root>,
     pub tables: Set<FrameNumber>,
+    pub frames: spec_fn(FrameNumber) -> FrameLabel,
+    pub filters: Set<FrameNumber>,
     pub leased: Set<(Root, CpuId)>,
     pub vmcbs: Set<PhysAddr>,
-    pub committed: Set<(CpuId, u32)>,
+    pub committed: Set<(CpuId, u32, u64)>,
 }
 
 /// The state of the hardware: its processors, the VMCSs by the physical addresses of their
@@ -350,8 +369,8 @@ pub ghost struct Labels {
 ///
 /// The model leaves out the processors' own paging, apart from the tables that they own, and what
 /// devices, DMA, and system-management mode do. Memory that the hardware doesn't own may change
-/// at any step, since hv writes it without a transition, but for the frames of its guests' tables,
-/// which only hv's own steps change (`State::hv_store_step`).
+/// at any step, since hv writes it without a transition, but for the frames of its guests' tables
+/// and filters, which only hv's own steps change (`State::hv_store_step`).
 pub ghost struct State {
     pub cpus: Map<CpuId, Processor>,
     pub vmcss: Map<PhysAddr, Vmcs>,
@@ -564,6 +583,8 @@ pub open spec fn svm_controls(mem: PhysMem, vmcb: PhysAddr) -> SvmControls {
         msr_prot: bit(mem((vmcb + VMCB_INTERCEPTS) as u64), 60),
         msrpm: map_base(mem((vmcb + VMCB_MSRPM) as u64)),
         xsetbv: bit(mem((vmcb + VMCB_INTERCEPTS_2) as u64), 13),
+        intr: bit(mem((vmcb + VMCB_INTERCEPTS) as u64), 32),
+        nmi: bit(mem((vmcb + VMCB_INTERCEPTS) as u64), 33),
     }
 }
 
@@ -610,6 +631,8 @@ pub open spec fn no_labels() -> Labels {
         roots: Set::empty(),
         children: Set::empty(),
         tables: Set::empty(),
+        frames: |f: FrameNumber| FrameLabel::Hv,
+        filters: Set::empty(),
         leased: Set::empty(),
         vmcbs: Set::empty(),
         committed: Set::empty(),
@@ -894,10 +917,12 @@ impl State {
     }
 
     /// Whether the word at `a` may take its value in `post`: each region that the hardware owns
-    /// and that holds it allows the change, but in a frame of hv's guests' tables (`Labels`),
-    /// which only hv's own steps change (`hv_store_step`); or a guest may write it.
+    /// and that holds it allows the change, but in a frame of hv's guests' tables or filters
+    /// (`Labels`), which only hv's own steps change (`hv_store_step`); or a guest may write it.
     pub open spec fn may_change(self, post: State, a: PhysAddr) -> bool {
-        ||| !self.labels.tables.contains(frame_number(a)) && forall|base: PhysAddr| #[trigger]
+        ||| !self.labels.tables.contains(frame_number(a)) && !self.labels.filters.contains(
+            frame_number(a),
+        ) && forall|base: PhysAddr| #[trigger]
             self.owned.contains_key(base) && base <= a < base + self.owned[base].size
                 ==> self.region_allows(post, base, a)
         ||| exists|c: CpuId| #[trigger]
@@ -1623,7 +1648,11 @@ impl State {
     /// changes.
     ///
     /// The model takes it that these steps keep `safe`, which hv's code doesn't show yet: it's a
-    /// premise of T1 (docs/TRUSTED.md, "hv's steps without the hardware's token").
+    /// premise of the isolation theorems (docs/TRUSTED.md, "hv's steps without the hardware's
+    /// token"). Among other things, hv changes whom it keeps a frame for (`Labels`) only once no
+    /// processor may still reach the frame through what it caches for a guest that may no longer
+    /// reach it, and it keeps each filter that a guest runs with intercepting the guest's writes of
+    /// the x2APIC ICR.
     pub open spec fn hv_store_step(self, post: State) -> bool {
         &&& post == State { mem: post.mem, labels: post.labels, ..self }
         &&& post.labels.leased == self.labels.leased
@@ -1878,15 +1907,17 @@ impl Hardware {
         self.state = State { owned: self.state.owned.insert(base, region), ..self.state };
     }
 
-    /// Leases root `r` to processor `c`, which is about to run a guest on it (`Labels`).
+    /// Leases root `r` to processor `c`, which leases no other root, and is about to run a guest on
+    /// it (`Labels`).
     ///
-    /// Trusted: hv leases only the roots of its guests' tables, whose walks keep `State::safe`
-    /// (docs/TRUSTED.md, "hv's steps without the hardware's token").
+    /// Trusted: hv leases only the roots of its guests' tables, whose walks, and what `c` caches
+    /// under them, keep `State::safe` (docs/TRUSTED.md, "hv's steps without the hardware's token").
     #[verifier::external_body]
     pub(crate) proof fn lease(tracked &mut self, r: Root, c: CpuId)
         requires
             old(self).wf(),
             old(self)@.safe(),
+            forall|l: Root| !(#[trigger] old(self)@.labels.leased.contains((l, c))),
         ensures
             final(self).wf(),
             final(self)@ == (State {
@@ -1918,48 +1949,60 @@ impl Hardware {
         isolation::proofs::lemma_release(s, c);
     }
 
-    /// The memory that a permission covers holds no frame of hv's guests' tables (`Labels`).
+    /// The memory that a permission covers, which hv is about to give the hardware (`give`), is in
+    /// frames that hv keeps for itself (`Labels`), and holds no frame of hv's guests' tables or
+    /// filters.
     ///
-    /// Trusted: hv gives the hardware no memory that holds its guests' tables (docs/TRUSTED.md,
-    /// "hv's steps without the hardware's token").
+    /// Trusted: hv gives the hardware only memory that it keeps for itself, none of which holds its
+    /// guests' tables or filters (docs/TRUSTED.md, "hv's steps without the hardware's token").
     #[verifier::external_body]
-    pub(crate) proof fn avoids_tables(tracked &self, tracked perm: &PointsToRaw)
+    pub(crate) proof fn hv_owned(tracked &self, tracked perm: &PointsToRaw)
         requires
             perm.provenance() == physical(),
         ensures
             forall|a: PhysAddr| #[trigger]
-                perm.dom().contains(a as int) ==> !self@.labels.tables.contains(frame_number(a)),
+                perm.dom().contains(a as int) ==> {
+                    &&& !self@.labels.tables.contains(frame_number(a))
+                    &&& !self@.labels.filters.contains(frame_number(a))
+                    &&& (self@.labels.frames)(frame_number(a)) is Hv
+                },
     {
     }
 
     /// The page at `vmcb`, which hv is about to claim as one of its VMCBs (`claim`), isn't one
-    /// already, and holds no frame of hv's guests' tables.
+    /// already, is in a frame that hv keeps for itself, and holds no frame of hv's guests' tables
+    /// or filters.
     ///
     /// Trusted: hv claims a page only while it holds it for a VMCB, which isn't claimed already,
-    /// and hv gives no frame of its guests' tables (docs/TRUSTED.md, "hv's steps without the
-    /// hardware's token").
+    /// in memory that it keeps for itself, and it keeps its guests' tables and filters elsewhere
+    /// (docs/TRUSTED.md, "hv's steps without the hardware's token").
     #[verifier::external_body]
     pub(crate) proof fn unclaimed(tracked &self, vmcb: PhysAddr)
         ensures
             !self@.labels.vmcbs.contains(vmcb),
             forall|a: PhysAddr|
-                vmcb <= a < vmcb + PAGE ==> !self@.labels.tables.contains(
-                    #[trigger] frame_number(a),
-                ),
+                vmcb <= a < vmcb + PAGE ==> {
+                    &&& !self@.labels.tables.contains(#[trigger] frame_number(a))
+                    &&& !self@.labels.filters.contains(frame_number(a))
+                    &&& (self@.labels.frames)(frame_number(a)) is Hv
+                },
     {
     }
 
-    /// Labels the page at `vmcb`, which holds no frame of hv's guests' tables, as a VMCB of hv's
-    /// guests (`Labels`), which an SVM guest may run on, though hv keeps writing it. While it's
-    /// one, hv's steps keep it from holding a frame of the tables (`State::hv_store_step`).
+    /// Labels the page at `vmcb`, which hv keeps for itself, and which holds no frame of hv's
+    /// guests' tables or filters, as a VMCB of hv's guests (`Labels`), which an SVM guest may run
+    /// on, though hv keeps writing it. While it's one, hv's steps keep it so
+    /// (`State::hv_store_step`).
     pub(crate) proof fn claim(tracked &mut self, vmcb: PhysAddr)
         requires
             old(self).wf(),
             old(self)@.safe(),
             forall|a: PhysAddr|
-                vmcb <= a < vmcb + PAGE ==> !old(self)@.labels.tables.contains(
-                    #[trigger] frame_number(a),
-                ),
+                vmcb <= a < vmcb + PAGE ==> {
+                    &&& !old(self)@.labels.tables.contains(#[trigger] frame_number(a))
+                    &&& !old(self)@.labels.filters.contains(frame_number(a))
+                    &&& (old(self)@.labels.frames)(frame_number(a)) is Hv
+                },
         ensures
             final(self).wf(),
             final(self)@ == (State {
@@ -1977,7 +2020,8 @@ impl Hardware {
     }
 
     /// Ends the label of the page at `vmcb` as a VMCB of hv's guests (`Labels`), as when the
-    /// control block that held it goes, and the page may then hold a frame of the tables.
+    /// control block that held it goes, and the page may then hold a frame of the tables or the
+    /// filters.
     pub(crate) proof fn unclaim(tracked &mut self, vmcb: PhysAddr)
         requires
             old(self).wf(),
@@ -1999,33 +2043,39 @@ impl Hardware {
     }
 
     /// What processor `c` caches for SVM guests under ASID `asid` keeps within the frames of hv's
-    /// guests' tables (`State::asid_ok`), as `c` is about to VMRUN with `asid` and a TLB_CONTROL
-    /// that flushes nothing.
+    /// guests' tables, and reaches only frames that the guest of the nested root `ncr3` may reach
+    /// (`State::asid_ok`), as `c` is about to VMRUN on `ncr3` with `asid` and a TLB_CONTROL that
+    /// flushes nothing.
     ///
     /// Trusted: hv's ASIDs give such a VMRUN only an ASID under which what `c` caches came from
     /// walks of the VMRUN's nested root since `c` last flushed it, and hv's steps keep what its
-    /// edits of the root's tables drop within the tables' frames until every processor that may
-    /// cache it has flushed it (docs/TRUSTED.md, "Hardware models").
+    /// edits of the root's tables drop, and the frames that it takes from the root's guest, from
+    /// being reached until every processor that may cache them has flushed them (docs/TRUSTED.md,
+    /// "Hardware models").
     #[verifier::external_body]
-    pub(crate) proof fn stands(tracked &self, c: CpuId, asid: u32)
+    pub(crate) proof fn stands(tracked &self, c: CpuId, asid: u32, ncr3: u64)
         ensures
-            self@.asid_ok(c, asid),
+            self@.asid_ok(c, asid, ncr3),
     {
     }
 
-    /// Commits processor `c` to a VMRUN with ASID `asid` that flushes nothing (`Labels`), as what
-    /// it caches under `asid` keeps within the frames of hv's guests' tables (`stands`). hv's steps
-    /// keep it so until the commitment ends (`uncommit`).
-    pub(crate) proof fn commit(tracked &mut self, c: CpuId, asid: u32)
+    /// Commits processor `c`, which runs hv, to a VMRUN on the nested root `ncr3` with ASID `asid`
+    /// that flushes nothing (`Labels`), in place of any commitment that it had, as what it caches
+    /// under `asid` keeps within what the guest of `ncr3` may reach (`stands`). hv's steps keep it
+    /// so until the commitment ends (`uncommit`).
+    pub(crate) proof fn commit(tracked &mut self, c: CpuId, asid: u32, ncr3: u64)
         requires
             old(self).wf(),
             old(self)@.safe(),
-            old(self)@.asid_ok(c, asid),
+            old(self)@.hosts(c),
+            old(self)@.asid_ok(c, asid, ncr3),
         ensures
             final(self).wf(),
             final(self)@ == (State {
                 labels: Labels {
-                    committed: old(self)@.labels.committed.insert((c, asid)),
+                    committed: old(self)@.labels.committed.filter(
+                        |t: (CpuId, u32, u64)| t.0 != c,
+                    ).insert((c, asid, ncr3)),
                     ..old(self)@.labels
                 },
                 ..old(self)@
@@ -2034,15 +2084,20 @@ impl Hardware {
     {
         let ghost s = self.state;
         self.state = State {
-            labels: Labels { committed: s.labels.committed.insert((c, asid)), ..s.labels },
+            labels: Labels {
+                committed: s.labels.committed.filter(|t: (CpuId, u32, u64)| t.0 != c).insert(
+                    (c, asid, ncr3),
+                ),
+                ..s.labels
+            },
             ..s
         };
-        isolation::proofs::lemma_commit(s, c, asid);
+        isolation::proofs::lemma_commit(s, c, asid, ncr3);
     }
 
-    /// Ends processor `c`'s commitment to a VMRUN with ASID `asid` that flushes nothing
-    /// (`Labels`), once the VMRUN is over.
-    pub(crate) proof fn uncommit(tracked &mut self, c: CpuId, asid: u32)
+    /// Ends processor `c`'s commitment to a VMRUN that flushes nothing (`Labels`), if it has one,
+    /// as once the VMRUN is over.
+    pub(crate) proof fn uncommit(tracked &mut self, c: CpuId)
         requires
             old(self).wf(),
             old(self)@.safe(),
@@ -2050,7 +2105,7 @@ impl Hardware {
             final(self).wf(),
             final(self)@ == (State {
                 labels: Labels {
-                    committed: old(self)@.labels.committed.remove((c, asid)),
+                    committed: old(self)@.labels.committed.filter(|t: (CpuId, u32, u64)| t.0 != c),
                     ..old(self)@.labels
                 },
                 ..old(self)@
@@ -2059,17 +2114,20 @@ impl Hardware {
     {
         let ghost s = self.state;
         self.state = State {
-            labels: Labels { committed: s.labels.committed.remove((c, asid)), ..s.labels },
+            labels: Labels {
+                committed: s.labels.committed.filter(|t: (CpuId, u32, u64)| t.0 != c),
+                ..s.labels
+            },
             ..s
         };
-        isolation::proofs::lemma_uncommit(s, c, asid);
+        isolation::proofs::lemma_uncommit(s, c);
     }
 
     /// Catches the token's state up with the hardware's, through the steps of the hardware's own,
     /// and hv's without the token, since the token last changed (`State::environment_steps`), as
     /// the wrappers of the VM instructions do before their own step. The labels in the state
     /// that it catches up with are hv's, as of this step, and its processors' caches are the
-    /// hardware's, for the trusted steps that read them (`lease`, `unclaimed`, `avoids_tables`,
+    /// hardware's, for the trusted steps that read them (`lease`, `unclaimed`, `hv_owned`,
     /// `stands`).
     ///
     /// Trusted: the hardware's state is one that such steps reach (docs/TRUSTED.md, "The
@@ -2081,6 +2139,23 @@ impl Hardware {
         ensures
             final(self).wf(),
             old(self)@.environment_steps(final(self)@),
+    {
+        unimplemented!()
+    }
+
+    /// Catches the token's state up with the hardware's, as `sync` does, on processor `c`, which
+    /// runs hv as it takes this step.
+    ///
+    /// Trusted: as for `sync`, and `c` is the processor that takes this step (docs/TRUSTED.md, "The
+    /// machine").
+    #[verifier::external_body]
+    pub(crate) proof fn sync_on(tracked &mut self, c: CpuId)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            old(self)@.environment_steps(final(self)@),
+            final(self)@.hosts(c),
     {
         unimplemented!()
     }
@@ -3522,6 +3597,11 @@ pub fn exit_rip() -> u64
 /// VMCS's controls and guest state keep the guest within what it may use. The processor supports
 /// what `switch` turns on: IA32_SPEC_CTRL, which holds `switch.host_spec_ctrl` and accepts
 /// `switch.guest_spec_ctrl`, for `spec_ctrl`, and IA32_FLUSH_CMD for `flush_l1d`.
+///
+/// `c` is this processor. As the entry happens (`State::vmx_vouched`): if the EPT that the VMCS
+/// names is one of hv's children's (`Labels`), `child` is true; and if the VMCS's controls use MSR
+/// bitmaps, the word of the bitmaps that holds the bit for the guest's writes of the x2APIC ICR
+/// holds `icr`, in a frame of hv's guests' filters (`Labels`).
 #[verifier::external_body]
 #[verifier::atomic]
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
@@ -3531,16 +3611,18 @@ pub(crate) unsafe fn vmlaunch(
     switch: &mut VmxSwitch,
     Tracked(hw): Tracked<&mut Hardware>,
     Ghost(c): Ghost<CpuId>,
+    Ghost(child): Ghost<bool>,
+    Ghost(icr): Ghost<u64>,
 ) -> (r: Result<VmxEntry, VmFail>)
     requires
         old(hw).wf(),
         old(hw)@.inv(),
         forall|post: State, r: Result<VmxEntry, VmFail>|
-            #![trigger old(hw)@.vm_entry_after(post, c, false, r)]
-            old(hw)@.vm_entry_after(post, c, false, r) ==> post.inv(),
+            #![trigger old(hw)@.vm_entry_after(post, c, false, child, icr, r)]
+            old(hw)@.vm_entry_after(post, c, false, child, icr, r) ==> post.inv(),
     ensures
         final(hw).wf(),
-        old(hw)@.vm_entry_after(final(hw)@, c, false, r),
+        old(hw)@.vm_entry_after(final(hw)@, c, false, child, icr, r),
     opens_invariants none
     no_unwind
 {
@@ -3568,16 +3650,18 @@ pub(crate) unsafe fn vmresume(
     switch: &mut VmxSwitch,
     Tracked(hw): Tracked<&mut Hardware>,
     Ghost(c): Ghost<CpuId>,
+    Ghost(child): Ghost<bool>,
+    Ghost(icr): Ghost<u64>,
 ) -> (r: Result<VmxEntry, VmFail>)
     requires
         old(hw).wf(),
         old(hw)@.inv(),
         forall|post: State, r: Result<VmxEntry, VmFail>|
-            #![trigger old(hw)@.vm_entry_after(post, c, true, r)]
-            old(hw)@.vm_entry_after(post, c, true, r) ==> post.inv(),
+            #![trigger old(hw)@.vm_entry_after(post, c, true, child, icr, r)]
+            old(hw)@.vm_entry_after(post, c, true, child, icr, r) ==> post.inv(),
     ensures
         final(hw).wf(),
-        old(hw)@.vm_entry_after(final(hw)@, c, true, r),
+        old(hw)@.vm_entry_after(final(hw)@, c, true, child, icr, r),
     opens_invariants none
     no_unwind
 {
@@ -4015,6 +4099,9 @@ unsafe extern "sysv64" fn svm_enter(
 ///   value only while the guest does.
 /// - With `kick`, the local APIC is in x2APIC mode, `kick.apic_id` is its x2APIC ID, and
 ///   `kick.flag` is the CPU's kick flag.
+/// - As VMRUN reads the VMCB (`State::svm_vouched`): if its nested root is one of hv's children's
+///   (`Labels`), `child` is true; and the word of the MSR permission map that holds the bit for the
+///   guest's writes of the x2APIC ICR holds `icr`, in a frame of hv's guests' filters (`Labels`).
 #[verifier::external_body]
 #[verifier::atomic]
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
@@ -4030,16 +4117,18 @@ pub(crate) unsafe fn vmrun_guest(
     Ghost(c): Ghost<CpuId>,
     Ghost(controls): Ghost<SvmControls>,
     Ghost(hsave): Ghost<PhysAddr>,
+    Ghost(child): Ghost<bool>,
+    Ghost(icr): Ghost<u64>,
 ) -> (r: SvmEntry)
     requires
         old(hw).wf(),
         old(hw)@.inv(),
-        forall|post: State, r: SvmEntry|
-            #![trigger old(hw)@.svm_entry_after(post, c, vmcb, host, controls, hsave, r)]
-            old(hw)@.svm_entry_after(post, c, vmcb, host, controls, hsave, r) ==> post.inv(),
+        forall|post: State, r: SvmEntry| #[trigger]
+            old(hw)@.svm_entry_after(post, c, vmcb, host, controls, hsave, child, icr, r)
+                ==> post.inv(),
     ensures
         final(hw).wf(),
-        old(hw)@.svm_entry_after(final(hw)@, c, vmcb, host, controls, hsave, r),
+        old(hw)@.svm_entry_after(final(hw)@, c, vmcb, host, controls, hsave, child, icr, r),
     opens_invariants none
     no_unwind
 {

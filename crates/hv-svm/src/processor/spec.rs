@@ -26,7 +26,7 @@ use crate::block::exit::{Broke, End, Route, Routed};
 use crate::block::run::regs::{
     carried, ended, finds_debugctl, keeps_debugctl, keeps_left, ran_once, run_of, takes,
 };
-use crate::block::run::spec::{beside_kept, entered_from, formed, owned_kept};
+use crate::block::run::spec::{beside_kept, entered_from, formed, intr_exits, owned_kept};
 use crate::cpu::{On, Run, Vmrun};
 use crate::exits::decode::Decoded;
 use crate::exits::decode::spec::{debug_conditions, decode};
@@ -426,7 +426,8 @@ pub open spec fn gave_up_on(info: ExitInfo) -> Option<GivenUp> {
 /// of the guest could have left, but for the plan's next injection, none planned under a step
 /// (`armed`), one whose length fits where `b0`'s did (hv-virt's `len_fits`), an NMI that `b0`
 /// owed an IRET for still owed unless the run stepped over an IRET, and the canonical form and the
-/// filter.
+/// filter. Of `b0`, it keeps what `Runner::run` asks: `r0` valid for it, and its guest's NMIs
+/// intercepted, with its physical interrupts too where the VP is a child's.
 pub open spec fn looping<H>(
     r0: Runner<H>,
     r: Runner<H>,
@@ -444,6 +445,7 @@ pub open spec fn looping<H>(
     &&& b0.canonical() ==> b.canonical()
     &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
     &&& b0.guest().intercepts.nmi
+    &&& intr_exits(b0.placement().child, b0.guest().intercepts)
     &&& r0.spec_valid(&b0)
 }
 

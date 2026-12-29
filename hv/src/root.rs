@@ -237,6 +237,8 @@ pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts, all: Option<AllI
                 debugctl: K::debugctl(),
             };
             // SAFETY: this call claimed the record, and it publishes the filter only afterwards.
+            // The root's MSR policy makes its writes of the x2APIC ICR exit, which hv emulates
+            // (`hv_partition::root::msr::proofs::lemma_x2apic`).
             let filter = unsafe { K::root_filter(&Intercepted(facts.io, msr)) };
             Some(Record {
                 tables,
@@ -269,11 +271,12 @@ pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts, all: Option<AllI
 /// # Safety
 ///
 /// Only the call to `share` that claimed what the root's vCPUs share calls this, once, before it
-/// publishes the filter.
+/// publishes the filter. `policy` makes the guest's writes of the x2APIC ICR exit.
 pub(crate) unsafe fn vmx_filter<P: FilterPolicy>(policy: &P) -> Filter {
     let bitmaps = &raw mut BITMAPS;
     // SAFETY: as the caller guarantees, no CPU reads the bitmaps before the filter is published,
-    // and they never change afterwards.
+    // and they never change afterwards, and `fill` sets the bit that makes the guest's writes of
+    // the x2APIC ICR exit, as `Filter::new` requires.
     unsafe {
         (*bitmaps).fill(policy);
         Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))

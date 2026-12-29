@@ -82,9 +82,12 @@ pub(crate) fn children(children: &ChildFilter) -> Option<Children> {
     // theirs.
     let caps = state.caps().svm();
     let maps = &raw mut MAPS;
-    // SAFETY: only the call that claimed the directory fills the maps, before any child exists,
-    // and they never change afterwards. They're 4-KByte aligned in hv's image, at the physical
-    // address that BootInfo's image location gives, as `Filter::new` requires.
+    // SAFETY: only the call that claimed the directory fills the maps, before any child exists, and
+    // they never change afterwards. They're 4-KByte aligned in hv's image, at the physical address
+    // that BootInfo's image location gives, as `Filter::new` requires. `children`, as every
+    // `ChildFilter`, has a child's writes of the x2APIC ICR exit (hv-vp's `ChildFilter::native`),
+    // so the filled MSRPM intercepts them (`Maps::fill`), as `Filter::new` requires too. Trusted
+    // premise (`Filter::new`): hv labels the MSRPM's frames as frames of its guests' filters.
     let filter = unsafe {
         let efer = (*maps).fill(children);
         Filter::new(&*maps, vmx::physical(maps as u64), efer)

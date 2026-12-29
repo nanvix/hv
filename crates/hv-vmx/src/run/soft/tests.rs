@@ -8,7 +8,7 @@ use std::vec::Vec;
 use super::*;
 use crate::caps::discover;
 use crate::filter::Bitmaps;
-use crate::fixtures::{NESTED, shadow};
+use crate::fixtures::{ICR_ONLY, NESTED, shadow};
 
 /// The soft registers in the order of their bits in `Vmcs::soft_set`: CR2, DR0 to DR3, and DR6.
 type Regs = [u64; 6];
@@ -123,7 +123,7 @@ fn enter(
     let caps = discover(&NESTED).unwrap();
     static BITMAPS: Bitmaps = Bitmaps {
         io: [0; 1024],
-        msr: [0; 512],
+        msr: ICR_ONLY,
     };
     // SAFETY: the fake enters no guest, so no processor reads the bitmaps.
     let (e, _) = unsafe {

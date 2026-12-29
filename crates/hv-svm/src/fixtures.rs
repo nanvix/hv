@@ -2,12 +2,17 @@
 // Licensed under the MIT License.
 
 //! A processor, a filter's decisions for the accesses that its MSRPM intercepts whatever a policy
-//! says, and a handle on the machine, for the unit tests.
+//! says, maps that intercept only the x2APIC ICR's writes, and a handle on the machine, for the
+//! unit tests.
+
+extern crate std;
+
+use std::boxed::Box;
 
 use hv_intrinsics::hardware::machine::{Handle, start};
 
 use crate::caps::Raw;
-use crate::filter::{EferExits, Kept};
+use crate::filter::{EferExits, Kept, Maps};
 
 /// A processor with nested paging. Its leaf 8000_000Ah is the one that QEMU's TCG emulates, as the
 /// SVM probe read it (docs/nested-svm-probe.md): revision 1, 16 ASIDs, and nested paging, VGIF, and
@@ -52,4 +57,13 @@ pub fn handle() -> Handle {
     // hardware.
     let (core, _, _) = unsafe { start(0, 0) };
     core.handle()
+}
+
+/// Maps, which the test leaks, whose only set bit makes the guest's writes of the x2APIC ICR exit,
+/// as every filter's must (`Filter::new`): bit 33 of the MSRPM's word 41h, for MSR 830h's writes.
+pub fn icr_only() -> &'static Maps {
+    // SAFETY: the maps are integers, for which zero is a value.
+    let mut maps = Box::new(unsafe { core::mem::zeroed::<Maps>() });
+    maps.msr[0x41] = 1 << 33;
+    Box::leak(maps)
 }
