@@ -242,11 +242,11 @@ that stays unproven; see each path's "Nothing checks".
   hv-spec permits at a child's VP: its VMM, or a VP of its partition. A dispatch's holds of its VP's own side are all
   of the side of the slot that it holds, and the VP's IPIs reach only VPs of that slot's partition, whose sides a send
   holds only to find its targets and deliver to them (hv-vp's `Directory::send_ipi`): the dispatch holds the slot that
-  its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`), from which
-  its own holds of the side (`latch::latch_hold`, `shown_cr8`, `run_page_deadline`, and `finish_run`'s
-  `apic::shut::unhalt`) and the run's steps reach the side, and send the VP's ICRs, only through that `HeldBus`, whose
-  methods hand them the held slot's side and send within the bus's partition, and never the bus itself, whose fields
-  are private (#2302). So the glue's bus
+  its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`). Its latch
+  hold takes the held slot's side (`latch::latch_hold`); its other holds of the side (`shown_cr8`,
+  `run_page_deadline`, and `finish_run`'s unhalt), the run's steps' holds, and their sends of the VP's ICRs, are
+  that `HeldBus`'s methods, which hold the held slot's side themselves (#3292) and send within the bus's partition,
+  and never hand out the bus itself, whose fields are private (#2302). So the glue's bus
   decides only which VP the call dispatches (#2195). Before each entry, the dispatch's hold (hv-vp's
   `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if it's due, then its take of what the entry injects
   (`Inject`), an unchanged write when it injects nothing fresh. The step linearizes at that write even when it

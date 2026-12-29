@@ -817,7 +817,7 @@ For both, a trusted row vouches (hv's run loop through a hold, below).
   model of the VP holds (`switch::stage_b`, `Record::view_b`), which gives hv-virt's `lemma_plan_injects_first_b` its
   premises (#2007). A sender delivers under the receiver's lock (`apic::send::pend`, #2008, #2009), a displaced
   injection goes back to the side (`apic::untake`, #2010), and the run reaches its VP's side through its APIC bus
-  (`HeldBus::local`, #1995, #2011, #2302). On main too, all through the side's lock: the VP's accesses to its vLAPIC's
+  (`HeldBus::side`, #1995, #2011, #2302). On main too, all through the side's lock: the VP's accesses to its vLAPIC's
   MSRs and CR8 (`apic::access::apply`, S8b, #1957, #2020, #2021); injection and the timer (S9, #2023, #2101, #2103);
   halts, whose decision is hv-spec's (`exit::halt_decision`, S10, #2107, #2114, #2115, #2118); IPIs, resolved within the
   sender's partition, with their receipts (`Directory::send_ipi`, S11, #2126, #2131, #2145, #2146, #2186 to #2188,
