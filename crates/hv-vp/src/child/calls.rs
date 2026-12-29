@@ -16,8 +16,8 @@
 //! before its check, so that work which comes later finds the gate closed (`signal::window`). So do the
 //! answers that decide where an exit goes, with what they said: whether the partition's MSR policy covers
 //! an MSR (`Host::covered`), the hypercall MSR's value (`Host::page_read`), and whether its hypercall
-//! policy lists a call (`Host::fast_call`), so that the exit's step goes by the answers that hv got
-//! (`steps::Asked`), and the RDMSR of a page's MSR, by the value that it read. The run's
+//! policy lists a call (`Host::fast_call`), which the exit's steps record as hv got them
+//! (`steps::Asked`), and the RDMSR of a page's MSR, with the value that it read. The run's
 //! steps say which calls hv has to make for them, and in which order (`steps::Step::calls`), and the run
 //! ends with exactly those in its log (`super::run`): none is left out, and none is made twice, or for
 //! nothing.
