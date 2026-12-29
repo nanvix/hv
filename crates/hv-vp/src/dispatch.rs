@@ -44,7 +44,6 @@ use hv_virt::held::Held;
 use hv_virt::processor::Processor;
 
 use crate::apic::history::{LocalHistory, LocalView};
-use crate::apic::timer::deadline;
 #[cfg(verus_keep_ghost)]
 use crate::child::calls::Call;
 use crate::child::calls::Calls;
@@ -390,8 +389,7 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(
     apic: bool,
 ) -> u64 {
     if apic {
-        let (lock, _) = bus.local();
-        deadline(lock, timer_now(host))
+        bus.deadline(timer_now(host))
     } else {
         0
     }
@@ -423,10 +421,9 @@ fn shown_cr8<B: ControlBlock, H: Host<B>>(
 {
     let ghost mut seen: (LocalHistory::history, InstanceId) = arbitrary();
     let cr8 = if rec.apic {
-        let (lock, instance) = bus.local();
-        let (class, Tracked(entry)) = crate::apic::regs::cr8(lock, instance, Tracked(&last.side));
+        let (class, Tracked(entry)) = bus.cr8(Tracked(last));
         proof {
-            seen = (entry, instance@.id());
+            seen = (entry, bus.side_id());
         }
         match class {
             Some(c) => c,
@@ -583,7 +580,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>> + Bl
     stop: Stop,
     switched: bool,
     Ghost(pre): Ghost<Record<P::Block>>,
-    Tracked(last): Tracked<&Last>,
+    last: &mut Tracked<Last>,
     regs: &mut Tracked<Held>,
     root: &mut Tracked<RootHeld>,
 ) -> (r: Finished<P::Block>)
@@ -602,7 +599,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>> + Bl
         xcr0_ok(old(rec).xcr0, old(rec).limits.features),
         features_hosted(*old(rec)),
         limits_ok(old(rec).table(), old(rec).limits),
-        bus.of_side(*last),
+        bus.of_side(old(last)@),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -616,12 +613,13 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>> + Bl
         switched ==> stands(r.1@.0, old(regs)@),
         handed_back::<P::Block>(old(root)@.root(), old(regs)@, final(regs)@),
         final(root)@.root() is None,
+        bus.of_side(final(last)@),
 {
     let ghost caps = cpu.caps();
     proof {
         reveal(saved);
     }
-    show_record::<P::Block, H>(rec, host, bus, switched, Tracked(last), regs, root);
+    show_record::<P::Block, H>(rec, host, bus, switched, Tracked(last.borrow()), regs, root);
     let ghost shown = *rec;
     // A run whose area hv lost ends as a shutdown. A machine check or malformed nested tables
     // still take hv's fatal path.
@@ -637,11 +635,10 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>> + Bl
     // active, so that no destination-based interrupt wakes the VP (`apic::shut`). Any other VP's
     // side stays as the run left it.
     if rec.apic && matches!(rec.block.activity(), Activity::Shutdown) {
-        let (lock, instance) = bus.local();
-        let Tracked(entries) = crate::apic::shut::unhalt(lock, instance, bus.seal());
+        let Tracked(entries) = bus.unhalt(last);
         proof {
             wrote = Some((entries.0, entries.1));
-            inst = instance@.id();
+            inst = bus.side_id();
         }
     }
     proof {
@@ -814,7 +811,7 @@ fn run_loaded<
         stop,
         asleep.is_none(),
         Ghost(first),
-        Tracked(last.borrow()),
+        last,
         regs,
         root,
     );
@@ -1325,14 +1322,14 @@ pub fn dispatch<
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let now = timer_now(host);
-                                let (lock, instance) = bus.local();
+                                let (lock, instance) = slot.local();
                                 let hold = latch::latch_hold::<P, H, M>(
                                     cpu,
                                     rec,
                                     host,
                                     lock,
                                     instance,
-                                    bus.seal(),
+                                    Tracked(&seal),
                                     nmi,
                                     pic,
                                     window,

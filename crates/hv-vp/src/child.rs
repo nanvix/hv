@@ -96,12 +96,11 @@ use vstd::rwlock::RwLock;
 
 #[cfg(verus_keep_ghost)]
 use crate::apic::access::spec::{access_view, applies};
-use crate::apic::access::{Access, Outcome, apic_msr, apply};
+use crate::apic::access::{Access, Outcome, apic_msr};
 #[cfg(verus_keep_ghost)]
 use crate::apic::halt::spec::{asleep, holds, pended};
-use crate::apic::halt::{Halt, Waiting, hold};
+use crate::apic::halt::{Halt, Waiting};
 use crate::apic::history::{LocalHistory, LocalView};
-use crate::apic::plan::plan_take;
 #[cfg(verus_keep_ghost)]
 use crate::apic::plan::spec::{accepts_pic, plans, tied_view, vlapic_regs_wf};
 #[cfg(verus_keep_ghost)]
@@ -111,7 +110,6 @@ use crate::apic::timer::spec::floor_of;
 use crate::apic::timer::{Now, floor, rearms};
 #[cfg(verus_keep_ghost)]
 use crate::apic::untake::spec::{takes_back, untakes};
-use crate::apic::untake::untake;
 use crate::apic::{LocalCell, LocalPred};
 use crate::directory::events::Entry;
 use crate::directory::events::protocol::Words;
@@ -435,15 +433,18 @@ pub open spec fn back_writes(back: Seq<Back>) -> Seq<Write>
 /// What a stage B VP's run planned an entry from (T5), for the proofs: the entries of the VP's APIC
 /// history that the plan's hold found, read and wrote (`start`, `before`, `after`), and whether the
 /// read one is the found one (`same`), which it isn't once the timer expired at the time that the
-/// hold took (`now`); the VP that the plan names (`vp`); the blocking, the pending debug exception,
-/// the record, and the delivery to redo, as in `Planned`; the PIC's vector in the run page (`pic`),
-/// which the dispatch decoded, from 16 to 255; and the plan, with whether it injects the PIC's
-/// vector fresh (`from`).
+/// hold took (`now`); the history's entries themselves for the found and the written ones (`found`,
+/// `left`), which the run's writes take (`held::Write::Side`, #3292); the VP that the plan names
+/// (`vp`); the blocking, the pending debug exception, the record, and the delivery to redo, as in
+/// `Planned`; the PIC's vector in the run page (`pic`), which the dispatch decoded, from 16 to 255;
+/// and the plan, with whether it injects the PIC's vector fresh (`from`).
 pub struct PlannedB<B> {
     pub start: LocalView,
     pub before: LocalView,
     pub after: LocalView,
     pub same: bool,
+    pub found: LocalHistory::history,
+    pub left: LocalHistory::history,
     pub vp: hv_spec::prim::VpRef,
     pub state: Interruptibility,
     pub debug: bool,
@@ -464,7 +465,8 @@ impl<B: ControlBlock> PlannedB<B> {
     /// and of the one that it read are as hv-vlapic's always are
     /// (`apic::plan::spec::vlapic_regs_wf`), so that the VP's model reads them, before and after the
     /// timer's expiry (`switch::stage_b::expire`). The plan is a function of the record, that side
-    /// and the PIC's vector, which T6's `switch::stage_b::lemma_same_plan_b` takes.
+    /// and the PIC's vector, which T6's `switch::stage_b::lemma_same_plan_b` takes. The found and
+    /// the written entries are those of the found and the written sides.
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view_b(self.before, self.pic);
         let g = self.rec.block.guest();
@@ -489,6 +491,8 @@ impl<B: ControlBlock> PlannedB<B> {
         &&& self.debug == debug_pending_spec(g.reg(Reg::PendingDebug), g.reg(Reg::Dr7))
         &&& self.redo == self.rec.redo
         &&& agrees(self.state, vp.regs, vp.activity)
+        &&& self.found.value() == Some(self.start)
+        &&& self.left.value() == Some(self.after)
     }
 
     /// The run page's vector and the PIC's vector of the VP's delivery (`Pic`), `left` and
@@ -2089,7 +2093,7 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
     }
 
     /// The sender's APIC side and its history, from the same directory used to resolve its ICR
-    /// (`HeldBus::local`).
+    /// (`HeldBus::side`).
     fn local(&self) -> (r: (&'a RwLock<LocalCell, LocalPred>, Tracked<&'a LocalHistory::Instance>))
         requires
             self.wf(),
@@ -2810,7 +2814,6 @@ fn give_back<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
             steps@ = steps@.give(g);
         }
     } else {
-        let (lock, instance) = bus.local();
         let ghost event = hv_spec::state::Event {
             source: hv_spec::state::IrqSource::Vmm,
             vector: match e {
@@ -2818,7 +2821,7 @@ fn give_back<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
                 _ => 2,
             },
         };
-        let Tracked(entries) = untake(lock, instance, bus.seal(), Ghost(event), e);
+        let (Tracked(entries), Ghost(vp)) = bus.untake(Ghost(event), e, last);
         proof {
             let u = Untaken {
                 injection: e,
@@ -2826,14 +2829,11 @@ fn give_back<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
                 carried,
                 found: entries.0,
                 left: entries.1,
-                inst: instance@.id(),
-                vp: lock.pred().vp,
+                inst: bus.side_id(),
+                vp,
             };
             untaken(u);
             steps@ = steps@.untake(u);
-        }
-        proof {
-            last.borrow_mut().side = Some(entries.1);
         }
     }
 }
@@ -3680,17 +3680,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
     } else {
         rec.limits.physical as u64
     };
-    let (lock, instance) = bus.local();
-    let (o, Tracked(entries)) = apply(
-        lock,
-        instance,
-        bus.seal(),
-        Ghost(lock.pred().vp),
-        access,
-        operand,
-        width,
-        tsc,
-    );
+    let (o, Tracked(entries), Ghost(vp)) = bus.apply(access, operand, width, tsc, last);
     let ghost found = *rec;
     complete_access(&mut rec.block, access, o, gpr, len);
     proof {
@@ -3709,8 +3699,8 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
             outcome: o,
             found: entries.0,
             left: entries.1,
-            inst: instance@.id(),
-            vp: lock.pred().vp,
+            inst: bus.side_id(),
+            vp,
         };
         accessed(a);
         lemma_unclaimed(a);
@@ -3720,9 +3710,6 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
         let after = Phase::Exited { info, held, carried, did: done };
         let to = Point { rec: *rec, left: at.0, phase: after };
         steps@ = steps@.add(found, at.0, phase, Step::Accessed(a), to);
-    }
-    proof {
-        last.borrow_mut().side = Some(entries.1);
     }
     if let Outcome::Written(Effect::Ipi(icr)) = o {
         let x2apic = !matches!(access, Access::PageWrite(_));
@@ -4118,26 +4105,22 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
             )
         },
         bus.of_side(final(last)@),
-        final(last)@.writes == old(last)@.writes,
+        final(last)@.words == old(last)@.words,
+        r is None ==> final(last)@.writes.made() == old(last)@.writes.made(),
+        r matches Some((_, _, _, planned)) ==> final(last)@.writes.made() == old(
+            last,
+        )@.writes.made().push(Write::Side(planned@.found, planned@.left)),
 {
-    let (lock, instance) = bus.local();
-    let ghost vp = lock.pred().vp;
     let left = pic.left;
     let now = timer_now(host);
-    let (r, Tracked(entries)) = plan_take(
-        lock,
-        instance,
-        bus.seal(),
-        Ghost(vp),
+    let (r, Tracked(entries), Ghost(vp)) = bus.plan_take(
         rec.redo,
         state,
         debug,
         left,
         Some(now),
+        last,
     );
-    proof {
-        last.borrow_mut().side = Some(entries.2);
-    }
     let t = match r {
         None => {
             return None;
@@ -4149,6 +4132,8 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         before: entries.1.value()->Some_0,
         after: entries.2.value()->Some_0,
         same: entries.1.key() == entries.0.key(),
+        found: entries.0,
+        left: entries.2,
         vp,
         state,
         debug,
@@ -4373,11 +4358,12 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
         bus.of_side(old(last)@),
     ensures
         bus.of_side(final(last)@),
-        final(last)@.writes == old(last)@.writes,
+        final(last)@.words == old(last)@.words,
+        final(last)@.writes.made() == old(last)@.writes.made().push(
+            Write::Side(r.1@.found, r.1@.left),
+        ),
         halting && !nmi ==> r.1@.ok(*rec, pic) && r.0 == r.1@.stop(),
 {
-    let (lock, instance) = bus.local();
-    let ghost vp = lock.pred().vp;
     let window = host.windows().interrupt;
     let w = Waiting {
         redo: rec.redo,
@@ -4387,22 +4373,12 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
         window,
     };
     let now = timer_now(host);
-    let (r, Tracked(entries)) = hold(
-        lock,
-        instance,
-        bus.seal(),
-        Ghost(vp),
-        nmi,
-        halting,
-        w,
-        pic,
-        now,
-    );
+    let (r, Tracked(entries), Ghost(vp)) = bus.hold(nmi, halting, w, pic, now, last);
     let ghost held = HaltHeld {
         found: entries.0,
         read: entries.1,
         left: entries.2,
-        inst: instance@.id(),
+        inst: bus.side_id(),
         vp,
         now,
         window,
@@ -4413,9 +4389,6 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     };
     proof {
         reveal(HaltHeld::ok);
-    }
-    proof {
-        last.borrow_mut().side = Some(entries.2);
     }
     match r {
         None => (Some(Stop::Interrupted), Ghost(held)),
