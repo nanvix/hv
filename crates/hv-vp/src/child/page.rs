@@ -179,6 +179,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         len_fits(held),
         *old(wake) == None,
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         limits_ok(old(rec).table(), old(rec).limits),
         old(steps)@.at_exit(*old(rec), left, info, held, carried),
         old(steps)@.did().own is Not,
@@ -213,6 +214,7 @@ pub(super) fn page_exit<P: Processor<Block = B>, B: ControlBlock, H: Host<B>>(
         ).block.guest().activity,
         final(rec).xcr0 == old(rec).xcr0 && final(rec).msrs == old(rec).msrs,
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
         r matches Some(Some((stop, true))) ==> stop is Interrupted || stop is ApicEoi,
         r matches Some(Some((stop, false))) ==> stop is Interrupted && redone(
             *old(rec),

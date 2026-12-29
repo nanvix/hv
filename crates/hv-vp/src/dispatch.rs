@@ -52,10 +52,10 @@ use crate::child::calls::Calls;
 use crate::child::proofs::{lemma_same_guest, lemma_shut};
 use crate::child::steps::Steps;
 use crate::child::{
-    ApicBus, HeldBus, Host, Last, Stop, delivery_ok, run, stop_of, take_event, timer_now,
+    ApicBus, HeldBus, Host, Last, Stop, Write, delivery_ok, run, stop_of, take_event, timer_now,
 };
 #[cfg(verus_keep_ghost)]
-use crate::child::{LatchRefused, Refused, Shown, Unhalted, held_back, turned_away};
+use crate::child::{LatchRefused, Refused, Shown, Unhalted, given_writes, held_back, turned_away};
 use crate::directory::Records;
 use crate::directory::events::Entry;
 #[cfg(verus_only)]
@@ -348,14 +348,19 @@ pub struct Seen<B> {
 /// its one hv-spec step does.
 fn take_injection<B: ControlBlock, H: Host<B>>(
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
-    last: &Tracked<Last>,
+    last: &mut Tracked<Last>,
     apic: bool,
     event: Option<Injection>,
 ) -> (r: (Option<u8>, Ghost<Option<(Entry, Entry)>>))
     requires
         event_ok(event),
-        bus.of_side(last@),
+        bus.of_side(old(last)@),
+        old(last)@.writes.made() == Seq::<Write>::empty(),
     ensures
+        bus.of_side(final(last)@),
+        final(last)@.side == old(last)@.side,
+        final(last)@.words == old(last)@.words,
+        final(last)@.writes.made() == given_writes(event, r.1@),
         r.0 matches Some(v) ==> 16 <= v,
         !apic ==> r.0 is None,
         apic ==> r.0 == spec::pic_of(event),
@@ -734,6 +739,7 @@ fn run_loaded<
     asleep: Option<Stop>,
     pic: Option<u8>,
     last: &mut Tracked<Last>,
+    Ghost(written): Ghost<Seq<Write>>,
     checks: &mut CheckSlot,
     Ghost(start): Ghost<Record<P::Block>>,
     calls: &mut Tracked<Calls>,
@@ -761,6 +767,7 @@ fn run_loaded<
         old(rec).block.guest().activity is Active,
         pic matches Some(v) ==> 16 <= v,
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == written,
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -792,7 +799,7 @@ fn run_loaded<
         }
     }
     let mut steps: Ghost<Steps<P::Block>> = Ghost(
-        Steps::begin(first, pic, (cpu.cpu(), cpu.runs().len())),
+        Steps::begin(first, pic, (cpu.cpu(), cpu.runs().len()), written),
     );
     let (stop, handled, entered, untaken, wake) = match asleep {
         Some(stop) => (stop, 0, false, pic, None),
@@ -874,6 +881,7 @@ fn run_held<
     asleep: Option<Stop>,
     pic: Option<u8>,
     last: &mut Tracked<Last>,
+    Ghost(written): Ghost<Seq<Write>>,
     Ghost(inited): Ghost<bool>,
     Ghost(found): Ghost<(Option<u64>, Option<u64>)>,
     checks: &mut CheckSlot,
@@ -901,6 +909,7 @@ fn run_held<
         binding.last == found.1,
         pic matches Some(v) ==> 16 <= v,
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == written,
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -979,6 +988,7 @@ fn run_held<
         asleep,
         pic,
         last,
+        Ghost(written),
         checks,
         Ghost(*old(rec)),
         calls,
@@ -1233,8 +1243,12 @@ pub fn dispatch<
     // The dispatch writes the VP's APIC side and its event words with the claim's seals, which it
     // unseals, and gives back to the claim before it parks the VP, or returns it. Its `HeldBus`
     // borrows the side's, so the bus ends there too.
-    let (Tracked(seal), Tracked(words)) = slot.take_unsealed(&mut claim);
-    let bus = HeldBus::new(bus, Ghost(claim), Tracked(&seal));
+    let (Tracked(seal), words) = slot.take_unsealed(&mut claim);
+    // The last entry of the VP's APIC history that the dispatch's holds of the side found or wrote,
+    // which the run's holds then replace, and which the dispatch's read of the TPR's class comes at
+    // or after (`Host::shown`), with the event words' seal, which the run writes the words with, and
+    // the writes of the words, none yet.
+    let (bus, mut last) = HeldBus::new(bus, Ghost(claim), Tracked(&seal), words);
     // The PIC's vector in a stage B VP's run page, which stays there until the VP's run injects
     // it (`take_injection`).
     let mut pic: Option<u8> = None;
@@ -1255,10 +1269,8 @@ pub fn dispatch<
     let ghost mut latched_seen = found;
     let ghost mut side_seen: Option<LocalView> = None;
     let ghost mut given_seen: Option<(Entry, Entry)> = None;
-    // The last entry of the VP's APIC history that the dispatch's holds of the side found or wrote,
-    // which the run's holds then replace, and which the dispatch's read of the TPR's class comes at
-    // or after (`Host::shown`), with the event words' seal, which the run writes the words with.
-    let mut last = Tracked(Last { side: None, words });
+    // The writes of the VP's slot's event words that the dispatch made before its run (#3292).
+    let ghost mut written = Seq::<Write>::empty();
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -1304,7 +1316,12 @@ pub fn dispatch<
                                 // of its lock, which refuses a latched state that fails the checks
                                 // and then changes nothing (`latch::latch_hold`).
                                 pic =
-                                take_injection::<P::Block, H>(&bus, &last, true, inputs.event).0;
+                                take_injection::<P::Block, H>(
+                                    &bus,
+                                    &mut last,
+                                    true,
+                                    inputs.event,
+                                ).0;
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let now = timer_now(host);
@@ -1383,13 +1400,14 @@ pub fn dispatch<
                                 if !rec.apic {
                                     let given = take_injection::<P::Block, H>(
                                         &bus,
-                                        &last,
+                                        &mut last,
                                         false,
                                         inputs.event,
                                     );
                                     pic = given.0;
                                     proof {
                                         given_seen = given.1@;
+                                        written = given_writes(inputs.event, given.1@);
                                     }
                                 }
                                 if asleep.is_none() {
@@ -1458,6 +1476,7 @@ pub fn dispatch<
         asleep,
         pic,
         &mut last,
+        Ghost(written),
         Ghost(inited),
         Ghost((found.last_cpu, old(binding).last)),
         checks,

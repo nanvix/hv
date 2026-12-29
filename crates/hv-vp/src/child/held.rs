@@ -42,15 +42,56 @@ pub tracked struct NoMark {
     ghost private: (),
 }
 
+/// A write of a stage A VP's slot's event words, with the event that it wrote, an NMI or an
+/// external interrupt, and the entries of the words' history that it found and left (#3292). The
+/// entries alone don't fix the event: a take of one that the words lacked, or a give of one that
+/// they had, leaves them as it found them.
+pub enum Write {
+    /// The take of an event that hv injects (`HeldBus::take`).
+    Take(Injection, Entry, Entry),
+    /// The give of an event (`HeldBus::give`).
+    Give(Injection, Entry, Entry),
+}
+
+/// The writes that a dispatch made of its stage A VP's slot's event words before its run
+/// (`dispatch::take_injection`): the give of the VMM's event `event`, with the entries that the
+/// write found and left, `given`, if it gave one.
+pub open spec fn given_writes(event: Option<Injection>, given: Option<(Entry, Entry)>) -> Seq<
+    Write,
+> {
+    match given {
+        Some(g) => Seq::<Write>::empty().push(Write::Give(event->Some_0, g.0, g.1)),
+        None => Seq::empty(),
+    }
+}
+
+/// The writes of the held slot's event words, in their order (`made`). Its field is private, and
+/// only `HeldBus::new` makes one, empty, with the `Last` of the dispatch that holds the slot, so
+/// only `HeldBus`'s writes add to it, and a run, which never has the `ApicBus` that `HeldBus::new`
+/// takes, can't drop what it wrote (`super::run`).
+pub tracked struct Writes {
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    ghost made: Seq<Write>,
+}
+
+impl Writes {
+    /// The writes.
+    pub closed spec fn made(self) -> Seq<Write> {
+        self.made
+    }
+}
+
 /// What a dispatch and its run hold of the held slot between their holds of it (`HeldBus::of_side`):
 /// the last entry of the history of the slot's APIC side that a hold of the side found or wrote,
-/// if any (`side`), and the seal of the slot's event words (`words`), which the dispatch took from
+/// if any (`side`), the seal of the slot's event words (`words`), which the dispatch took from
 /// its claim, unsealed (`Slot::take_unsealed`), for the reads and writes of the words
-/// (`HeldBus::snapshot`, `take`, `give`), and puts back before it parks the VP. The run passes
-/// both on as one value.
+/// (`HeldBus::snapshot`, `take`, `give`), and puts back before it parks the VP, and the writes of
+/// the words that were made with it (`writes`). The run passes them on as one value.
 pub tracked struct Last {
     pub side: Option<LocalHistory::history>,
     pub words: EventProtocol::seal,
+    pub writes: Writes,
 }
 
 /// The APIC bus of a dispatch that holds the bus's slot (`ApicBus::holds`) and checked the bus well
@@ -108,12 +149,17 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
     }
 
     /// Bus `bus`, which is well formed, for the dispatch that holds its slot, with claim `claim`,
-    /// and the seal of the slot's APIC side, unsealed, which the dispatch took from the claim.
+    /// and the seals of the slot's APIC side and of its event words, `words`, unsealed, which the
+    /// dispatch took from the claim, with what the dispatch holds of the slot before it holds the
+    /// side or writes the words: no entry of the side, `words`, and no writes yet (`Last`). Only
+    /// here does a `Last` start, so the run, which has the bus's `HeldBus` but never its `ApicBus`,
+    /// can't start another with no writes.
     pub fn new(
         bus: &'b ApicBus<'a, R, M, K>,
         Ghost(claim): Ghost<Claim<R, M>>,
         seal: Tracked<&'b LocalHistory::sealed>,
-    ) -> (h: Self)
+        Tracked(words): Tracked<EventProtocol::seal>,
+    ) -> (r: (Self, Tracked<Last>))
         requires
             bus.wf(),
             bus.holds(claim),
@@ -123,9 +169,15 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             ),
             !seal@.value(),
         ensures
-            h@ == *bus,
+            r.0@ == *bus,
+            r.1@.side is None,
+            r.1@.words == words,
+            r.1@.writes.made() == Seq::<Write>::empty(),
     {
-        HeldBus { bus, seal }
+        (
+            HeldBus { bus, seal },
+            Tracked(Last { side: None, words, writes: Writes { made: Seq::empty() } }),
+        )
     }
 
     /// The APIC side of the held slot, the bus's VP's, and its history.
@@ -214,7 +266,7 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
 
     /// Takes `e`, an NMI or an external interrupt, from the bus's VP's events, with the seal that
     /// `last` holds, after `planned`, the entry that `snapshot` returned (`Slot::take`). Returns the
-    /// entries that it found and left.
+    /// entries that it found and left, which `last`'s writes take (`Write::Take`).
     // Plain builds erase `last`, which only ghost code reads.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn take(&self, e: Injection, planned: Tracked<Entry>, last: &mut Tracked<Last>) -> (r:
@@ -230,6 +282,7 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             final(last)@.words.value() == (Seal::Open {
                 clears: old(last)@.words.value()->clears + 1,
             }),
+            final(last)@.writes.made() == old(last)@.writes.made().push(Write::Take(e, r@.0, r@.1)),
             r@.0.instance_id() == self.events_id(),
             took(r@.0, r@.1, vector_of(e)),
             r@.1.value().clears == final(last)@.words.value()->clears,
@@ -239,31 +292,47 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         proof {
             use_type_invariant(self);
         }
-        self.bus.slot().0.take(e, planned, Tracked(&mut last.borrow_mut().words))
+        let r = self.bus.slot().0.take(e, planned, Tracked(&mut last.borrow_mut().words));
+        proof {
+            let tracked l = last.borrow_mut();
+            l.writes.made = l.writes.made.push(Write::Take(e, r@.0, r@.1));
+        }
+        r
     }
 
     /// Asserts `e`, an NMI or an external interrupt, for the bus's VP, with the seal that `last`
     /// holds (`Slot::give`). Returns the entries that it found, with every event of an earlier
-    /// entry, `prev`, if any, from which no write cleared bits, and left.
+    /// entry, `prev`, if any, from which no write cleared bits, and left, which `last`'s writes
+    /// take (`Write::Give`).
     // Plain builds erase `last`, which only ghost code reads.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
-    pub fn give(&self, e: Injection, prev: Tracked<Option<Entry>>, last: &Tracked<Last>) -> (r:
+    pub fn give(&self, e: Injection, prev: Tracked<Option<Entry>>, last: &mut Tracked<Last>) -> (r:
         Tracked<(Entry, Entry)>)
         requires
             e is Nmi || e is Interrupt,
             prev@ matches Some(p) ==> p.instance_id() == self.events_id(),
-            self.of_side(last@),
+            self.of_side(old(last)@),
         ensures
+            self.of_side(final(last)@),
+            final(last)@.side == old(last)@.side,
+            final(last)@.words == old(last)@.words,
+            final(last)@.writes.made() == old(last)@.writes.made().push(Write::Give(e, r@.0, r@.1)),
             r@.0.instance_id() == self.events_id(),
             gave(r@.0, r@.1, vector_of(e)),
-            r@.1.value().clears == last@.words.value()->clears,
-            prev@ matches Some(p) ==> standing(p.value()) && p.value().clears
-                == last@.words.value()->clears ==> p.value().events.subset_of(r@.0.value().events),
+            r@.1.value().clears == final(last)@.words.value()->clears,
+            prev@ matches Some(p) ==> standing(p.value()) && p.value().clears == old(
+                last,
+            )@.words.value()->clears ==> p.value().events.subset_of(r@.0.value().events),
     {
         proof {
             use_type_invariant(self);
         }
-        self.bus.slot().0.give(e, prev, Tracked(&last.borrow().words))
+        let r = self.bus.slot().0.give(e, prev, Tracked(&last.borrow().words));
+        proof {
+            let tracked l = last.borrow_mut();
+            l.writes.made = l.writes.made.push(Write::Give(e, r@.0, r@.1));
+        }
+        r
     }
 
     /// The bus's VP's index in its partition.
@@ -351,6 +420,7 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             r.0 is Some <==> reported(r.0).contains(true),
             self.of_side(final(last)@),
             final(last)@.words == old(last)@.words,
+            final(last)@.writes == old(last)@.writes,
     {
         proof {
             use_type_invariant(self);
