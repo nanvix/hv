@@ -5,6 +5,7 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::hypercall::{Status, status as codes};
 use hv_abi_verus::register::register_name as name;
 use hv_spec::hypercall::vp::values_valid;
 use hv_spec::prim::Regs;
@@ -19,6 +20,7 @@ use super::latch::spec::latched_as;
 use super::{Refusal, Seen, spec_pae_paging};
 use crate::child::{both_pending, exception_of, spec_delivery_ok};
 use crate::directory::events::spec::{gave, vector_of};
+use crate::directory::slot::Observed;
 use crate::exits::{MsrRules, msr_values_ok};
 use crate::inputs::{Inputs, dirty_of, spec_event_ok, took};
 use crate::record::Record;
@@ -88,6 +90,19 @@ pub open spec fn refusal<P: Processor>(cpu: &P, s: Seen<P::Block>, rules: MsrRul
         Some(Refusal::Invalid)
     } else {
         None
+    }
+}
+
+/// The status that DispatchVp returns for refusal `f` (`super::status`), with `bad` the one that the
+/// glue has for the VMM's invalid inputs (`child::Host::inputs`).
+pub open spec fn status(f: Refusal, bad: Status) -> Status {
+    match f {
+        Refusal::Cpu => codes::FEATURE_UNAVAILABLE,
+        Refusal::Slot(Observed::Empty) => codes::INVALID_VP_INDEX,
+        Refusal::Slot(Observed::Setup) => codes::INVALID_PARTITION_STATE,
+        Refusal::Slot(_) | Refusal::Shutdown => codes::INVALID_VP_STATE,
+        Refusal::Inputs => bad,
+        Refusal::Invalid | Refusal::Events => codes::INVALID_REGISTER_VALUE,
     }
 }
 
