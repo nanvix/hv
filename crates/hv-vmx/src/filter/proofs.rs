@@ -111,4 +111,13 @@ pub proof fn lemma_filled(io: Seq<u64>, msr: Seq<u64>, policy: virt::Filter)
     assert(v.msr =~= p.msr);
 }
 
+/// Bit 48 of word 120h of an MSR bitmap decides the guest's writes of the x2APIC ICR
+/// (`icr_exits`).
+pub proof fn lemma_icr_word(msr: Seq<u64>)
+    ensures
+        icr_exits(msr) == bit(msr[0x120], 48),
+{
+    assert(msr_bit(0x830, true) == 0x4830 && 0x4830int / 64 == 0x120 && 0x4830int % 64 == 48);
+}
+
 } // verus!

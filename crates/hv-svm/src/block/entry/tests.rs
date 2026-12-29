@@ -15,8 +15,8 @@ use vstd::prelude::Tracked;
 use super::eventinj;
 use crate::block::events::{OwnDebug, V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
 use crate::block::{Block, GuestBits};
-use crate::filter::{Filter, Maps};
-use crate::fixtures::{KEPT, handle};
+use crate::filter::Filter;
+use crate::fixtures::{KEPT, handle, icr_only};
 use crate::intercepts::{HLT, INTR, INVLPGB, IRET, VINTR};
 use crate::step::vectors;
 use crate::view::CR0_SELECTIVE;
@@ -45,8 +45,7 @@ fn caps() -> SvmCaps {
 fn guest_of(child: bool, spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
-    // SAFETY: the maps are integers too.
-    let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
+    let maps = icr_only();
     // SAFETY: no processor reads the maps.
     let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     let pa = page as u64;

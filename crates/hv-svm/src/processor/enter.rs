@@ -87,7 +87,7 @@ use crate::block::run::regs::proofs::{
 #[cfg(verus_only)]
 use crate::block::run::regs::{adjusts, followed, keeps_debugctl, passes, ran_last};
 #[cfg(verus_only)]
-use crate::block::run::spec::{holds, owned_kept};
+use crate::block::run::spec::{holds, intr_exits, owned_kept};
 use crate::cpu::{Vmrun, stall};
 use crate::exits::decode::debug_conditions;
 use crate::fetch::{self, Port};
@@ -996,6 +996,7 @@ impl<H: Port + Reentry> Runner<H> {
             check@.cpu() == old(self).id(),
             old(self).spec_valid(old(block)),
             old(block).guest().intercepts.nmi,
+            intr_exits(old(block).placement().child, old(block).guest().intercepts),
         ensures
             ran_on(*old(self), *final(self), *old(block), *final(block), info),
             passes(old(self).spec_runs(), final(self).spec_runs(), old(held)@, final(held)@),

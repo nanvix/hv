@@ -92,8 +92,9 @@ pub proof fn lemma_host_vmcb_in_use(s: State, c: CpuId, base: PhysAddr)
 
 /// Each transition that models a wrapper that doesn't take the token (its "Modeled by") is a step
 /// that changes only the processors, as hv's steps without the token may (`State::hv_reg_step`),
-/// which keeps `State::safe`, and so T1 (`isolation::proofs::lemma_hv_reg_step`). So a wrapper
-/// that does what its transition says keeps T1, and a review of one checks only its transition.
+/// which keeps `State::safe`, and so `State::inv` (`isolation::proofs::lemma_hv_reg_step`). So a
+/// wrapper that does what its transition says keeps the isolation theorems, and a review of one
+/// checks only its transition.
 pub proof fn lemma_register_steps(
     s: State,
     t: State,

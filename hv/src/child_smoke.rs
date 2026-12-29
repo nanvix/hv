@@ -331,6 +331,9 @@ impl SmokeBackend for Vmx {
         // bitmaps.
         unsafe { (*bitmaps).fill(&FILTER) };
         // SAFETY: the bitmaps don't change from now on, and they're in hv's image, at this address.
+        // The children's filter makes the guest's writes of the x2APIC ICR exit, as every MSR
+        // access that a child doesn't reach natively (`ChildFilter`), and as `Filter::new`
+        // requires.
         let filter = unsafe { Filter::new(&*bitmaps, physical(bitmaps as u64)) };
         [&raw mut VMCS, &raw mut LOOP_VMCS].map(|region| {
             // SAFETY: as the caller guarantees, no CPU uses the VP's VMCS region yet, and this is
@@ -636,6 +639,8 @@ fn child_block<K: SmokeBackend>(
     mut block: K::Block,
     vp: u32,
 ) -> K::Block {
+    // hv labels these nested tables as its guests' tables, and as a child's, and the code page that
+    // they map as shared with that child, so that the child may reach it (`Labels::allowed`).
     block.set_translation(page(PML4), child_vp_tag(K::OWN_VP_TAGS, 0, vp));
     // The child's HLT must exit, as `run` expects.
     block.set_intercepts(

@@ -53,6 +53,8 @@ use crate::bits::bit;
 #[cfg(verus_keep_ghost)]
 use crate::cpu::State;
 use crate::cpu::{Cpu, Permit, Vmrun};
+#[cfg(verus_keep_ghost)]
+use crate::filter::proofs::lemma_icr_exits;
 use crate::view;
 #[cfg(verus_keep_ghost)]
 use crate::vmcb::Vmcb;
@@ -114,7 +116,10 @@ impl Block {
     /// `cpu` (`Prepared::of`): the VMCB is the one that hv composed, and its ASID and TLB_CONTROL
     /// are the ones that the processor's pool gives for its nested root, after the processor's check
     /// and its take of its flush request. The VMRUN gives back a record of itself, for the
-    /// processor's ASIDs (`Cpu::exited`), and a gated entry gives none.
+    /// processor's ASIDs (`Cpu::exited`), and a gated entry gives none. What hv prepared also has
+    /// the block's guest intercept NMIs, and physical interrupts too if the block is a child's, so
+    /// the VMCB does, as `Cpu::vmrun_guest` asks, with its filter's intercept of the x2APIC ICR's
+    /// writes (`proofs::lemma_prepared_controls`, `filter::proofs::lemma_icr_exits`).
     ///
     /// The record also says from which view of the block hv composed the VMRUN, what the guest
     /// found in the processor's registers, if it ran, before any event that the VMRUN injects, and
@@ -140,7 +145,12 @@ impl Block {
     /// # Safety
     ///
     /// As `Cpu::vmrun_guest`'s, for the block's VMCB at its physical address, with the controls
-    /// that the block holds there. `debug` is this processor's.
+    /// that the block holds there, with `child` as the block's placement says (`Block::new`), and
+    /// with `icr` the word of the block's filter that holds the bit for the x2APIC ICR's writes
+    /// (`Filter::icr_word`): the block is a child's if its nested root is one of hv's children's,
+    /// and the processor reads that word in the filter's MSRPM at the address that the VMCB names
+    /// (`Filter::msr_in_memory`), in a frame of hv's guests' filters (`Filter::new`). `debug` is
+    /// this processor's.
     #[allow(clippy::too_many_arguments, reason = "the VMRUN's, its registers, and what it uses up")]
     unsafe fn run_raw(
         &mut self,
@@ -215,12 +225,17 @@ impl Block {
     {
         proof {
             use_type_invariant(&*self);
+            use_type_invariant(&self.controls.filter);
             proofs::lemma_prepared_controls(prepared, *cpu, *self, *switch);
+            lemma_icr_exits(self.controls.filter);
         }
         let ghost (g0, s0, c0) = (*gprs, *switch, *cpu);
         // SAFETY: the caller's, for the block's VMCB at its physical address, which the block's
         // claim is on. VMRUN reads in that VMCB the controls that `spec::controls` reads in the
-        // value that the block's permission holds, which is the VMCB's.
+        // value that the block's permission holds, which is the VMCB's. They intercept NMIs and
+        // MSR accesses through the MSRPM, and physical interrupts if the block is a child's
+        // (`proofs::lemma_prepared_controls`), and the filter's MSRPM intercepts the x2APIC ICR's
+        // writes (`lemma_icr_exits`).
         let e = unsafe {
             cpu.vmrun_guest(
                 gprs,
@@ -230,6 +245,8 @@ impl Block {
                 kick,
                 Tracked(self.claim.borrow()),
                 Ghost(spec::controls(self.page()@)),
+                Ghost(self.placement().child),
+                Ghost(self.controls.filter.icr_word()),
             )
         };
         let ran = self.after_vmrun(
@@ -362,7 +379,8 @@ impl Block {
     /// # Safety
     ///
     /// As `Cpu::vmrun_guest`'s, for the block's VMCB at its physical address, with the controls
-    /// that the block holds there.
+    /// that the block holds there, and with `child` and `icr` from the block's placement and
+    /// filter, as `run_raw` says.
     #[allow(clippy::too_many_arguments, reason = "the VMRUN's, what it uses up, and the processor's token")]
     pub(crate) unsafe fn run(
         &mut self,

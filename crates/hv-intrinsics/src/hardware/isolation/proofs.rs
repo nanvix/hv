@@ -10,16 +10,19 @@ use vstd::prelude::*;
 pub use self::env::lemma_hv_reg_step;
 use self::env::{env_step_at, lemma_env_trace};
 use self::state::*;
+use self::theorems::lemma_lands_eq;
+pub use self::theorems::{lemma_inv, lemma_svm_icr, lemma_vmx_icr};
 use super::super::*;
 use super::nested::{lemma_svm_tlb_empty_ok, lemma_svm_tlb_evicts_ok};
 use super::*;
 
 mod env;
 mod state;
+mod theorems;
 
 verus! {
 
-/// hv starts in a safe state.
+/// hv starts in a safe state: it has no guests, and keeps every frame for itself.
 pub proof fn lemma_booted_safe(s: State, bsp: CpuId, tables: PhysAddr, size: nat)
     requires
         s.booted(bsp, tables, size),
@@ -206,17 +209,31 @@ pub proof fn lemma_invvpid(
     }
 }
 
-/// A VM entry keeps a safe state safe if the current VMCS's controls are within the model and
-/// the processor leases their EPT's root.
+/// Whether the current VMCS of processor `c`, if it has one, has controls that a VM entry may
+/// run a guest with as `State::guest_ok` says: within the model, on an EPT that `c` leases, with
+/// the controls that T5 wants, and the bit of the MSR bitmaps that makes the guest's writes of the
+/// x2APIC ICR exit in a frame of the filters.
+pub open spec fn vmx_entry_ok(s: State, c: CpuId) -> bool {
+    s.cpus[c].current_vmcs() matches Some(v) ==> {
+        let controls = s.vmcss[v].controls();
+        &&& controls_modeled(controls)
+        &&& s.labels.leased.contains((Root::Ept(controls.eptp), c))
+        &&& controls.nmi_exiting()
+        &&& s.labels.children.contains(Root::Ept(controls.eptp))
+            ==> controls.external_interrupt_exiting()
+        &&& msr_access_exits(s.mem, controls, MSR_X2APIC_ICR, true)
+        &&& controls.msr_bitmaps() ==> s.labels.filters.contains(
+            frame_number(vmx_icr_word(controls.msr_bitmap)),
+        )
+    }
+}
+
+/// A VM entry keeps a safe state safe if the current VMCS's controls are as `vmx_entry_ok` says.
 pub proof fn lemma_vm_entry(s: State, t: State, c: CpuId, resume: bool, r: Result<VmxEntry, VmFail>)
     requires
         s.safe(),
         s.vm_entry(t, c, resume, r),
-        s.cpus[c].current_vmcs() matches Some(v) ==> {
-            let controls = s.vmcss[v].controls();
-            &&& controls_modeled(controls)
-            &&& s.labels.leased.contains((Root::Ept(controls.eptp), c))
-        },
+        vmx_entry_ok(s, c),
     ensures
         t.safe(),
 {
@@ -232,10 +249,30 @@ pub proof fn lemma_vm_entry(s: State, t: State, c: CpuId, resume: bool, r: Resul
     }
 }
 
-/// A VMRUN keeps a safe state safe if the VMCB's controls turn on nested paging, with an ASID
-/// other than 0 and a root that the processor leases, and a TLB control that flushes every ASID's
-/// mappings, or an ASID that hv has committed the processor to (`Labels`), the VMCB is one of
-/// hv's, and the hardware owns the processor's host save area.
+/// Whether VMRUN of the VMCB at `vmcb` on processor `c` may run a guest as `State::guest_ok`
+/// says, and leave what `c` caches as `State::cached_ok` does: its controls turn on nested paging,
+/// with an ASID other than 0 and a root that `c` leases, the controls that T5 wants, and the bit
+/// of the MSR permission map that makes the guest's writes of the x2APIC ICR exit in a frame of
+/// the filters; their TLB control flushes every ASID's mappings, or hv has committed `c` to the
+/// VMRUN (`Labels`), and to no other nested root with the ASID; the VMCB is one of hv's; and the
+/// hardware owns the processor's host save area.
+pub open spec fn svm_entry_ok(s: State, c: CpuId, vmcb: PhysAddr) -> bool {
+    let controls = svm_controls(s.mem, vmcb);
+    &&& controls.nested
+    &&& controls.asid != 0
+    &&& s.labels.leased.contains((Root::Npt(controls.ncr3), c))
+    &&& controls.nmi
+    &&& s.labels.children.contains(Root::Npt(controls.ncr3)) ==> controls.intr
+    &&& svm_msr_write_exits(s.mem, controls, MSR_X2APIC_ICR)
+    &&& s.labels.filters.contains(frame_number(svm_icr_word(controls.msrpm)))
+    &&& forall|ncr3: u64| #[trigger]
+        s.labels.committed.contains((c, controls.asid, ncr3)) ==> ncr3 == controls.ncr3
+    &&& controls.tlb_control == 1 || s.labels.committed.contains((c, controls.asid, controls.ncr3))
+    &&& s.labels.vmcbs.contains(vmcb)
+    &&& s.owns(s.cpus[c].hsave_pa, Purpose::HostSave, PAGE)
+}
+
+/// A VMRUN keeps a safe state safe if it runs the VMCB as `svm_entry_ok` says.
 pub proof fn lemma_svm_entry(
     s: State,
     t: State,
@@ -247,14 +284,7 @@ pub proof fn lemma_svm_entry(
     requires
         s.safe(),
         s.svm_entry(t, c, vmcb, host, r),
-        svm_controls(s.mem, vmcb).nested,
-        svm_controls(s.mem, vmcb).asid != 0,
-        s.labels.leased.contains((Root::Npt(svm_controls(s.mem, vmcb).ncr3), c)),
-        svm_controls(s.mem, vmcb).tlb_control == 1 || s.labels.committed.contains(
-            (c, svm_controls(s.mem, vmcb).asid),
-        ),
-        s.labels.vmcbs.contains(vmcb),
-        s.owns(s.cpus[c].hsave_pa, Purpose::HostSave, PAGE),
+        svm_entry_ok(s, c, vmcb),
     ensures
         t.safe(),
 {
@@ -265,6 +295,7 @@ pub proof fn lemma_svm_entry(
             let u = State { mem: s.mem, ..t };
             let q = u.cpus[c];
             let controls = svm_controls(s.mem, vmcb);
+            let lands = s.labels.lands(Root::Npt(controls.ncr3));
             lemma_aux(s);
             assert(s.cpu_ok(c));
             assert(svm_tlb_evicts(p.svm_tlb, q.svm_tlb));
@@ -275,21 +306,26 @@ pub proof fn lemma_svm_entry(
                         s.mem,
                         s.npt_caps,
                         s.labels.tables,
+                        lands,
                         q.svm_tlb,
                         controls.asid,
                     );
                 } else {
+                    assert(s.asid_ok(c, controls.asid, controls.ncr3));
                     lemma_svm_tlb_evicts_ok(
                         s.mem,
                         s.npt_caps,
                         s.labels.tables,
+                        lands,
                         p.svm_tlb,
                         q.svm_tlb,
                         controls.asid,
                     );
                 }
+                assert(entered_ok(u, c));
             }
             lemma_cached_evicts(s, u, c);
+            assert(u.guest_ok(c));
             lemma_one_cpu(s, u, c);
             lemma_tables_kept(
                 s,
@@ -337,23 +373,34 @@ pub proof fn lemma_release(s: State, c: CpuId)
 {
     let t = s.released(c);
     lemma_aux(s);
-    lemma_t1_transfer(s, t);
+    lemma_lands_eq(s.labels, t.labels);
+    assert forall|r: Root| #[trigger] t.labels.roots.contains(r) implies t.root_ok(r) by {
+        assert(s.root_ok(r));
+    }
     assert forall|d: CpuId| #![trigger t.cpu_ok(d)] t.cpus.contains_key(d) implies t.cpu_ok(d) by {
         assert(s.cpu_ok(d));
+        assert(s.cached_ok(d));
+        let p = s.cpus[d];
+        assert forall|asid: u32, ncr3: u64| #[trigger]
+            t.labels.committed.contains((d, asid, ncr3)) implies t.asid_ok(d, asid, ncr3) by {
+            assert(s.asid_ok(d, asid, ncr3));
+        }
     }
     lemma_aux_intro(t);
 }
 
-/// Giving the hardware a region that holds no frame of the tables keeps a safe state safe, though
-/// the region's contents become unknown.
+/// Giving the hardware a region in frames that hv keeps for itself, which holds no frame of the
+/// tables or the filters, keeps a safe state safe, though the region's contents become unknown.
 pub proof fn lemma_give(s: State, t: State, base: PhysAddr, region: Region)
     requires
         s.safe(),
         !s.owned.contains_key(base),
         forall|a: PhysAddr|
-            base <= a < base + region.size ==> !s.labels.tables.contains(
-                #[trigger] frame_number(a),
-            ),
+            base <= a < base + region.size ==> {
+                &&& !s.labels.tables.contains(#[trigger] frame_number(a))
+                &&& !s.labels.filters.contains(frame_number(a))
+                &&& (s.labels.frames)(frame_number(a)) is Hv
+            },
         t == (State { owned: s.owned.insert(base, region), mem: t.mem, ..s }),
         forall|a: PhysAddr| #[trigger] (t.mem)(a) != (s.mem)(a) ==> base <= a < base + region.size,
     ensures
@@ -361,11 +408,12 @@ pub proof fn lemma_give(s: State, t: State, base: PhysAddr, region: Region)
 {
     let u = State { owned: s.owned.insert(base, region), ..s };
     lemma_aux(s);
-    lemma_t1_transfer(s, u);
     assert forall|b: PhysAddr, a: PhysAddr| #[trigger]
-        u.owned.contains_key(b) && b <= a < b + u.owned[b].size implies !u.labels.tables.contains(
-        #[trigger] frame_number(a),
-    ) by {
+        u.owned.contains_key(b) && b <= a < b + u.owned[b].size implies {
+        &&& !u.labels.tables.contains(#[trigger] frame_number(a))
+        &&& !u.labels.filters.contains(frame_number(a))
+        &&& (u.labels.frames)(frame_number(a)) is Hv
+    } by {
         if b != base {
             assert(s.owned.contains_key(b));
         }
@@ -374,6 +422,8 @@ pub proof fn lemma_give(s: State, t: State, base: PhysAddr, region: Region)
         assert(s.cpu_ok(d));
     }
     lemma_aux_intro(u);
+    assert(agree_on(u.mem, t.mem, u.labels.tables));
+    assert(agree_on(u.mem, t.mem, u.labels.filters));
     lemma_mem_transfer(u, t);
 }
 
@@ -406,23 +456,28 @@ proof fn lemma_current_written(s: State, t: State, c: CpuId)
     lemma_host_step(s, t, c);
 }
 
-/// Labeling a page that holds no frame of the tables as one of hv's VMCBs keeps a safe state
-/// safe.
+/// Labeling a page in a frame that hv keeps for itself, which holds no frame of the tables or the
+/// filters, as one of hv's VMCBs keeps a safe state safe.
 pub proof fn lemma_claim(s: State, vmcb: PhysAddr)
     requires
         s.safe(),
         forall|a: PhysAddr|
-            vmcb <= a < vmcb + PAGE ==> !s.labels.tables.contains(#[trigger] frame_number(a)),
+            vmcb <= a < vmcb + PAGE ==> {
+                &&& !s.labels.tables.contains(#[trigger] frame_number(a))
+                &&& !s.labels.filters.contains(frame_number(a))
+                &&& (s.labels.frames)(frame_number(a)) is Hv
+            },
     ensures
         (State { labels: Labels { vmcbs: s.labels.vmcbs.insert(vmcb), ..s.labels }, ..s }).safe(),
 {
     let t = State { labels: Labels { vmcbs: s.labels.vmcbs.insert(vmcb), ..s.labels }, ..s };
     lemma_aux(s);
-    lemma_t1_transfer(s, t);
     assert forall|w: PhysAddr, a: PhysAddr| #[trigger]
-        t.labels.vmcbs.contains(w) && w <= a < w + PAGE implies !t.labels.tables.contains(
-        #[trigger] frame_number(a),
-    ) by {
+        t.labels.vmcbs.contains(w) && w <= a < w + PAGE implies {
+        &&& !t.labels.tables.contains(#[trigger] frame_number(a))
+        &&& !t.labels.filters.contains(frame_number(a))
+        &&& (t.labels.frames)(frame_number(a)) is Hv
+    } by {
         if w != vmcb {
             assert(s.labels.vmcbs.contains(w));
         }
@@ -441,7 +496,6 @@ pub proof fn lemma_unclaim(s: State, vmcb: PhysAddr)
 {
     let t = State { labels: Labels { vmcbs: s.labels.vmcbs.remove(vmcb), ..s.labels }, ..s };
     lemma_aux(s);
-    lemma_t1_transfer(s, t);
     lemma_relabeled(s, t);
 }
 
@@ -458,7 +512,6 @@ pub proof fn lemma_reclaim(s: State, base: PhysAddr)
 {
     let t = State { owned: s.owned.remove(base), vmcss: s.vmcss.remove(base), ..s };
     lemma_aux(s);
-    lemma_t1_transfer(s, t);
     assert forall|c: CpuId| #[trigger] t.cpus.contains_key(c) implies current_ok(t, c) by {
         assert(current_ok(s, c));
     }
@@ -467,77 +520,109 @@ pub proof fn lemma_reclaim(s: State, base: PhysAddr)
         assert(current_ok(s, c));
     }
     assert forall|b: PhysAddr, a: PhysAddr| #[trigger]
-        t.owned.contains_key(b) && b <= a < b + t.owned[b].size implies !t.labels.tables.contains(
-        #[trigger] frame_number(a),
-    ) by {
+        t.owned.contains_key(b) && b <= a < b + t.owned[b].size implies {
+        &&& !t.labels.tables.contains(#[trigger] frame_number(a))
+        &&& !t.labels.filters.contains(frame_number(a))
+        &&& (t.labels.frames)(frame_number(a)) is Hv
+    } by {
         assert(s.owned.contains_key(b));
     }
     lemma_aux_intro(t);
 }
 
-/// Committing processor `c` to a VMRUN with ASID `asid` that flushes nothing (`Labels`) keeps a
-/// safe state safe if what `c` caches under `asid` keeps within the tables' frames.
-pub proof fn lemma_commit(s: State, c: CpuId, asid: u32)
+/// Committing processor `c`, which runs hv, to a VMRUN on nested root `ncr3` with ASID `asid` that
+/// flushes nothing (`Labels`), in place of any commitment that it had, keeps a safe state safe if
+/// what `c` caches under `asid` reaches only frames that the guest of `ncr3` may reach.
+pub proof fn lemma_commit(s: State, c: CpuId, asid: u32, ncr3: u64)
     requires
         s.safe(),
-        s.asid_ok(c, asid),
+        s.hosts(c),
+        s.asid_ok(c, asid, ncr3),
     ensures
         (State {
-            labels: Labels { committed: s.labels.committed.insert((c, asid)), ..s.labels },
+            labels: Labels {
+                committed: s.labels.committed.filter(|t: (CpuId, u32, u64)| t.0 != c).insert(
+                    (c, asid, ncr3),
+                ),
+                ..s.labels
+            },
             ..s
         }).safe(),
 {
     let t = State {
-        labels: Labels { committed: s.labels.committed.insert((c, asid)), ..s.labels },
+        labels: Labels {
+            committed: s.labels.committed.filter(|t: (CpuId, u32, u64)| t.0 != c).insert(
+                (c, asid, ncr3),
+            ),
+            ..s.labels
+        },
         ..s
     };
     lemma_aux(s);
-    lemma_t1_transfer(s, t);
     lemma_relabeled(s, t);
 }
 
-/// Ending processor `c`'s commitment to a VMRUN with ASID `asid` keeps a safe state safe.
-pub proof fn lemma_uncommit(s: State, c: CpuId, asid: u32)
+/// Ending processor `c`'s commitment to a VMRUN that flushes nothing keeps a safe state safe.
+pub proof fn lemma_uncommit(s: State, c: CpuId)
     requires
         s.safe(),
     ensures
         (State {
-            labels: Labels { committed: s.labels.committed.remove((c, asid)), ..s.labels },
+            labels: Labels {
+                committed: s.labels.committed.filter(|t: (CpuId, u32, u64)| t.0 != c),
+                ..s.labels
+            },
             ..s
         }).safe(),
 {
     let t = State {
-        labels: Labels { committed: s.labels.committed.remove((c, asid)), ..s.labels },
+        labels: Labels {
+            committed: s.labels.committed.filter(|t: (CpuId, u32, u64)| t.0 != c),
+            ..s.labels
+        },
         ..s
     };
     lemma_aux(s);
-    lemma_t1_transfer(s, t);
     lemma_relabeled(s, t);
 }
 
-/// A safe state stays safe with labels that differ only in hv's VMCBs, which hold no frame of the
-/// tables, and in the commitments, under each of whose ASIDs the committed processor's mappings
-/// keep within the tables' frames.
+/// A safe state stays safe with labels that differ only in hv's VMCBs, which are in frames that
+/// hv keeps for itself, and hold no frame of the tables or the filters, and in the commitments,
+/// each new one of a processor that runs hv, under whose ASID its mappings reach only frames that
+/// the guest of the committed nested root may reach.
 proof fn lemma_relabeled(s: State, t: State)
     requires
         s.safe(),
-        t.t1(),
         t == (State { labels: t.labels, ..s }),
         t.labels == (Labels { vmcbs: t.labels.vmcbs, committed: t.labels.committed, ..s.labels }),
         t.vmcbs_ok(),
-        forall|c: CpuId, asid: u32| #[trigger]
-            t.labels.committed.contains((c, asid)) && !s.labels.committed.contains((c, asid))
-                ==> t.asid_ok(c, asid),
+        forall|c: CpuId, asid: u32, ncr3: u64| #[trigger]
+            t.labels.committed.contains((c, asid, ncr3)) ==> s.labels.committed.contains(
+                (c, asid, ncr3),
+            ) || (s.hosts(c) && s.asid_ok(c, asid, ncr3)),
     ensures
         t.safe(),
 {
     lemma_aux(s);
+    lemma_lands_eq(s.labels, t.labels);
+    assert forall|r: Root| #[trigger] t.labels.roots.contains(r) implies t.root_ok(r) by {
+        assert(s.root_ok(r));
+    }
     assert forall|c: CpuId| #![trigger t.cpu_ok(c)] t.cpus.contains_key(c) implies t.cpu_ok(c) by {
         assert(s.cpu_ok(c));
-        assert forall|asid: u32| #[trigger]
-            t.labels.committed.contains((c, asid)) implies t.asid_ok(c, asid) by {
-            if s.labels.committed.contains((c, asid)) {
-                assert(s.asid_ok(c, asid));
+        let p = s.cpus[c];
+        if let Activity::SvmGuest { entered: true, controls, .. } = p.activity {
+            assert(s.asid_ok(c, controls.asid, controls.ncr3));
+            assert forall|ncr3: u64| #[trigger]
+                t.labels.committed.contains((c, controls.asid, ncr3)) implies ncr3
+                == controls.ncr3 by {
+                assert(s.labels.committed.contains((c, controls.asid, ncr3)));
+            }
+        }
+        assert forall|asid: u32, ncr3: u64| #[trigger]
+            t.labels.committed.contains((c, asid, ncr3)) implies t.asid_ok(c, asid, ncr3) by {
+            if s.labels.committed.contains((c, asid, ncr3)) {
+                assert(s.asid_ok(c, asid, ncr3));
             }
         }
     }

@@ -15,8 +15,8 @@ use vstd::prelude::Tracked;
 use super::{Access, Regs, access, complete};
 use crate::block::{Block, GuestBits};
 use crate::exits::Handled;
-use crate::filter::{Filter, Maps};
-use crate::fixtures::{KEPT, handle};
+use crate::filter::Filter;
+use crate::fixtures::{KEPT, handle, icr_only};
 use crate::vmcb::Vmcb;
 
 /// A processor with CR4's bits 11:0, 18:16, and 23:20, without KL (19) and LA57 (12).
@@ -231,8 +231,7 @@ fn other_control_registers_exit_and_other_instructions_are_refused() {
 fn block() -> Block {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
-    // SAFETY: the maps are integers too.
-    let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
+    let maps = icr_only();
     // SAFETY: no processor reads the maps.
     let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     let bits = GuestBits {

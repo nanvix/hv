@@ -18,8 +18,8 @@ use vstd::prelude::Tracked;
 use super::{Port, readable_type};
 use crate::block::{Block, GuestBits};
 use crate::cpu::Cpu;
-use crate::filter::{Filter, Maps};
-use crate::fixtures::{KEPT, handle};
+use crate::filter::Filter;
+use crate::fixtures::{KEPT, handle, icr_only};
 use crate::vmcb::Vmcb;
 
 /// What hv fetches for `b`'s guest over `memory`, on a processor with `features`.
@@ -94,8 +94,7 @@ impl Port for Memory {
 /// A block over a VMCB that the test leaks, for the tests' partition, with CS's attributes `cs`
 /// and SS's DPL `cpl`.
 fn block(cs: u64, cpl: u64) -> Block {
-    // SAFETY: the maps are integers, for which zero is a value.
-    let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
+    let maps = icr_only();
     // SAFETY: no processor reads the maps.
     let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     // SAFETY: a VMCB is integers, for which zero is a value.

@@ -10,9 +10,10 @@ use hv_virt::event::Injection;
 use super::*;
 use crate::caps::{PROC2_USER_WAIT, Raw, discover};
 use crate::filter::{Bitmaps, IoBitmaps, MsrBitmap};
-use crate::fixtures::{NESTED, host, region};
+use crate::fixtures::{ICR_ONLY, NESTED, host, region};
 
-/// A block under nested VMX, with a filter that intercepts only the MSRs it doesn't cover.
+/// A block under nested VMX, with a filter that intercepts only the MSRs that it doesn't cover and
+/// writes of the x2APIC ICR.
 pub(super) fn block() -> (Caps, Block) {
     block_of(false)
 }
@@ -22,7 +23,7 @@ fn block_of(child: bool) -> (Caps, Block) {
     let caps = discover(&NESTED).unwrap();
     let bitmaps: &'static Bitmaps = Box::leak(Box::new(Bitmaps {
         io: [0; 1024],
-        msr: [0; 512],
+        msr: ICR_ONLY,
     }));
     // SAFETY: the test never hands the filter or the block to a processor.
     let filter = unsafe { Filter::new(bitmaps, 0x30_0000) };
@@ -54,7 +55,7 @@ fn a_split_filter_points_the_controls_at_both_parts() {
     let io: &'static IoBitmaps = Box::leak(Box::new(IoBitmaps {
         words: [u64::MAX; 1024],
     }));
-    let msr: &'static MsrBitmap = Box::leak(Box::new(MsrBitmap { words: [0; 512] }));
+    let msr: &'static MsrBitmap = Box::leak(Box::new(MsrBitmap { words: ICR_ONLY }));
     // SAFETY: the test never hands the filter or the block to a processor.
     let filter = unsafe { Filter::split(io, 0x50_0000, msr, 0x60_3000) };
     block.set_filter(&filter);

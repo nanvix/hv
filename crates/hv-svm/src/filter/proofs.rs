@@ -2,14 +2,15 @@
 // Licensed under the MIT License.
 
 //! Filling the maps decides each bit, and so each access, as the policy does, but for the accesses
-//! that hv guards: they hold the policy's filter.
+//! that hv guards: they hold the policy's filter. Every filter's MSRPM intercepts the x2APIC ICR's
+//! writes (`lemma_icr_exits`).
 
 use hv_hwspec::bits::bit;
 use hv_virt::filter::spec as virt;
 use vstd::prelude::*;
 
-use super::Kept;
 use super::spec::*;
+use super::{Filter, ICR, Kept};
 
 pub mod lookup;
 
@@ -140,6 +141,17 @@ pub(super) proof fn lemma_msr_decides(msr: Seq<u64>, policy: virt::Filter)
         lemma_msr_bit(m, write);
         assert(bit_set(msr, msr_bit(m, write)) == filled_msr_bit(policy, msr_bit(m, write)));
     }
+}
+
+/// Filter `f`'s MSRPM, as every filter's (`Filter::inv`), intercepts the x2APIC ICR's writes with
+/// bit 33 of the word that holds their bit (`Filter::icr_word`).
+pub proof fn lemma_icr_exits(f: Filter)
+    requires
+        f.inv(),
+    ensures
+        bit(f.icr_word(), 33),
+{
+    assert(msr_bit(ICR, true) == 0x1061);
 }
 
 /// A filled IOPM makes every access that wraps past port FFFFh exit.

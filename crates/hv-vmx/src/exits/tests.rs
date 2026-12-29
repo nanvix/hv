@@ -11,14 +11,15 @@ use hv_virt::guest::{Owned, Reg};
 use super::*;
 use crate::caps::discover;
 use crate::filter::{Bitmaps, Filter};
-use crate::fixtures::{NESTED, host, region};
+use crate::fixtures::{ICR_ONLY, NESTED, host, region};
 
-/// A block under nested VMX whose filter intercepts COM1's data port and no covered MSR.
+/// A block under nested VMX whose filter intercepts COM1's data port and, of the covered MSRs,
+/// only writes of the x2APIC ICR.
 fn block() -> Block {
     let caps = discover(&NESTED).unwrap();
     let mut bitmaps = Box::new(Bitmaps {
         io: [0; 1024],
-        msr: [0; 512],
+        msr: ICR_ONLY,
     });
     bitmaps.io[0x3f8 / 64] = 1 << (0x3f8 % 64);
     let bitmaps: &'static Bitmaps = Box::leak(bitmaps);

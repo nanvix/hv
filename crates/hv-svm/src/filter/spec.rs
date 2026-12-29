@@ -9,7 +9,7 @@ use hv_hwspec::bits::bit;
 use hv_virt::filter::spec as virt;
 use vstd::prelude::*;
 
-use super::{DEBUGCTL, EFER, EferExits, Filter, Kept};
+use super::{DEBUGCTL, EFER, EferExits, Filter, ICR, Kept};
 
 verus! {
 
@@ -48,6 +48,13 @@ impl Filter {
     /// processor's.
     pub open(crate) spec fn msr_in_memory(&self, pm: PhysMem) -> bool {
         self.inv() && holds(pm, self.msr_pa(), self.msr@)
+    }
+
+    /// The word of the filter's MSRPM that holds the bit for the x2APIC ICR's writes, which is bit
+    /// 33 of word 41h (`msr_bit`), 208h bytes into the map, where hv-intrinsics' `vmrun_guest`
+    /// reads it (`svm_icr_word`). The filter's MSRPM sets that bit (`proofs::lemma_icr_exits`).
+    pub open(crate) spec fn icr_word(&self) -> u64 {
+        self.msr@[0x41]
     }
 }
 
@@ -197,6 +204,13 @@ pub open spec fn msr_decides(msr: Seq<u64>, policy: virt::Filter) -> bool {
 pub open spec fn guarded(msr: Seq<u64>) -> bool {
     forall|m: u32, write: bool|
         keeps(m, write) || (mapped(m) && !covered(m)) ==> #[trigger] bit_set(msr, msr_bit(m, write))
+}
+
+/// MSRPM `msr` intercepts the x2APIC ICR's writes (`ICR`), as every filter's does
+/// (`Filter::inv`). A policy decides them, so a map filled from a policy that has them exit does
+/// (`Maps::fill`).
+pub open spec fn icr_exits(msr: Seq<u64>) -> bool {
+    bit_set(msr, msr_bit(ICR, true))
 }
 
 /// The filter that the SVM backend builds from a policy whose view is `policy`: the policy's

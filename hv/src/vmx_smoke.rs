@@ -6,10 +6,11 @@
 //! VMCALL (VMRESUME). It runs it twice: from a VMCS shadow of its own (`hv_vmx::run`), and then
 //! through hv-virt's `ControlBlock` and `Processor`, as hv's generic code does. The CPUs share the
 //! guest's code page, an EPT that maps only that page, at a low guest-physical address, and I/O and
-//! MSR bitmaps that intercept nothing, all in hv's image, and each CPU has a VMCS region of its
-//! own, with the host state that the CPU took as it entered VMX operation. The bootstrap processor
-//! builds the shared pages and runs the guest itself, on hv's page tables, before it starts the
-//! APs, which run the guest as they start, one at a time.
+//! MSR bitmaps that intercept nothing but writes of the x2APIC ICR, which every filter must
+//! intercept, all in hv's image, and each CPU has a VMCS region of its own, with the host state
+//! that the CPU took as it entered VMX operation. The bootstrap processor builds the shared pages
+//! and runs the guest itself, on hv's page tables, before it starts the APs, which run the guest
+//! as they start, one at a time.
 //!
 //! Each CPU also checks that an exit leaves hv without the guest's IA32_DEBUGCTL (`run_debugctl`),
 //! and that hv switches the soft registers between the root and a child: a child's guest gets the
@@ -20,6 +21,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::msr;
 use hv_intrinsics::vmx::Switch;
+use hv_smp::x2apic::ICR_MSR;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::exit::Exit as VirtExit;
@@ -52,7 +54,8 @@ const CODE: usize = 4;
 
 static mut PAGES: [Page; 5] = [const { Page([0; 512]) }; 5];
 
-/// The I/O and MSR bitmaps that the CPUs share, which intercept nothing.
+/// The I/O and MSR bitmaps that the CPUs share, which intercept nothing but writes of the x2APIC
+/// ICR (`Native`).
 static mut BITMAPS: Bitmaps = Bitmaps {
     io: [0; 1024],
     msr: [0; 512],
@@ -124,16 +127,18 @@ fn bitmaps() -> u64 {
 fn filter() -> Filter {
     let filters = &raw const BITMAPS;
     // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
-    // hv's image, at `bitmaps()`.
+    // hv's image, at `bitmaps()`. `build` filled them with `Native`, which makes the guest's writes
+    // of the x2APIC ICR exit, as `Filter::new` requires, and the CPUs call this only once it has.
     unsafe { Filter::new(&*filters, bitmaps()) }
 }
 
-/// A filter policy that intercepts no MSR and no port.
+/// A filter policy that intercepts no port, and no MSR access but writes of the x2APIC ICR, which
+/// every filter must intercept (`Filter::new`, T5).
 struct Native;
 
 impl FilterPolicy for Native {
-    fn msr_exits(&self, _msr: u32, _write: bool) -> bool {
-        false
+    fn msr_exits(&self, msr: u32, write: bool) -> bool {
+        write && msr == ICR_MSR
     }
 
     fn port_exits(&self, _port: u16) -> bool {
@@ -142,9 +147,10 @@ impl FilterPolicy for Native {
 }
 
 /// Builds the guest's code page and its EPT: a 4-level walk that maps guest-physical `CODE_GPA` to
-/// the code page, readable, writable, executable, and write-back. The bitmaps intercept nothing,
-/// so nothing that the guest does exits but its CPUID and its VMCALL. The bootstrap processor
-/// calls this once, after `vmx::locate` and before it starts the APs.
+/// the code page, readable, writable, executable, and write-back. The bitmaps intercept nothing
+/// but writes of the x2APIC ICR, which the guest doesn't make, so nothing that the guest does exits
+/// but its CPUID and its VMCALL. The bootstrap processor calls this once, after `vmx::locate` and
+/// before it starts the APs.
 pub fn build() {
     let code = page(CODE);
     let entries = [
@@ -472,12 +478,17 @@ fn enter(index: u32, vmx: &mut Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
     let host = vmx.mitigations().spec_ctrl;
     let guest = host.map_or(0, guest_spec_ctrl);
     let mut switch = vmx.switch(true, guest);
-    // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT maps only the
-    // guest's code page. Its bitmaps intercept nothing, which is safe only because the guest's
-    // code is hv's own and runs nothing but CPUID, VMCALL, and an RDMSR of IA32_DEBUGCTL, which
-    // reads without side effects. There's no gate, and the CPU supports the mitigations that `run`
-    // turned on and the guest's IA32_SPEC_CTRL. No child ran on this CPU yet, so a fresh
-    // soft-register switch describes it: its soft registers are the root's.
+    // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT is none of hv's
+    // children's, since hv labels as children's only the tables of its children's VPs, and maps
+    // only the guest's code page, which hv labels as a page that it doesn't keep for itself, so
+    // that the guest may reach it (`Labels::allowed`). Its bitmaps intercept nothing but writes of
+    // the x2APIC ICR, which is safe only because the guest's code is hv's own and runs nothing but
+    // CPUID, VMCALL, and an RDMSR of IA32_DEBUGCTL, which reads without side effects. Its controls
+    // are `vmcs::controls`' for `run_vmcs`'s choice, so they make NMIs exit (`PIN_ALWAYS`) and name
+    // `filter()`'s bitmaps, at `bitmaps()`, as `run_shadow` requires. There's no gate, and the CPU
+    // supports the mitigations that `run` turned on and the guest's IA32_SPEC_CTRL. No child ran on
+    // this CPU yet, so a fresh soft-register switch describes it: its soft registers are the
+    // root's.
     match unsafe {
         vmx.run_shadow(
             vmcs,
@@ -526,9 +537,9 @@ fn enter(index: u32, vmx: &mut Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
 
 /// Runs the trivial guest on the CPU with index `index`, `vmx`, through hv-virt, as hv's generic
 /// code does: a block on the CPU's VMCS region for the root, `root`, whose VMCS is active nowhere,
-/// and which `load` clears first, with the shared EPT, a filter that intercepts nothing, and the
-/// intercepts that the CPU forces plus NMIs. The CPU checks the block before each entry. Returns
-/// the region, whose VMCS is active nowhere again.
+/// and which `load` clears first, with the shared EPT, a filter that intercepts nothing but writes
+/// of the x2APIC ICR, and the intercepts that the CPU forces plus NMIs. The CPU checks the block
+/// before each entry. Returns the region, whose VMCS is active nowhere again.
 fn run_virt(index: u32, vmx: &mut Cpu, root: VmcsRegion) -> VmcsRegion {
     let filter = filter();
     let (host, _) = vmx.host();

@@ -51,12 +51,17 @@ const SPEC_CTRL_VIRT: u32 = 1 << 20;
 /// # Safety
 ///
 /// Only the call to `root::share` that claimed what the root's vCPUs share calls this, once, before
-/// it publishes the filter.
+/// it publishes the filter, with the root's policy, which has the root's writes of the x2APIC ICR
+/// exit.
 pub(crate) unsafe fn filter<P: FilterPolicy>(policy: &P) -> Filter {
     let maps = &raw mut MAPS;
     // SAFETY: as the caller guarantees, no CPU reads the maps before the filter is published, and
     // they never change afterwards. They're 4-KByte aligned in hv's image, at the physical address
-    // that BootInfo's image location gives, as `Filter::new` requires.
+    // that BootInfo's image location gives, as `Filter::new` requires. `policy`, the root's, has
+    // the root's writes of the x2APIC ICR exit (hv-partition's `root::msr`, whose table sends them
+    // to hv, `Icr`), so the filled MSRPM intercepts them (`Maps::fill`), as `Filter::new` requires
+    // too. Trusted premise (`Filter::new`): hv labels the MSRPM's frames as frames of its guests'
+    // filters.
     unsafe {
         let efer = (*maps).fill(policy);
         Filter::new(&*maps, vmx::physical(maps as u64), efer)
@@ -72,7 +77,9 @@ pub(crate) unsafe fn filter<P: FilterPolicy>(policy: &P) -> Filter {
 /// T3's SVM intercepts come from `Block::new` and the filter: every VMCB intercepts physical
 /// INITs, VMMCALL, the other SVM instructions, and INVLPGB where the CPU has it (hv-svm's
 /// `intercepts`, `ALWAYS3` and `ALWAYS4`), and the MSRPM IA32_EFER and C001_0000h to C001_1FFFh
-/// whatever the root's policy says (`Maps::fill`).
+/// whatever the root's policy says (`Maps::fill`). T5's are the NMI intercept, and the MSRPM's
+/// intercept of the root's writes of the x2APIC ICR, which the root's policy has exit (`filter`).
+/// The root's NPT is no child's, so the block isn't one either.
 pub(crate) fn block(index: usize, runner: &mut Runner<Wiring>, record: &Record<Filter>) -> Block {
     let vmcbs = &raw mut VMCBS;
     // SAFETY: only this CPU uses its VMCB page, which no block used before this one.

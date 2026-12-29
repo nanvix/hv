@@ -37,7 +37,7 @@ use crate::block::run::regs::{
     adjusts, fault_of, keeps_debugctl, ran_debugctl, ran_last, ran_on_own, ran_once, run_of,
     settles,
 };
-use crate::block::run::spec::{adjusted_kept, beside_kept, formed, owned_kept, same};
+use crate::block::run::spec::{adjusted_kept, beside_kept, formed, intr_exits, owned_kept, same};
 use crate::block::run_msrs::spec::debugctl_taken;
 use crate::cpu::Vmrun;
 use crate::fetch::Port;
@@ -349,6 +349,7 @@ pub(super) proof fn lemma_enterable<H>(
         r.spec_valid(&b),
         b.canonical(),
         b.guest().intercepts.nmi,
+        intr_exits(b.placement().child, b.guest().intercepts),
         b.guest().nested_root == b0.guest().nested_root,
         b.guest().filter == b0.guest().filter,
         ran(b0.guest(), Guest { injection: None, ..b.guest() }),

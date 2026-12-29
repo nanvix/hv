@@ -22,6 +22,8 @@ use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::hardware::SvmControls;
+#[cfg(verus_only)]
+use hv_intrinsics::hardware::machine::svm_interrupts_ready;
 use hv_intrinsics::hardware::machine::{Claim, Core, Receipt};
 #[cfg(verus_only)]
 use hv_intrinsics::hardware::{PAGE, Purpose, physical};
@@ -445,20 +447,25 @@ impl Cpu {
     /// Runs the guest of the VMCB at physical address `vmcb`, one of hv's VMCBs as `claim` says,
     /// whose controls are `controls`, through the trampoline (`Core::vmrun_guest`), with the
     /// processor's host save area, and hv's state loaded back from its host VMCB after the exit.
-    /// Only the files that docs/TRUSTED.md lists may use its name ("Restricted names"): hv's run
-    /// path (`Block::run_raw`), which adds the guest's run to the processor's runs itself, and
-    /// hv's SVM guest test.
+    /// The controls make the guest's NMIs and its writes of the x2APIC ICR exit, and its physical
+    /// interrupts too if it's one of hv's children (`svm_interrupts_ready`). Only the files that
+    /// docs/TRUSTED.md lists may use its name ("Restricted names"): hv's run path
+    /// (`Block::run_raw`), which adds the guest's run to the processor's runs itself, and hv's SVM
+    /// guest test.
     ///
     /// # Safety
     ///
     /// As for `Core::vmrun_guest`: the VMCB's controls are `controls`; hv keeps the tables at their
     /// nested root as one of its guests'; unless the TLB control is 01h, what the processor caches
-    /// under the ASID came from walks of those tables since it last flushed them; and
-    /// `hardware::vmrun_guest`'s conditions hold, but for VM_HSAVE_PA and the host VMCB, which this
-    /// `Cpu` keeps. This processor runs it, so VM_HSAVE_PA holds its host save area's address
-    /// (`enable`), and its host VMCB holds hv's state as `save_host` stored it on this processor,
-    /// which nothing else writes.
-    #[allow(clippy::too_many_arguments, reason = "VMRUN's operands, and the claim and controls")]
+    /// under the ASID came from walks of those tables since it last flushed them; as VMRUN reads
+    /// the VMCB, `child` holds if that root is one of hv's children's, and the word of its MSR
+    /// permission map that holds the bit for the guest's writes of the x2APIC ICR holds `icr`, in
+    /// a frame of hv's guests' filters (`State::svm_vouched`); and `hardware::vmrun_guest`'s
+    /// conditions hold, but for VM_HSAVE_PA and the host VMCB, which this `Cpu` keeps. This
+    /// processor runs it, so VM_HSAVE_PA holds its host save area's address (`enable`), and its
+    /// host VMCB holds hv's state as `save_host` stored it on this processor, which nothing else
+    /// writes.
+    #[allow(clippy::too_many_arguments, reason = "VMRUN's operands, and the claim and ghosts")]
     pub unsafe fn vmrun_guest(
         &mut self,
         gprs: &mut Gprs,
@@ -468,11 +475,14 @@ impl Cpu {
         kick: Option<&Kick<'_>>,
         Tracked(claim): Tracked<&Claim>,
         Ghost(controls): Ghost<SvmControls>,
+        Ghost(child): Ghost<bool>,
+        Ghost(icr): Ghost<u64>,
     ) -> (e: Entry)
         requires
             claim.vmcb() == vmcb,
             controls.nested,
             controls.asid != 0,
+            svm_interrupts_ready(controls, child, icr),
         ensures
             final(self).ran_since(old(self)),
             final(self).spec_runs() == old(self).spec_runs(),
@@ -496,6 +506,8 @@ impl Cpu {
                 Tracked(claim),
                 Ghost(controls),
                 Tracked(self.hsave_receipt.borrow()),
+                Ghost(child),
+                Ghost(icr),
             )
         }
     }

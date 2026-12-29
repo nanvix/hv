@@ -2,17 +2,18 @@
 // Licensed under the MIT License.
 
 //! hv's hold on the hardware: the token ([`Hardware`]) in an atomic invariant that keeps
-//! `State::safe`, and so T1, at every boundary of a VM instruction, and the ghost fragments that
-//! tell each processor what it may count on between its instructions.
+//! `State::safe`, and so the isolation theorems that `State::inv` names, at every boundary of a
+//! VM instruction, and the ghost fragments that tell each processor what it may count on between
+//! its instructions.
 //!
 //! [`start`] boots the hardware and makes the invariant. It returns the bootstrap processor's
 //! [`Core`] and the other processors' ([`Aps`]). A processor executes the VM instructions that
 //! change what it counts on through its `Core`, whose methods open the invariant around the
-//! instruction's wrapper, prove that T1 holds and that the instruction keeps it, and keep the
-//! fields that the processor wrote to its current VMCS since it loaded it (`Core::written`). A
-//! [`Handle`] reaches the invariant without a `Core`: for the instructions that change nothing
-//! that a processor counts on, for giving the hardware memory and taking it back, and for
-//! claiming VMCBs and ending the claims.
+//! instruction's wrapper, prove that `State::inv` holds and that the instruction keeps it, and
+//! keep the fields that the processor wrote to its current VMCS since it loaded it
+//! (`Core::written`). A [`Handle`] reaches the invariant without a `Core`: for the instructions
+//! that change nothing that a processor counts on, for giving the hardware memory and taking it
+//! back, and for claiming VMCBs and ending the claims.
 //!
 //! The hardware owns the regions that hv gives it ([`Handle::give`]), and each one's [`Receipt`]
 //! says so, and where it may be active as a VMCS; hv takes back a VMCS's region that's active
@@ -48,6 +49,8 @@ use crate::vmx::{
 use crate::vmx::{gave, invept_ran, invvpid_ran, wrote};
 #[cfg(verus_only)]
 use hv_hwspec::addr::frame_number;
+#[cfg(verus_only)]
+use hv_hwspec::bits::bit;
 #[cfg(verus_only)]
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled};
 #[cfg(verus_only)]
@@ -152,6 +155,26 @@ pub open spec fn entry_ready(w: Map<u32, u64>) -> bool {
     &&& controls_modeled(written_controls(w))
 }
 
+/// Whether the controls in fields `w` make a VMX guest's NMIs exit, and its physical interrupts
+/// too if it's one of hv's children (`child`), and, with MSR bitmaps whose word for the guest's
+/// writes of the x2APIC ICR holds `icr`, make those writes exit, as T5 wants.
+pub open spec fn interrupts_ready(w: Map<u32, u64>, child: bool, icr: u64) -> bool {
+    let controls = written_controls(w);
+    &&& controls.nmi_exiting()
+    &&& child ==> controls.external_interrupt_exiting()
+    &&& controls.msr_bitmaps() ==> bit(icr, 48)
+}
+
+/// Whether SVM controls `controls` make the guest's NMIs exit, and its physical interrupts too if
+/// it's one of hv's children (`child`), and, with an MSR permission map whose word for the guest's
+/// writes of the x2APIC ICR holds `icr`, make those writes exit, as T5 wants.
+pub open spec fn svm_interrupts_ready(controls: SvmControls, child: bool, icr: u64) -> bool {
+    &&& controls.nmi
+    &&& child ==> controls.intr
+    &&& controls.msr_prot
+    &&& bit(icr, 33)
+}
+
 /// Whether each processor's current VMCS holds the fields in `ws` that hv wrote to it
 /// (`written_ok`).
 pub open spec fn writtens_ok(s: State, ws: Map<CpuId, Map<u32, u64>>) -> bool {
@@ -228,8 +251,26 @@ impl Machine {
         proofs::lemma_env_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
     }
 
-    /// Ends processor `c`'s leases, but that of the root of the guest that it runs, if it runs
-    /// one, and leases it root `r`, for the guest that it's about to enter.
+    /// Catches the token up with the hardware on processor `c`, which runs hv as it takes this
+    /// step (`Hardware::sync_on`).
+    proof fn sync_on(tracked &mut self, c: CpuId)
+        requires
+            old(self).ok(ids()),
+        ensures
+            final(self).ok(ids()),
+            old(self).hw@.env_keeps(final(self).hw@),
+            final(self).hw@.hosts(c),
+            final(self).cpus == old(self).cpus,
+            final(self).regions == old(self).regions,
+            final(self).claims == old(self).claims,
+    {
+        let ghost s = self.hw@;
+        self.hw.sync_on(c);
+        proofs::lemma_env_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
+    }
+
+    /// Ends the leases of processor `c`, which runs hv, and leases it root `r`, for the guest that
+    /// it's about to enter.
     proof fn lease(tracked &mut self, r: Root, c: CpuId)
         requires
             old(self).ok(ids()),
@@ -240,48 +281,56 @@ impl Machine {
             final(self).regions == old(self).regions,
             final(self).claims == old(self).claims,
     {
-        self.sync();
+        self.sync_on(c);
         let ghost s = self.hw@;
         self.hw.release(c);
         proofs::lemma_relabel_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
+        assert(s.guest_root(c) is None);
         let ghost s = self.hw@;
         self.hw.lease(r, c);
         proofs::lemma_relabel_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
     }
 
-    /// Commits processor `c` to a VMRUN with ASID `asid` that flushes nothing, as what it caches
-    /// under `asid` keeps within the frames of hv's guests' tables (`Hardware::stands`,
+    /// Commits processor `c`, which runs hv, to a VMRUN on nested root `ncr3` with ASID `asid` that
+    /// flushes nothing, in place of any commitment that it had, as what it caches under `asid`
+    /// reaches only frames that the guest of `ncr3` may reach (`Hardware::stands`,
     /// `Hardware::commit`).
-    proof fn commit(tracked &mut self, c: CpuId, asid: u32)
+    proof fn commit(tracked &mut self, c: CpuId, asid: u32, ncr3: u64)
         requires
             old(self).ok(ids()),
         ensures
             final(self).ok(ids()),
-            final(self).hw@.labels.committed.contains((c, asid)),
+            final(self).hw@.labels.committed.contains((c, asid, ncr3)),
+            forall|n: u64| #[trigger]
+                final(self).hw@.labels.committed.contains((c, asid, n)) ==> n == ncr3,
             final(self).hw@.labels.leased == old(self).hw@.labels.leased,
             final(self).cpus == old(self).cpus,
             final(self).regions == old(self).regions,
             final(self).claims == old(self).claims,
     {
-        self.sync();
+        self.sync_on(c);
         let ghost s = self.hw@;
-        self.hw.stands(c, asid);
-        self.hw.commit(c, asid);
+        self.hw.stands(c, asid, ncr3);
+        self.hw.commit(c, asid, ncr3);
         proofs::lemma_relabel_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
     }
 
-    /// Ends processor `c`'s commitment to a VMRUN with ASID `asid` (`Hardware::uncommit`).
-    proof fn uncommit(tracked &mut self, c: CpuId, asid: u32)
+    /// Ends processor `c`'s commitment to a VMRUN that flushes nothing, if it has one
+    /// (`Hardware::uncommit`).
+    proof fn uncommit(tracked &mut self, c: CpuId)
         requires
             old(self).ok(ids()),
         ensures
             final(self).ok(ids()),
+            forall|asid: u32, n: u64|
+                !#[trigger] final(self).hw@.labels.committed.contains((c, asid, n)),
+            final(self).hw@.labels.leased == old(self).hw@.labels.leased,
             final(self).cpus == old(self).cpus,
             final(self).regions == old(self).regions,
             final(self).claims == old(self).claims,
     {
         let ghost s = self.hw@;
-        self.hw.uncommit(c, asid);
+        self.hw.uncommit(c);
         proofs::lemma_relabel_holds(s, self.hw@, self.cpus@, self.regions@, self.claims@);
     }
 }
@@ -526,10 +575,12 @@ impl Handle {
                 let s = m.hw@;
                 let rs = m.regions@;
                 let region = Region { purpose, size };
-                m.hw.avoids_tables(&perm);
-                assert forall|a: PhysAddr| base <= a < base + size implies !s.labels.tables.contains(
-                    #[trigger] frame_number(a),
-                ) by {
+                m.hw.hv_owned(&perm);
+                assert forall|a: PhysAddr| base <= a < base + size implies {
+                    &&& !s.labels.tables.contains(#[trigger] frame_number(a))
+                    &&& !s.labels.filters.contains(frame_number(a))
+                    &&& (s.labels.frames)(frame_number(a)) is Hv
+                } by {
                     assert(perm.dom().contains(a as int));
                 }
                 m.hw.give(base, region, perm);
@@ -588,9 +639,10 @@ impl Handle {
     /// Labels the page at physical address `vmcb` as one of hv's VMCBs (`Labels`), and returns
     /// the claim.
     ///
-    /// Trusted: hv holds the page for a VMCB that isn't claimed already, and the page holds no
-    /// frame of hv's guests' tables (`Hardware::unclaimed`; docs/TRUSTED.md, "hv's steps without
-    /// the hardware's token"). hv's steps keep it so until the claim ends (`unclaim`).
+    /// Trusted: hv holds the page for a VMCB that isn't claimed already, in memory that it keeps
+    /// for itself, and the page holds no frame of hv's guests' tables or filters
+    /// (`Hardware::unclaimed`; docs/TRUSTED.md, "hv's steps without the hardware's token"). hv's
+    /// steps keep it so until the claim ends (`unclaim`).
     pub fn claim(&self, Ghost(vmcb): Ghost<PhysAddr>) -> (claim: Tracked<Claim>)
         ensures
             claim@.vmcb() == vmcb,
@@ -1013,19 +1065,25 @@ impl Core {
 
     /// Launches the guest of the current VMCS, whose controls the processor wrote (`entry_ready`),
     /// on the EPT that they name, which it leases until its next VM entry (`hardware::vmlaunch`).
+    /// The controls make the guest's NMIs and its writes of the x2APIC ICR exit, and its physical
+    /// interrupts too if it's one of hv's children (`interrupts_ready`).
     ///
     /// # Safety
     ///
-    /// As for `hardware::vmlaunch`. hv keeps the EPT that the current VMCS names as one of its
-    /// guests' tables (docs/TRUSTED.md, "hv's steps without the hardware's token").
+    /// As for `hardware::vmlaunch`, which takes `child` and `icr`. hv keeps the EPT that the
+    /// current VMCS names as one of its guests' tables (docs/TRUSTED.md, "hv's steps without the
+    /// hardware's token").
     pub unsafe fn vmlaunch(
         &mut self,
         gprs: &mut VmxGprs,
         gate: Option<&AtomicU32>,
         switch: &mut VmxSwitch,
+        Ghost(child): Ghost<bool>,
+        Ghost(icr): Ghost<u64>,
     ) -> (r: Result<VmxEntry, VmFail>)
         requires
             entry_ready(old(self).written()),
+            interrupts_ready(old(self).written(), child, icr),
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).written() == entered(old(self).written(), r),
@@ -1047,14 +1105,25 @@ impl Core {
             let ghost cs = m.claims@;
             proof {
                 assert forall|post: State, r: Result<VmxEntry, VmFail>|
-                    #[trigger] s.vm_entry_after(post, c, false, r) implies post.inv() by {
-                    proofs::lemma_vm_entry_after(s, post, c, false, r, ws, rs, cs);
+                    #![trigger s.vm_entry_after(post, c, false, child, icr, r)]
+                    s.vm_entry_after(post, c, false, child, icr, r) implies post.inv() by {
+                    proofs::lemma_vm_entry_after(s, post, c, false, child, icr, r, ws, rs, cs);
                 }
             }
             // SAFETY: the caller's.
-            r = unsafe { super::vmlaunch(gprs, gate, switch, Tracked(&mut m.hw), Ghost(c)) };
+            r = unsafe {
+                super::vmlaunch(
+                    gprs,
+                    gate,
+                    switch,
+                    Tracked(&mut m.hw),
+                    Ghost(c),
+                    Ghost(child),
+                    Ghost(icr),
+                )
+            };
             proof {
-                proofs::lemma_vm_entry_after(s, m.hw@, c, false, r, ws, rs, cs);
+                proofs::lemma_vm_entry_after(s, m.hw@, c, false, child, icr, r, ws, rs, cs);
                 let w = entered(ws[c], r);
                 self.token.borrow_mut().update(&mut m.cpus, w);
                 assert(m.cpus@ =~= ws.insert(c, w));
@@ -1073,9 +1142,12 @@ impl Core {
         gprs: &mut VmxGprs,
         gate: Option<&AtomicU32>,
         switch: &mut VmxSwitch,
+        Ghost(child): Ghost<bool>,
+        Ghost(icr): Ghost<u64>,
     ) -> (r: Result<VmxEntry, VmFail>)
         requires
             entry_ready(old(self).written()),
+            interrupts_ready(old(self).written(), child, icr),
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).written() == entered(old(self).written(), r),
@@ -1097,14 +1169,25 @@ impl Core {
             let ghost cs = m.claims@;
             proof {
                 assert forall|post: State, r: Result<VmxEntry, VmFail>|
-                    #[trigger] s.vm_entry_after(post, c, true, r) implies post.inv() by {
-                    proofs::lemma_vm_entry_after(s, post, c, true, r, ws, rs, cs);
+                    #![trigger s.vm_entry_after(post, c, true, child, icr, r)]
+                    s.vm_entry_after(post, c, true, child, icr, r) implies post.inv() by {
+                    proofs::lemma_vm_entry_after(s, post, c, true, child, icr, r, ws, rs, cs);
                 }
             }
             // SAFETY: the caller's.
-            r = unsafe { super::vmresume(gprs, gate, switch, Tracked(&mut m.hw), Ghost(c)) };
+            r = unsafe {
+                super::vmresume(
+                    gprs,
+                    gate,
+                    switch,
+                    Tracked(&mut m.hw),
+                    Ghost(c),
+                    Ghost(child),
+                    Ghost(icr),
+                )
+            };
             proof {
-                proofs::lemma_vm_entry_after(s, m.hw@, c, true, r, ws, rs, cs);
+                proofs::lemma_vm_entry_after(s, m.hw@, c, true, child, icr, r, ws, rs, cs);
                 let w = entered(ws[c], r);
                 self.token.borrow_mut().update(&mut m.cpus, w);
                 assert(m.cpus@ =~= ws.insert(c, w));
@@ -1159,19 +1242,21 @@ impl Core {
 
     /// Runs the guest of the VMCB at physical address `vmcb`, one of hv's VMCBs as `claim` says,
     /// whose controls are `controls`: nested paging, on a table that the processor leases until
-    /// its next VMRUN, and an ASID other than 0. A TLB control other than 01h, which flushes every
-    /// ASID's mappings, commits the processor to the ASID for the VMRUN (`Hardware::stands`). The
-    /// processor's host save area is at the base of `hsave`, which the hardware owns for one
-    /// (`hardware::vmrun_guest`).
+    /// its next VMRUN, and an ASID other than 0, and they make the guest's NMIs and its writes of
+    /// the x2APIC ICR exit, and its physical interrupts too if it's one of hv's children
+    /// (`svm_interrupts_ready`). A TLB control other than 01h, which flushes every ASID's mappings,
+    /// commits the processor to the VMRUN (`Hardware::stands`). The processor's host save area is
+    /// at the base of `hsave`, which the hardware owns for one (`hardware::vmrun_guest`).
     ///
     /// # Safety
     ///
-    /// As for `hardware::vmrun_guest`. The VMCB's controls are `controls`, and the processor's
-    /// VM_HSAVE_PA is `hsave`'s base, as that wrapper takes them: the value that `set_host_save`
-    /// wrote there on this processor, which nothing has changed since. hv keeps the tables at
-    /// `controls.ncr3` as one of its guests', and, unless the TLB control is 01h, what the
-    /// processor caches under the ASID came from walks of those tables since it last flushed them
-    /// (docs/TRUSTED.md, "hv's steps without the hardware's token", and `Hardware::stands`'s row).
+    /// As for `hardware::vmrun_guest`, which takes `child` and `icr`. The VMCB's controls are
+    /// `controls`, and the processor's VM_HSAVE_PA is `hsave`'s base, as that wrapper takes them:
+    /// the value that `set_host_save` wrote there on this processor, which nothing has changed
+    /// since. hv keeps the tables at `controls.ncr3` as one of its guests', and, unless the TLB
+    /// control is 01h, what the processor caches under the ASID came from walks of those tables
+    /// since it last flushed them (docs/TRUSTED.md, "hv's steps without the hardware's token", and
+    /// `Hardware::stands`'s row).
     #[allow(clippy::too_many_arguments, reason = "VMRUN's operands, and the claim and ghosts")]
     pub unsafe fn vmrun_guest(
         &mut self,
@@ -1184,11 +1269,14 @@ impl Core {
         Tracked(claim): Tracked<&Claim>,
         Ghost(controls): Ghost<SvmControls>,
         Tracked(hsave): Tracked<&Receipt>,
+        Ghost(child): Ghost<bool>,
+        Ghost(icr): Ghost<u64>,
     ) -> (r: SvmEntry)
         requires
             claim.vmcb() == vmcb,
             controls.nested,
             controls.asid != 0,
+            svm_interrupts_ready(controls, child, icr),
             hsave.region().purpose == Purpose::HostSave,
             hsave.region().size >= PAGE,
         ensures
@@ -1211,7 +1299,9 @@ impl Core {
                 hsave.pt.agree(&m.regions);
                 m.lease(Root::Npt(controls.ncr3), c);
                 if controls.tlb_control != 1 {
-                    m.commit(c, controls.asid);
+                    m.commit(c, controls.asid, controls.ncr3);
+                } else {
+                    m.uncommit(c);
                 }
             }
             let ghost s = m.hw@;
@@ -1220,8 +1310,17 @@ impl Core {
             let ghost cs = m.claims@;
             proof {
                 assert forall|post: State, r: SvmEntry|
-                    #[trigger] s.svm_entry_after(post, c, vmcb, host, controls, hsave_pa, r)
-                    implies post.inv() by {
+                    #[trigger] s.svm_entry_after(
+                        post,
+                        c,
+                        vmcb,
+                        host,
+                        controls,
+                        hsave_pa,
+                        child,
+                        icr,
+                        r,
+                    ) implies post.inv() by {
                     proofs::lemma_svm_entry_after(
                         s,
                         post,
@@ -1230,6 +1329,8 @@ impl Core {
                         host,
                         controls,
                         hsave_pa,
+                        child,
+                        icr,
                         r,
                         ws,
                         rs,
@@ -1250,6 +1351,8 @@ impl Core {
                     Ghost(c),
                     Ghost(controls),
                     Ghost(hsave_pa),
+                    Ghost(child),
+                    Ghost(icr),
                 )
             };
             proof {
@@ -1261,6 +1364,8 @@ impl Core {
                     host,
                     controls,
                     hsave_pa,
+                    child,
+                    icr,
                     r,
                     ws,
                     rs,
@@ -1268,9 +1373,7 @@ impl Core {
                 );
                 self.token.borrow_mut().update(&mut m.cpus, Map::empty());
                 assert(m.cpus@ =~= ws.insert(c, Map::empty()));
-                if controls.tlb_control != 1 {
-                    m.uncommit(c, controls.asid);
-                }
+                m.uncommit(c);
             }
         });
         r

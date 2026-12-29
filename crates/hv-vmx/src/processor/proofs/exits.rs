@@ -26,6 +26,7 @@ use crate::cpu::Cpu;
 use crate::filter::Filter;
 use crate::filter::proofs::lookup::{lemma_filter, lemma_msr_filter};
 use crate::run::soft_spec::writes_exit;
+use crate::run::spec::interrupts_exit;
 use crate::view::spec as view;
 
 verus! {
@@ -198,6 +199,24 @@ pub proof fn lemma_intercepts_exit(cpu: Cpu, b: Block)
             exit == ((fx & 0xffff_ffff) | 0x3c_0204) as u32,
             fx & 0xffff_ffff & !0x3f_6fffu64 == 0,
     ;
+}
+
+/// Every entry of hv's makes the guest's NMIs exit where hv-virt's intercepts say, and its physical
+/// interrupts too (`lemma_intercepts_exit`): so a block that has the intercepts that every entry
+/// needs, and those that every child's needs if it's a child's (`Intercepts::child_safe`), enters
+/// as T5 needs (`run::spec::interrupts_exit`).
+pub(crate) proof fn lemma_interrupts_exit(cpu: Cpu, b: Block)
+    requires
+        cpu.inv(),
+        b.canonical(),
+        cpu.spec_shared().allows(b.guest().intercepts),
+        b.guest().intercepts.nmi,
+        b.child ==> b.guest().intercepts.external_interrupt,
+    ensures
+        interrupts_exit(cpu.entry_controls(&b), b.child),
+{
+    reveal(interrupts_exit);
+    lemma_intercepts_exit(cpu, b);
 }
 
 /// A guest with controls `c` runs the other instructions that have an exiting control of their own

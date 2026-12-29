@@ -147,7 +147,10 @@ impl SmokeBackend for Svm {
         let maps = &raw mut MAPS;
         // SAFETY: as the caller guarantees, no CPU runs the child yet, so nothing reads the maps,
         // which don't change from now on. They're 4-KByte aligned in hv's image, whose frames are
-        // physically contiguous, at this address.
+        // physically contiguous, at this address. `FILTER`, as every `ChildFilter`, has the child's
+        // writes of the x2APIC ICR exit (hv-vp's `ChildFilter::native`), so the filled MSRPM
+        // intercepts them (`Maps::fill`), as `Filter::new` requires. Trusted premise
+        // (`Filter::new`): hv labels the MSRPM's frames as frames of its guests' filters.
         let filter = unsafe {
             let kept = (*maps).fill(&FILTER);
             Filter::new(&*maps, physical(maps as u64), kept)

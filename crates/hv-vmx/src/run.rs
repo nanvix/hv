@@ -12,7 +12,9 @@
 //! VMCS then holds, whatever it held before in the fields that `run` doesn't write
 //! (`proofs::lemma_t8`). The record holds the CPU's check of the root that the VMCS's EPT pointer
 //! names (`Refreshed`, T4), which `write_fields` takes: so one check buys one write of the VMCS, and
-//! one entry.
+//! one entry. The controls that it writes make the guest's NMIs exit, its physical interrupts too
+//! if it's a child's, and its writes of the x2APIC ICR, through its filter's MSR bitmap
+//! (`Filter::inv`), as each entry requires (T5, `hardware::machine::interrupts_ready`).
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
 //! the processor holds, and the next entry checks it again, but for the CR0 and CR4 bits that hv
 //! owns, which it puts back (`keep_owned`). The shadow's controls stay the caller's: they say how
@@ -32,7 +34,7 @@ use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::hardware::machine::Core;
 #[cfg(verus_keep_ghost)]
-use hv_intrinsics::hardware::machine::entry_ready;
+use hv_intrinsics::hardware::machine::{entry_ready, interrupts_ready};
 #[cfg(verus_keep_ghost)]
 use hv_intrinsics::vmx;
 use hv_intrinsics::vmx::{Entry, Gprs, Switch, VmFail};
@@ -116,8 +118,9 @@ impl RegFile for CpuRegFile {
 
     type Hold = Hold;
 
-    closed spec fn ready(hold: &Hold) -> bool {
-        entry_ready(hold.core.written())
+    closed spec fn ready(hold: &Hold, child: bool, filter: Filter) -> bool {
+        &&& entry_ready(hold.core.written())
+        &&& interrupts_ready(hold.core.written(), child, filter.icr_word())
     }
 
     closed spec fn kept(old: &Hold, new: &Hold) -> bool {
@@ -143,6 +146,7 @@ impl RegFile for CpuRegFile {
     }
 
     #[verifier::external_body]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     unsafe fn enter_checked(
         &mut self,
         hold: &mut Hold,
@@ -151,17 +155,23 @@ impl RegFile for CpuRegFile {
         gate: Option<&AtomicU32>,
         switch: &mut Switch,
         _caps: &Caps,
-        _filter: &Filter,
-        Tracked(_prepared): Tracked<Prepared<'_>>,
+        filter: &Filter,
+        Tracked(prepared): Tracked<Prepared<'_>>,
         _held: &mut Tracked<Held>,
     ) -> (Result<Entry, VmFail>, Tracked<Option<Exited>>) {
+        let (child, icr) = (Ghost(prepared.child), Ghost(filter.icr_word()));
         // SAFETY: as the caller guarantees, and the hold's VMCS holds the controls that the entry
-        // needs written, as the caller's `ready` says, which `Core`'s entries require.
+        // needs written, as the caller's `ready` says, which `Core`'s entries require. They are
+        // `prepared.vmcs`'s (`Prepared::ok`). If the EPT that they name is one of hv's children's,
+        // `child` is true, as `run`'s caller guarantees. With MSR bitmaps, they name `filter`'s
+        // (`named_by`), which memory holds where the processor reads it (`Filter::msr_in_memory`),
+        // in frames that hv labels as its guests' filters (`Labels`), so the word for the guest's
+        // writes of the x2APIC ICR holds `icr`.
         let e = unsafe {
             if launched {
-                hold.core.vmresume(gprs, gate, switch)
+                hold.core.vmresume(gprs, gate, switch, child, icr)
             } else {
-                hold.core.vmlaunch(gprs, gate, switch)
+                hold.core.vmlaunch(gprs, gate, switch, child, icr)
             }
         };
         (e, Tracked::assume_new())
@@ -435,12 +445,19 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// writes of that MSR exit, with the MSR bitmap of `filter`, the guest's
 /// (`soft_spec::writes_exit`).
 ///
+/// The shadow's controls make the guest's NMIs exit, and its physical interrupts too if it's a
+/// child's (`spec::interrupts_exit`), and they name `filter`'s bitmaps, whose MSR bitmap makes the
+/// guest's writes of the x2APIC ICR exit, as every filter's does (`Filter::inv`). So the interrupts
+/// that aren't the guest's don't reach it, and it sends none but through hv, as each entry requires
+/// (T5, `hardware::machine::interrupts_ready`).
+///
 /// # Safety
 ///
 /// `vmcs` is this processor's current VMCS (`Processor::load`), its host state is this processor's
 /// (`cpu::host_state`), so that the exit resumes hv, and its EPT and bitmaps give the guest only
-/// what it may use. The processor supports what `switch` turns on (`hardware::vmlaunch`). `soft`
-/// is this processor's.
+/// what it may use. If its EPT is one of hv's children's (`hardware::isolation::Labels`), `child`
+/// is true. The processor supports what `switch` turns on (`hardware::vmlaunch`). `soft` is this
+/// processor's.
 #[allow(clippy::too_many_arguments, reason = "the entry's, what it uses up, and the processor's token")]
 pub unsafe fn run(
     caps: &Caps,
@@ -456,6 +473,8 @@ pub unsafe fn run(
 ) -> (r: Result<Exit, NotRun>)
     requires
         old(vmcs).checked.controls.eptp == ept_pointer(check.root()),
+        spec::interrupts_exit(old(vmcs).checked.controls, child),
+        filter.named_by(old(vmcs).checked.controls),
     ensures
         final(hold).spec_index() == old(hold).spec_index(),
         spec::kept(*old(vmcs), *final(vmcs)),
@@ -528,7 +547,8 @@ pub unsafe fn run(
     }
     let (cr0, cr4) = (vmcs.checked.guest.cr0, vmcs.checked.guest.cr4);
     // SAFETY: the caller guarantees that the VMCS is current, returns its exits to hv, and confines
-    // the guest; the check above guarantees that the entry passes the modeled checks.
+    // the guest, and that `child` is true if its EPT is a child's; the check above guarantees that
+    // the entry passes the modeled checks.
     let (entered, Tracked(exited)) = unsafe {
         let written = match write_fields(hold, vmcs, Tracked(check)) {
             Ok(written) => written,
@@ -544,6 +564,9 @@ pub unsafe fn run(
         };
         proof {
             proofs::lemma_prepared(prepared);
+            use_type_invariant(filter);
+            crate::filter::proofs::lemma_icr_word(filter.msr@);
+            reveal(spec::interrupts_exit);
         }
         soft.enter_checked(hold, vmcs, child, gate, switch, caps, filter, Tracked(prepared), held)
     };

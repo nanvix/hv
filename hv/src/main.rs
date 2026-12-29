@@ -126,9 +126,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
-    // hv takes the hardware into the machine's invariant, which keeps T1 at each VM instruction,
-    // with each processor's hold on it, and the permission to the memory that the hardware doesn't
-    // own, which its invariants will rest on.
+    // hv takes the hardware into the machine's invariant, which keeps the isolation theorems at
+    // each VM instruction, with each processor's hold on it, and the permission to the memory that
+    // the hardware doesn't own, which its invariants will rest on.
     // SAFETY: only the bootstrap processor runs, and this is hv's only call; hvloader handed over
     // with CR3 pointing to the page tables in `boot.entry.page_tables`, which it allocated from
     // UEFI, so not at address 0.

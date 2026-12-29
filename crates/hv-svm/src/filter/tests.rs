@@ -50,6 +50,20 @@ impl FilterPolicy for KeptWrites {
     }
 }
 
+/// `P`'s decisions, but for the x2APIC ICR's writes, which exit, as every filter's must
+/// (`Filter::new`).
+struct Icr<'a, P>(&'a P);
+
+impl<P: FilterPolicy> FilterPolicy for Icr<'_, P> {
+    fn msr_exits(&self, msr: u32, write: bool) -> bool {
+        (msr == ICR && write) || self.0.msr_exits(msr, write)
+    }
+
+    fn port_exits(&self, port: u16) -> bool {
+        self.0.port_exits(port)
+    }
+}
+
 /// An IOPM filled with `Policy` over memory whose every word was `old`.
 fn filled(old: u64) -> Box<Iopm> {
     let mut iopm = Box::new(Iopm { words: [old; 1536] });
@@ -144,13 +158,14 @@ fn a_map_intercepts_the_kept_accesses_and_the_third_range_whatever_its_policy() 
     }
 }
 
-/// Maps filled with `policy`, and their filter at physical address 10_0000h.
+/// Maps filled with `policy`, but for the x2APIC ICR's writes, which exit (`Icr`), and their filter
+/// at physical address 10_0000h.
 fn filter(policy: &impl FilterPolicy) -> (Filter, &'static Maps) {
     let maps = Box::leak(Box::new(Maps {
         io: [0; 1536],
         msr: [0; 1024],
     }));
-    let kept = maps.fill(policy);
+    let kept = maps.fill(&Icr(policy));
     let maps: &'static Maps = maps;
     // SAFETY: the test never hands the filter to a processor.
     (unsafe { Filter::new(maps, 0x10_0000, kept) }, maps)
@@ -167,6 +182,15 @@ fn a_filter_intercepts_what_its_policy_does() {
     assert!(!filter.msr_exits(0xc000_0081, false) && !filter.msr_exits(0xc000_0100, true));
     assert!((0x3f8..=0x3ff).all(|port| filter.port_exits(port)));
     assert!(!filter.port_exits(0x3f7) && !filter.port_exits(0x400) && !filter.port_exits(0xffff));
+}
+
+#[test]
+fn the_icrs_write_bit_sits_where_the_machine_reads_it() {
+    // The x2APIC ICR's write bit is bit 33 of word 41h, which hv-intrinsics' `vmrun_guest` reads
+    // (`svm_interrupts_ready`), and its read bit, bit 32, stays clear.
+    let (native, maps) = filter(&Native);
+    assert!(native.msr_exits(ICR, true) && !native.msr_exits(ICR, false));
+    assert_eq!(maps.msr[0x41] >> 32 & 0b11, 0b10);
 }
 
 #[test]
@@ -219,7 +243,7 @@ fn maps_apart_filter_like_maps_together() {
     let msr = Box::leak(Box::new(Msrpm {
         words: [u64::MAX; 1024],
     }));
-    let kept = msr.fill(&Policy);
+    let kept = msr.fill(&Icr(&Policy));
     let (whole, maps) = filter(&Policy);
     assert!(io.words.iter().all(|&w| w == u64::MAX) && msr.words == maps.msr);
     // SAFETY: the test never hands the filter to a processor.

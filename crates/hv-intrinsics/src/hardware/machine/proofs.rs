@@ -8,7 +8,10 @@
 use vstd::prelude::*;
 
 use super::*;
-use crate::hardware::Labels;
+use crate::hardware::isolation::proofs::{
+    lemma_svm_icr, lemma_vmx_icr, svm_entry_ok, vmx_entry_ok,
+};
+use crate::hardware::{Labels, svm_controls};
 
 verus! {
 
@@ -54,8 +57,8 @@ pub(super) proof fn lemma_env_holds(
     }
 }
 
-/// Giving the hardware a region that holds no frame of the tables keeps what the machine's
-/// invariant keeps, with the region's receipt.
+/// Giving the hardware a region in frames that hv keeps for itself, which holds no frame of the
+/// tables or the filters, keeps what the machine's invariant keeps, with the region's receipt.
 pub(super) proof fn lemma_give_holds(
     s: State,
     t: State,
@@ -69,9 +72,11 @@ pub(super) proof fn lemma_give_holds(
         holds(s, ws, rs, cs),
         !s.owned.contains_key(base),
         forall|a: PhysAddr|
-            base <= a < base + region.size ==> !s.labels.tables.contains(
-                #[trigger] frame_number(a),
-            ),
+            base <= a < base + region.size ==> {
+                &&& !s.labels.tables.contains(#[trigger] frame_number(a))
+                &&& !s.labels.filters.contains(frame_number(a))
+                &&& (s.labels.frames)(frame_number(a)) is Hv
+            },
         t == (State { owned: s.owned.insert(base, region), mem: t.mem, ..s }),
         forall|a: PhysAddr| #[trigger] (t.mem)(a) != (s.mem)(a) ==> base <= a < base + region.size,
     ensures
@@ -428,7 +433,8 @@ proof fn lemma_controls_modeled(a: VmcsControls, b: VmcsControls)
 }
 
 /// A processor whose current VMCS holds the controls that it wrote (`entry_ready`) has a current
-/// VMCS, whose controls are within the model, with the EPT pointer that it wrote.
+/// VMCS, whose controls are within the model, with the EPT pointer and the pin-based and primary
+/// processor-based controls that it wrote.
 proof fn lemma_entry_ready(s: State, c: CpuId, w: Map<u32, u64>)
     requires
         written_ok(s, c, w),
@@ -437,6 +443,8 @@ proof fn lemma_entry_ready(s: State, c: CpuId, w: Map<u32, u64>)
         s.cpus[c].current_vmcs() is Some,
         controls_modeled(s.vmcss[s.cpus[c].current_vmcs()->Some_0].controls()),
         s.vmcss[s.cpus[c].current_vmcs()->Some_0].controls().eptp == w[FIELD_EPTP],
+        s.vmcss[s.cpus[c].current_vmcs()->Some_0].controls().pin == written_controls(w).pin,
+        s.vmcss[s.cpus[c].current_vmcs()->Some_0].controls().proc1 == written_controls(w).proc1,
 {
     assert(field_ok(s, c, FIELD_PIN, w[FIELD_PIN]));
     let v = s.cpus[c].current_vmcs()->Some_0;
@@ -721,13 +729,16 @@ pub(super) proof fn lemma_vmwrite_after(
 }
 
 /// A VM entry with the controls that the processor wrote (`entry_ready`), on the EPT that they
-/// name, which it leases, after steps of the hardware's own and hv's, keeps what the machine's
-/// invariant keeps, with what the processor wrote that the guest's run keeps (`entered`).
+/// name, which it leases, and with the controls that T5 wants (`interrupts_ready`), after steps
+/// of the hardware's own and hv's, keeps what the machine's invariant keeps, with what the
+/// processor wrote that the guest's run keeps (`entered`).
 pub(super) proof fn lemma_vm_entry_after(
     s: State,
     t: State,
     c: CpuId,
     resume: bool,
+    child: bool,
+    icr: u64,
     r: Result<VmxEntry, VmFail>,
     ws: Map<CpuId, Map<u32, u64>>,
     rs: Map<PhysAddr, Owned>,
@@ -735,20 +746,28 @@ pub(super) proof fn lemma_vm_entry_after(
 )
     requires
         holds(s, ws, rs, cs),
-        s.vm_entry_after(t, c, resume, r),
+        s.vm_entry_after(t, c, resume, child, icr, r),
         ws.contains_key(c),
         entry_ready(ws[c]),
+        interrupts_ready(ws[c], child, icr),
         s.labels.leased.contains((Root::Ept(ws[c][FIELD_EPTP]), c)),
     ensures
         holds(t, ws.insert(c, entered(ws[c], r)), rs, cs),
 {
     let mid = choose|mid: State| #[trigger]
-        s.environment_steps(mid) && mid.vm_entry(t, c, resume, r);
+        s.environment_steps(mid) && (mid.vmx_vouched(c, child, icr) && mid.vm_entry(
+            t,
+            c,
+            resume,
+            r,
+        ));
     lemma_env_holds(s, mid, ws, rs, cs);
     lemma_entry_ready(mid, c, ws[c]);
-    crate::hardware::isolation::proofs::lemma_vm_entry(mid, t, c, resume, r);
     // The current VMCS is active on the processor, and so on no other.
     let v = mid.cpus[c].current_vmcs()->Some_0;
+    lemma_vmx_icr(mid.mem, mid.vmcss[v].controls());
+    assert(vmx_entry_ok(mid, c));
+    crate::hardware::isolation::proofs::lemma_vm_entry(mid, t, c, resume, r);
     assert(mid.cpus.contains_key(c));
     assert(mid.vmcss[v].active == Some(c));
     match r {
@@ -826,10 +845,11 @@ pub(super) proof fn lemma_invvpid_after(
 }
 
 /// A VMRUN of one of hv's VMCBs, with nested paging on a table that the processor leases, an
-/// ASID other than 0, and a TLB control that flushes every ASID's mappings, or an ASID that hv
-/// has committed the processor to, and with a host save area that the hardware owns, after steps
-/// of the hardware's own and hv's, keeps what the machine's invariant keeps, with nothing written
-/// on the processor.
+/// ASID other than 0, the controls that T5 wants (`svm_interrupts_ready`), and a TLB control that
+/// flushes every ASID's mappings, or a commitment of the processor to the VMRUN, and to no other
+/// nested root with the ASID, and with a host save area that the hardware owns, after steps of
+/// the hardware's own and hv's, keeps what the machine's invariant keeps, with nothing written on
+/// the processor.
 pub(super) proof fn lemma_svm_entry_after(
     s: State,
     t: State,
@@ -838,6 +858,8 @@ pub(super) proof fn lemma_svm_entry_after(
     host: PhysAddr,
     controls: SvmControls,
     hsave: PhysAddr,
+    child: bool,
+    icr: u64,
     r: SvmEntry,
     ws: Map<CpuId, Map<u32, u64>>,
     rs: Map<PhysAddr, Owned>,
@@ -845,12 +867,15 @@ pub(super) proof fn lemma_svm_entry_after(
 )
     requires
         holds(s, ws, rs, cs),
-        s.svm_entry_after(t, c, vmcb, host, controls, hsave, r),
+        s.svm_entry_after(t, c, vmcb, host, controls, hsave, child, icr, r),
         ws.contains_key(c),
         controls.nested,
         controls.asid != 0,
+        svm_interrupts_ready(controls, child, icr),
         s.labels.leased.contains((Root::Npt(controls.ncr3), c)),
-        controls.tlb_control == 1 || s.labels.committed.contains((c, controls.asid)),
+        forall|ncr3: u64| #[trigger]
+            s.labels.committed.contains((c, controls.asid, ncr3)) ==> ncr3 == controls.ncr3,
+        controls.tlb_control == 1 || s.labels.committed.contains((c, controls.asid, controls.ncr3)),
         cs.contains_key(vmcb),
         rs.contains_key(hsave),
         rs[hsave].region.purpose == Purpose::HostSave,
@@ -860,13 +885,16 @@ pub(super) proof fn lemma_svm_entry_after(
 {
     let mid = choose|mid: State| #[trigger]
         s.environment_steps(mid) && {
-            &&& crate::hardware::svm_controls(mid.mem, vmcb) == controls
+            &&& svm_controls(mid.mem, vmcb) == controls
             &&& mid.cpus[c].hsave_pa == hsave
+            &&& mid.svm_vouched(controls, child, icr)
             &&& mid.svm_entry(t, c, vmcb, host, r)
         };
     lemma_env_holds(s, mid, ws, rs, cs);
     assert(mid.owned[hsave] == rs[hsave].region);
     assert(mid.labels.vmcbs.contains(vmcb));
+    lemma_svm_icr(mid.mem, controls);
+    assert(svm_entry_ok(mid, c, vmcb));
     crate::hardware::isolation::proofs::lemma_svm_entry(mid, t, c, vmcb, host, r);
     lemma_writtens_ok(mid, t, c, Map::empty(), ws);
     lemma_regions_ok(mid, t, rs);

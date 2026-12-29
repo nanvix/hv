@@ -684,10 +684,11 @@ impl Cpu {
     /// Runs the root's guest of `vmcs`, a VMCS shadow of the caller's, whose VMCS this processor
     /// made current (`vmptrld`), until its next exit, without a gate (`run::run`, with the
     /// processor's capabilities and its hold on the hardware): vmx-smoke's runs from a shadow.
+    /// Its controls make the guest's NMIs exit and name `filter`'s bitmaps.
     ///
     /// # Safety
     ///
-    /// As for `run::run`.
+    /// As for `run::run`, of a guest that isn't a child's: `vmcs`'s EPT is none of hv's children's.
     pub unsafe fn run_shadow(
         &mut self,
         vmcs: &mut Vmcs,
@@ -699,7 +700,12 @@ impl Cpu {
     ) -> (r: Result<run::Exit, run::NotRun>)
         requires
             old(vmcs).checked.controls.eptp == ept_pointer(check.root()),
+            old(vmcs).checked.controls.nmi_exiting(),
+            filter.named_by(old(vmcs).checked.controls),
     {
+        proof {
+            reveal(run::spec::interrupts_exit);
+        }
         // SAFETY: as the caller guarantees.
         unsafe {
             run::run(

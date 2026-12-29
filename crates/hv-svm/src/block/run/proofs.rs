@@ -25,8 +25,8 @@ use super::Prepared;
 use super::regs::proofs::lemma_advanced;
 use super::regs::{adjusts, ran_on_own};
 use super::spec::{
-    Entry, adjusted_kept, alike, beside_kept, controls, entered_from, entry, made, passes,
-    run_frame, same, settled, settled_rflags, settled_segment, switched,
+    Entry, adjusted_kept, alike, beside_kept, controls, entered_from, entry, interrupts_exit,
+    intr_exits, made, passes, run_frame, same, settled, settled_rflags, settled_segment, switched,
 };
 use crate::asid::proofs::{lemma_must_flush, lemma_tlb_control};
 use crate::asid::spec::must_flush;
@@ -35,12 +35,15 @@ use crate::block::entry::proofs::{lemma_apic_unvirtualized_at_vmrun, lemma_compo
 use crate::block::entry::spec::{
     apic_unvirtualized, at_vmrun, composed, controls_ok, entered, rflags_fixed, valid, vm_ok,
 };
+use crate::block::events::spec::window_intercepts;
 use crate::block::spec::{canonical_save, joined, number, segment, with_dpl};
 use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::cpu::spec::moves_spec_ctrl;
 use crate::cpu::{Cpu, Vmrun};
+use crate::intercepts::spec::flag;
+use crate::intercepts::{HLT, INTR, NMI, PAUSE, RDPMC, SMI};
 use crate::step::spec::vectors;
-use crate::view::spec::{attributes, form, normalized, reserved, segment_reg};
+use crate::view::spec::{attributes, cr_intercepts, form, normalized, reserved, segment_reg};
 use crate::vmcb::spec::zero;
 use crate::vmcb::{Control, Save, Vmcb};
 
@@ -190,6 +193,18 @@ pub proof fn lemma_switched(cpu: Cpu, taken: Block, b: Block, armed: bool)
     reveal(switched);
 }
 
+/// A block whose guest intercepts NMIs, and physical interrupts too if the block is a child's, is
+/// one whose interrupts exit as VMRUN asks (`spec::interrupts_exit`).
+pub proof fn lemma_interrupts_exit(b: Block)
+    requires
+        b.guest().intercepts.nmi,
+        intr_exits(b.placement().child, b.guest().intercepts),
+    ensures
+        interrupts_exit(b),
+{
+    reveal(interrupts_exit);
+}
+
 /// A VMRUN of block `b` on processor `cpu` is prepared (`Prepared::of`) with `r`, which the
 /// processor's pool gave for it, once hv composed it from `before`, which left `p.taken`
 /// (`Block::compose`), filled the trampoline's switch `s` (`Block::prepare_switch`), and wrote the
@@ -242,6 +257,8 @@ pub proof fn lemma_prepared(
         b.virtualizes_spec_ctrl() == moves_spec_ctrl(cpu.spec_caps()@),
         s == switched(cpu, b, p.armed),
         s.guest_debugctl & !DEBUGCTL_BTF == 0 && (p.armed ==> !s.debugctl),
+        b.guest().intercepts.nmi,
+        intr_exits(b.placement().child, b.guest().intercepts),
     ensures
         p.of(cpu, b, s),
         adjusts(p.taken.guest(), b.guest()),
@@ -270,17 +287,41 @@ pub proof fn lemma_prepared_passes(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switc
 
 /// The controls of a VMRUN that hv prepared (`Prepared::of`), as hv-intrinsics' model of the
 /// machine reads them in the VMCB (`spec::controls`), turn nested paging on, since the block is
-/// canonical, and have the ASID that the processor's pool gave, which isn't 0: what
-/// `Cpu::vmrun_guest` asks of them.
+/// canonical, and have the ASID that the processor's pool gave, which isn't 0. They set MSR_PROT,
+/// as every VMCB does (`intercepts::ALWAYS3`), and the NMI intercept, and the INTR one too if the
+/// block is a child's, since what hv prepared has the block intercept NMIs and those physical
+/// interrupts (`intercepts::spec::vectors`): what `Cpu::vmrun_guest` asks of them.
 pub proof fn lemma_prepared_controls(p: Prepared<'_>, cpu: Cpu, b: Block, s: Switch)
     requires
         p.of(cpu, b, s),
     ensures
         controls(b.page()@).nested,
         controls(b.page()@).asid != 0,
+        controls(b.page()@).msr_prot,
+        controls(b.page()@).nmi,
+        b.placement().child ==> controls(b.page()@).intr,
 {
     reveal(Prepared::of);
+    reveal(intr_exits);
     assert(1u64 & (1u64 << 0u64) != 0) by (bit_vector);
+    let (t, g) = (p.taken, p.taken.guest());
+    let x = g.intercepts;
+    let m = b.page()@.control.intercept_misc1;
+    let (i, n) = (flag(x.external_interrupt, INTR), flag(x.nmi, NMI));
+    let (instructions, owned, windows, smi, stepped) = (
+        flag(x.rdpmc, RDPMC) | flag(x.pause, PAUSE) | flag(x.hlt, HLT),
+        cr_intercepts(g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4)).1,
+        window_intercepts(g, t.spec_iret_step()).0,
+        flag(t.placement().child, SMI),
+        vectors(p.armed).1,
+    );
+    assert(INTR == 1u32 && NMI == 2u32) by (compute_only);
+    assert(m == ((((0x9c44_0008 | (i | n) | instructions) | owned) | windows) | smi) | stepped);
+    assert((m as u64) & (1u64 << 28u64) != 0 && (i == 1 ==> (m as u64) & (1u64 << 0u64) != 0) && (n
+        == 2 ==> (m as u64) & (1u64 << 1u64) != 0)) by (bit_vector)
+        requires
+            m == ((((0x9c44_0008 | (i | n) | instructions) | owned) | windows) | smi) | stepped,
+    ;
 }
 
 /// T8, VM-entry validity, for hv under SVM (`hv_spec::theorems::t8_vm_entry_validity`), as hv-vmx's

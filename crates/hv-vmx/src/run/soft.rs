@@ -94,9 +94,12 @@ pub trait RegFile {
     /// The processor's hold on the hardware, through which its entries go.
     type Hold;
 
-    /// Whether the processor may enter a guest with hold `hold`: its current VMCS holds the
-    /// controls that hv wrote for the entry (`hardware::machine::entry_ready`).
-    spec fn ready(hold: &Self::Hold) -> bool;
+    /// Whether the processor may enter a guest with hold `hold`, a child's if `child`, whose MSR
+    /// bitmap is `filter`'s: its current VMCS holds the controls that hv wrote for the entry
+    /// (`hardware::machine::entry_ready`), and they make the guest's NMIs exit, its physical
+    /// interrupts too if it's a child's, and, with MSR bitmaps, its writes of the x2APIC ICR, as
+    /// `filter`'s word for them says (`hardware::machine::interrupts_ready`, T5).
+    spec fn ready(hold: &Self::Hold, child: bool, filter: Filter) -> bool;
 
     /// Whether hold `new` is still the one that `old` was: hv's index of the processor stays.
     spec fn kept(old: &Self::Hold, new: &Self::Hold) -> bool;
@@ -134,8 +137,9 @@ pub trait RegFile {
 
     /// Enters the guest of the current VMCS, with VMRESUME if `launched` and VMLAUNCH otherwise, as
     /// `hardware::vmlaunch` does, through the processor's hold, `hold`, whose VMCS holds the
-    /// controls that hv wrote for the entry (`ready`). Each entry uses up what hv prepared for it
-    /// (`Prepared::ok`, T8): the
+    /// controls that hv wrote for the entry, which make the guest's NMIs exit, its physical
+    /// interrupts too if it's a child's (`prepared.child`), and its writes of the x2APIC ICR
+    /// (`ready`, T5). Each entry uses up what hv prepared for it (`Prepared::ok`, T8): the
     /// VMCS holds the shadow that `run` checked and wrote, and the trampoline does what `prepared`
     /// says around the run. `caps` are the processor's capabilities, by which the shadow passed the
     /// checks, and are here for that alone. If the guest ran, it found what the processor held in
@@ -152,7 +156,8 @@ pub trait RegFile {
     /// what the processor held, which `held` says, and `held` then says what it left there. It left
     /// XCR0 as it found it, since only XSETBV leaves another value in it, which always exits
     /// (§28.1.2), and IA32_XSS, if the entry's controls and the MSR bitmap of the guest's `filter`
-    /// make each write of it exit (`spec::writes_exit`), for which alone `filter` is here. `run`
+    /// make each write of it exit (`spec::writes_exit`). The controls name `filter`'s bitmaps,
+    /// whose word for the x2APIC ICR `ready` speaks of, and for these alone `filter` is here. `run`
     /// reads the VMCS as the exit left it with the token that comes back. An entry that the
     /// processor refuses comes back as an exit (SDM Vol. 3C §29.8), so it counts as the run of a
     /// guest that did nothing, whose fields stay. In IA32_SPEC_CTRL, if hv switches the MSR, the
@@ -179,7 +184,8 @@ pub trait RegFile {
         held: &mut Tracked<Held>,
     ) -> (e: (Result<Entry, VmFail>, Tracked<Option<Exited>>))
         requires
-            Self::ready(old(hold)),
+            Self::ready(old(hold), prepared.child, *filter),
+            filter.named_by(prepared.vmcs.checked.controls),
             prepared.ok(launched),
             prepared.switch == *old(switch) && prepared.caps == caps@,
         ensures
@@ -503,7 +509,8 @@ impl<R: RegFile> SoftSwitch<R> {
     /// processor's hold, `hold` (`RegFile::enter_checked`), with its general and soft registers in
     /// the processor, and takes both back after it ran. An entry that
     /// didn't happen leaves them in `vmcs` as they were. `prepared` is what hv prepared for this
-    /// entry, of this shadow, on a processor with capabilities `caps`, and `filter` is the guest's.
+    /// entry, of this shadow, on a processor with capabilities `caps`, and `filter` is the guest's,
+    /// whose bitmaps the shadow's controls name.
     /// A run's record says that it was of this shadow, with this switch (`spec::ran_as`). What the
     /// guest left in the registers that the VM transitions switch is in the VMCS then
     /// (`fields::passed`), which the token that comes back lets hv read.
@@ -525,7 +532,8 @@ impl<R: RegFile> SoftSwitch<R> {
         held: &mut Tracked<Held>,
     ) -> (e: (Result<Entry, VmFail>, Tracked<Option<Exited>>))
         requires
-            R::ready(old(hold)),
+            R::ready(old(hold), child, *filter),
+            filter.named_by(old(vmcs).checked.controls),
             prepared.ok(old(vmcs).launched),
             prepared.vmcs == *old(vmcs) && prepared.child == child,
             prepared.switch == *old(switch) && prepared.caps == caps@,

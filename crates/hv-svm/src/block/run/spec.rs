@@ -18,6 +18,7 @@ use hv_hwspec::svm::vmrun::vmrun_checks_pass;
 use hv_intrinsics::hardware::SvmControls;
 use hv_intrinsics::svm::Switch;
 use hv_virt::block::ControlBlock;
+use hv_virt::caps::Intercepts;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
@@ -57,7 +58,9 @@ impl Prepared<'_> {
     /// - the check that came first is this processor's, of that nested root;
     /// - the trampoline's switch `s` is this run's (`switched`, T6), its IA32_DEBUGCTL is one that
     ///   every processor takes, with no bit but BTF, and none while a step is armed, and the block
-    ///   has the VP's IA32_SPEC_CTRL where this processor takes it from.
+    ///   has the VP's IA32_SPEC_CTRL where this processor takes it from;
+    /// - `b`'s guest intercepts NMIs, and physical interrupts too if the block is a child's
+    ///   (`intr_exits`), as VMRUN asks (T5, `Cpu::vmrun_guest`).
     ///
     /// It's opaque, so that the run path hands it on without the composed VMCB's terms.
     #[verifier::opaque]
@@ -83,6 +86,8 @@ impl Prepared<'_> {
             &&& b.virtualizes_spec_ctrl() == moves_spec_ctrl(caps@)
             &&& s == switched(cpu, b, self.armed)
             &&& s.guest_debugctl & !DEBUGCTL_BTF == 0 && (self.armed ==> !s.debugctl)
+            &&& b.guest().intercepts.nmi
+            &&& intr_exits(b.placement().child, b.guest().intercepts)
         }
     }
 }
@@ -111,8 +116,8 @@ pub open(crate) spec fn switched(cpu: Cpu, b: Block, armed: bool) -> Switch {
 
 /// The controls that VMRUN reads in VMCB `v`, as hv-intrinsics' model of the machine tracks them
 /// (`hardware::svm_controls`, which reads them by offset): the ASID and TLB_CONTROL, NP_ENABLE
-/// (090h bit 0) and N_CR3, MSR_PROT (00Ch bit 28), the MSRPM's base, and the XSETBV intercept
-/// (010h bit 13).
+/// (090h bit 0) and N_CR3, MSR_PROT (00Ch bit 28), the MSRPM's base, the XSETBV intercept (010h
+/// bit 13), and the INTR and NMI intercepts (00Ch bits 0 and 1).
 pub open spec fn controls(v: model::Vmcb) -> SvmControls {
     SvmControls {
         asid: v.control.guest_asid,
@@ -122,7 +127,30 @@ pub open spec fn controls(v: model::Vmcb) -> SvmControls {
         msr_prot: bit(v.control.intercept_misc1 as u64, 28),
         msrpm: map_base(v.control.msrpm_base_pa),
         xsetbv: bit(v.control.intercept_misc2 as u64, 13),
+        intr: bit(v.control.intercept_misc1 as u64, 0),
+        nmi: bit(v.control.intercept_misc1 as u64, 1),
     }
+}
+
+/// Whether a guest with intercepts `x` exits on physical interrupts (SVM's INTR intercept) if its
+/// block is a child's (`child`), as VMRUN's premise for a child's guest asks (T5,
+/// `Cpu::vmrun_guest`). It's opaque, so that the run path hands it on without splitting on whether
+/// the block is a child's: only `Processor::enter`, which makes it, and
+/// `proofs::lemma_prepared_controls`, which uses it, reveal it.
+#[verifier::opaque]
+pub open spec fn intr_exits(child: bool, x: Intercepts) -> bool {
+    child ==> x.external_interrupt
+}
+
+/// Whether block `b`'s guest intercepts NMIs, and physical interrupts too if the block is a
+/// child's (`intr_exits`), as VMRUN asks (T5, `Cpu::vmrun_guest`). It's opaque, so that
+/// `Runner::enter_once` hands it to `Runner::prepare_entry` without the terms over the block's
+/// guest that made `enter_once`'s query costly: only `proofs::lemma_interrupts_exit`, which makes
+/// it, and `prepare_entry`, which uses it, reveal it.
+#[verifier::opaque]
+pub open spec fn interrupts_exit(b: Block) -> bool {
+    &&& b.guest().intercepts.nmi
+    &&& intr_exits(b.placement().child, b.guest().intercepts)
 }
 
 /// What a run makes of its trampoline switch, from `before` to `after`: it changes nothing but the

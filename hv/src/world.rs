@@ -642,7 +642,10 @@ pub(crate) fn vmx_children(children: &ChildFilter) -> Option<Children> {
     let host = copy_host(&vmx.host().0);
     let bitmaps = &raw mut BITMAPS;
     // SAFETY: only the call that claimed the directory fills the bitmaps, before any child exists,
-    // and they never change afterwards; they're in hv's image, at this address.
+    // and they never change afterwards; they're in hv's image, at this address. The children's
+    // filter makes every MSR access exit but those that a child reaches natively, which writes of
+    // the x2APIC ICR aren't (`ChildFilter`), so the MSR bitmap makes them exit, as `Filter::new`
+    // requires.
     let filter = unsafe {
         (*bitmaps).fill(children);
         Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))

@@ -83,14 +83,16 @@ use crate::block::exit::spec::found;
 use crate::block::exit::{Route, Routed};
 #[cfg(verus_only)]
 use crate::block::run::proofs::{
-    lemma_entered_from, lemma_prepared, lemma_same_of, lemma_switched,
+    lemma_entered_from, lemma_interrupts_exit, lemma_prepared, lemma_same_of, lemma_switched,
 };
 #[cfg(verus_only)]
 use crate::block::run::regs::proofs::lemma_settles_but;
 #[cfg(verus_only)]
 use crate::block::run::regs::{self, handed, settles};
 #[cfg(verus_only)]
-use crate::block::run::spec::{adjusted_kept, formed, holds, owned_kept, same, switched};
+use crate::block::run::spec::{
+    adjusted_kept, formed, holds, interrupts_exit, intr_exits, owned_kept, same, switched,
+};
 use crate::block::run::{Prepared, Snapshot};
 #[cfg(verus_only)]
 use crate::block::run_msrs::spec::debugctl_taken;
@@ -599,9 +601,11 @@ impl<H> Runner<H> {
     /// Steps 1 to 3 of `enter_once`, up to its VMRUN, with step `armed` and with a kick for an NMI
     /// window where `kicked`, after check `check`. It returns the block's ASID, the snapshot, the
     /// block that it holds, the trampoline's switch, whether the switch takes IA32_DEBUGCTL, and the
-    /// VMRUN as prepared (`Prepared::of`), which is all that the VMRUN asks. Its contract says only
-    /// what the rest of `enter_once` reads of the entry, so that `enter_once`'s proof doesn't carry
-    /// the composed VMCB's terms, which made its query costly.
+    /// VMRUN as prepared (`Prepared::of`), which is all that the VMRUN asks, given a block whose
+    /// guest intercepts NMIs, and physical interrupts too if it's a child's
+    /// (`spec::interrupts_exit`). Its contract says only what the rest of `enter_once` reads of the
+    /// entry, so that `enter_once`'s proof doesn't carry the composed VMCB's terms, which made its
+    /// query costly.
     #[allow(clippy::type_complexity, reason = "what the rest of the entry reads of these steps")]
     fn prepare_entry<'a>(
         &mut self,
@@ -615,6 +619,7 @@ impl<H> Runner<H> {
             check.root() == old(block).guest().nested_root,
             old(block).canonical(),
             check.cpu() == old(self).id(),
+            interrupts_exit(*old(block)),
         ensures
             old(block).flush_due() || old(block).asid_given_up() ==> r.5@.permit.fresh(),
             r.5@.permit.fresh() || old(block).spec_tag().of(
@@ -679,6 +684,7 @@ impl<H> Runner<H> {
         block.note_entry(kicked);
         let tracked prepared = Prepared { permit, taken, armed };
         proof {
+            reveal(interrupts_exit);
             lemma_switched(self.cpu, taken, *block, armed);
             lemma_prepared(prepared, self.cpu, a, before, *block, switch);
         }
@@ -714,6 +720,7 @@ impl<H> Runner<H> {
         requires
             old(self).spec_valid(old(block)),
             old(block).guest().intercepts.nmi,
+            intr_exits(old(block).placement().child, old(block).guest().intercepts),
             check.root() == old(block).guest().nested_root,
             old(block).canonical(),
             check.cpu() == old(self).id(),
@@ -776,6 +783,9 @@ impl<H> Runner<H> {
             }),
     {
         let kicked = kick && self.kick.is_some();
+        proof {
+            lemma_interrupts_exit(*block);
+        }
         let (a, snapshot, Ghost(taken), mut switch, debugctl, prepared) = self.prepare_entry(
             block,
             armed.is_some(),
@@ -791,15 +801,18 @@ impl<H> Runner<H> {
         let ghost (p, at, s) = (prepared@, *block, switch);
         // SAFETY: SVM is on with this processor's host save area (`cpu::enable`), and hv runs with
         // RFLAGS.IF clear. The block's controls keep its guest within what hv gave it, with NMIs
-        // intercepted, and no other processor runs it. They intercept SMIs for a child alone
-        // (`entry_vectors`), whose port I/O all exits (hv-vp's `lemma_ports_exit`). The host VMCB
-        // holds hv's state (`Cpu::save_host`), IA32_DEBUGCTL holds 0, and the kick is this
-        // processor's (`Runner::new`). The processor supports what `set_mitigations` turned on.
-        // The block's IA32_DEBUGCTL sets no bit but BTF (`prepare_switch`), and its filter's MSRPM
-        // intercepts the guest's writes to the MSR whatever its policy decides (`Filter`'s
-        // invariant, `filter::spec::guarded`). Its nested root, which `check` is for, holds tables
-        // that hv keeps for a guest of its own, since only hv's glue makes a check (`Refreshed`):
-        // the root's NPT, a child's, or a smoke test's. Its ASID and TLB_CONTROL are those that the
+        // intercepted, and physical interrupts too for a child, and no other processor runs it.
+        // They intercept SMIs for a child alone (`entry_vectors`), whose port I/O all exits
+        // (hv-vp's `lemma_ports_exit`). The host VMCB holds hv's state (`Cpu::save_host`),
+        // IA32_DEBUGCTL holds 0, and the kick is this processor's (`Runner::new`). The processor
+        // supports what `set_mitigations` turned on. The block's IA32_DEBUGCTL sets no bit but BTF
+        // (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to the MSR
+        // whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`), and its
+        // writes of the x2APIC ICR (`filter::spec::icr_exits`), in frames of hv's guests' filters,
+        // at the address that the filter has (`Filter::new`). Its nested root, which `check` is
+        // for, holds tables that hv keeps for a guest of its own, since only hv's glue makes a
+        // check (`Refreshed`): the root's NPT, a child's, or a smoke test's, and it's a child's
+        // only where the block is (`Block::new`). Its ASID and TLB_CONTROL are those that the
         // processor's ASIDs gave it once GIF was clear and the flush request taken (`begin_entry`),
         // so unless TLB_CONTROL is 1, the processor caches under the ASID only what walks of that
         // root filled since it last flushed what they reach, as `asid::proofs` proves against
@@ -1245,6 +1258,9 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
+        proof {
+            reveal(intr_exits);
+        }
         let info = self.run(block, check, held);
         self.given_up = gave_up_on(&info);
         info

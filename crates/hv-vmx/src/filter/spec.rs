@@ -7,6 +7,7 @@
 use hv_hwspec::addr::{PhysAddr, PhysMem};
 use hv_hwspec::bits::bit;
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_intrinsics::hardware::MSR_X2APIC_ICR;
 use hv_virt::filter::spec as virt;
 use vstd::prelude::*;
 
@@ -47,6 +48,13 @@ impl Filter {
         &&& c.io_bitmap_a == self.io_pa()
         &&& c.io_bitmap_b == self.io_pa() + 0x1000
         &&& c.msr_bitmap == self.msr_pa()
+    }
+
+    /// The word of the MSR bitmap whose bit 48 decides the guest's writes of the x2APIC ICR
+    /// (`icr_exits`), word 120h, which the processor reads 900h into the bitmap
+    /// (hv-intrinsics' `isolation::vmx_icr_word`).
+    pub open(crate) spec fn icr_word(&self) -> u64 {
+        self.msr@[0x120]
     }
 }
 
@@ -93,6 +101,12 @@ pub open spec fn msr_at(i: int) -> u32 {
 /// `i % 8` of byte `i / 8`, as the processor reads it.
 pub open spec fn bit_set(words: Seq<u64>, i: int) -> bool {
     bit(words[i / 64], (i % 64) as u64)
+}
+
+/// MSR bitmap `msr` makes a guest's writes of the x2APIC ICR exit (`view_of`), so that the guest
+/// sends no interrupt but through hv (T5). Every filter's does (`Filter::inv`).
+pub open spec fn icr_exits(msr: Seq<u64>) -> bool {
+    bit_set(msr, msr_bit(MSR_X2APIC_ICR, true))
 }
 
 /// What I/O bitmaps `io` and MSR bitmap `msr` intercept: the accesses to covered MSRs whose bits
