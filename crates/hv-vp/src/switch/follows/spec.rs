@@ -118,7 +118,7 @@ pub open spec fn at<B: ControlBlock>(s: State, cpu: CpuId, v: VpRef, p: Point<B>
     &&& runs_child(s, cpu, v, p.rec.apic)
     &&& match p.phase {
         Phase::Out => holds(s, v, p.rec),
-        Phase::Planned { plan, carried } => {
+        Phase::Planned { plan, carried, .. } => {
             &&& holds(s, v, requeued(p.rec, plan.inject, carried is Some))
             &&& p.rec.apic ==> s.vp(v).activity is Active
         },
