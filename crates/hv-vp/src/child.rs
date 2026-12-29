@@ -200,7 +200,7 @@ pub mod steps;
 #[cfg(verus_keep_ghost)]
 mod vmm;
 
-pub use held::{HeldBus, Last};
+pub use held::{HeldBus, Last, Write, Writes};
 
 use call::CallRegs;
 #[cfg(verus_keep_ghost)]
@@ -302,11 +302,14 @@ pub struct Windows {
 /// snapshot reported (`nmi`, `interrupt`); the blocking that `plan` read (`state`), the record's;
 /// whether the entry delivers a debug exception first (`debug`), from the record's pending debug
 /// exceptions and DR7; the VP's record as the run planned the entry; the delivery to redo
-/// (`redo`), the record's, and the injection that `plan` chose (`inject`); and the entries of the
-/// slot's history that the take of a fresh injection found and left (`taken`, `HeldBus::take`).
+/// (`redo`), the record's, and the injection that `plan` chose (`inject`); the entries of the
+/// slot's history that the take of a fresh injection found and left (`taken`, `HeldBus::take`); and
+/// the interrupts that the run took before and gave back, as a second look found an event that goes
+/// first (`back`, `plan_a`), each with the entries that its take and its give found and left.
 pub struct Planned<B> {
     pub words: Words,
     pub taken: Option<(Entry, Entry)>,
+    pub back: Seq<Back>,
     pub nmi: bool,
     pub interrupt: Option<u8>,
     pub state: Interruptibility,
@@ -331,10 +334,12 @@ impl<B: ControlBlock> Planned<B> {
     /// event that it can take, or none while a debug exception goes first. Since `shows` fixes `nmi`
     /// and `interrupt` from the ghost events, and the record fixes the blocking, CR8, the pending
     /// debug exception, and the delivery to redo, the plan is a function of the record and its view,
-    /// which T6's planning argument takes (#1014).
+    /// which T6's planning argument takes (#1014). Each interrupt that the run took before and gave
+    /// back went in a take and a give of its own vector (`took_back`).
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view(self.words.events);
         let g = self.rec.block.guest();
+        &&& forall|i: int| 0 <= i < self.back.len() ==> #[trigger] took_back(self.back[i])
         &&& standing(self.words)
         &&& shows(self.words, self.nmi, self.interrupt)
         &&& if self.redo is None && self.inject is Some {
@@ -362,6 +367,15 @@ impl<B: ControlBlock> Planned<B> {
         )
     }
 
+    /// The writes of the slot's event words that the plan made (#3292): the take and the give of
+    /// each interrupt that it gave back, and then the take of its fresh injection, if any.
+    pub open spec fn writes(self) -> Seq<Write> {
+        match self.taken {
+            Some(t) => back_writes(self.back).push(Write::Take(t.0, t.1)),
+            None => back_writes(self.back),
+        }
+    }
+
     /// The plan that hv-virt's `plan` makes of these, with the injection `inject`: the window of the
     /// delivery to redo while it holds it back, and otherwise those of the events that it leaves
     /// waiting, the NMI and the interrupt that the record's CR8 lets through (`above_cr8`).
@@ -383,6 +397,32 @@ impl<B: ControlBlock> Planned<B> {
                 nmi_window: self.nmi && !(fresh && self.inject == Some(Injection::Nmi)),
             }
         }
+    }
+}
+
+/// An interrupt that a stage A VP's run took and then gave back (`Planned::back`), with the entries
+/// of the slot's history that its take and its give found and left.
+pub type Back = (Injection, (Entry, Entry), (Entry, Entry));
+
+/// The interrupt `b.0`, which a stage A VP's run took and then gave back (`Planned::back`), went in
+/// one take of its vector, with entries `b.1`, and one give of it, with entries `b.2`.
+pub open spec fn took_back(b: Back) -> bool {
+    &&& took(b.1.0, b.1.1, vector_of(b.0))
+    &&& gave(b.2.0, b.2.1, vector_of(b.0))
+}
+
+/// The writes of the takes and the gives of the interrupts `back`, which a stage A VP's run took
+/// and then gave back, in their order (`Planned::writes`).
+pub open spec fn back_writes(back: Seq<Back>) -> Seq<Write>
+    decreases back.len(),
+{
+    if back.len() == 0 {
+        Seq::empty()
+    } else {
+        let b = back.last();
+        back_writes(back.drop_last()).push(Write::Take(b.1.0, b.1.1)).push(
+            Write::Give(b.2.0, b.2.1),
+        )
     }
 }
 
@@ -2740,12 +2780,14 @@ fn give_back<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     requires
         e is Nmi || e is Interrupt,
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         old(steps)@.exiting(carried),
         old(steps)@.rec().apic == apic,
     ensures
         final(steps)@.still(old(steps)@, carried),
         final(steps)@.gave(old(steps)@, returns(Some(e), carried)),
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
 {
     if is_pic(Some(e), carried) {
     } else if !apic {
@@ -2817,12 +2859,14 @@ fn keep<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
 ) -> (r: Option<Injection>)
     requires
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         interrupted is Some && held is Some ==> old(steps)@.exiting(carried),
         interrupted is Some && held is Some ==> old(steps)@.rec().apic == apic,
     ensures
         old(steps)@.exiting(carried) ==> final(steps)@.still(old(steps)@, carried),
         final(steps)@.gave(old(steps)@, displaced(interrupted, held, carried, r)),
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
         r == spec_keep(interrupted, held),
         interrupted is None || held is None ==> final(steps)@ == old(steps)@,
 {
@@ -2850,12 +2894,14 @@ fn reassert<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
 )
     requires
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         old(steps)@.exiting(carried),
         old(steps)@.rec().apic == apic,
     ensures
         final(steps)@.still(old(steps)@, carried),
         final(steps)@.gave(old(steps)@, returns(e, carried)),
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
 {
     if let Some(x) = e {
         match x {
@@ -3588,6 +3634,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
         old(steps)@.at_exit(*old(rec), at.0, info, at.1, at.2),
         old(steps)@.did().own.allows(access),
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
     ensures
         final(steps)@.quiet_since(old(steps)@),
         final(steps)@.at_exit(*final(rec), at.0, info, at.1, at.2),
@@ -3613,6 +3660,7 @@ fn vlapic_access<P: Processor<Block = B>, B: ControlBlock, M: Records<Record<B>>
         bus@.routed(r.0, !(access is PageWrite), r.1, r.2@),
         r.1 matches Some(w) ==> bits(w).contains(true),
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
 {
     reveal(ApicBus::routed);
     let operand = match access {
@@ -3855,7 +3903,7 @@ impl<B: ControlBlock> Planning<B> {
 /// run holds the seal, events only come in, so each new plan goes higher, to the NMI at most, for
 /// which it doesn't look again, as nothing goes before an NMI. The run loop needs the witnessed
 /// plan, not the snapshot and event-history proof that establish it. The plan is the witness's
-/// (`Planned::plan`).
+/// (`Planned::plan`), and `last`'s writes take the plan's, which the witness has (`Planned::writes`).
 fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     bus: &HeldBus<'_, '_, Record<B>, M, K>,
     rec: &Record<B>,
@@ -3877,13 +3925,19 @@ fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         r.1@.inject == r.0.inject,
         r.1@.plan() == r.0,
         bus.of_side(final(last)@),
+        final(last)@.side == old(last)@.side,
+        final(last)@.writes.made() == old(last)@.writes.made() + r.1@.writes(),
 {
     let (mut events, mut seen) = bus.snapshot(Tracked(None), last);
     let ghost first = seen@.value().events;
     let ghost mut floor = 0int;
+    let ghost mut back: Seq<Back> = Seq::empty();
     loop
         invariant
             bus.of_side(last@),
+            last@.side == old(last)@.side,
+            last@.writes.made() == old(last)@.writes.made() + back_writes(back),
+            forall|i: int| 0 <= i < back.len() ==> #[trigger] took_back(back[i]),
             rec.block.guest().activity is Active || rec.block.guest().activity is Halted,
             state == rec.block.guest().interruptibility(),
             debug == debug_pending_spec(
@@ -3910,6 +3964,7 @@ fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         let ghost mut planned = Planned {
             words: seen@.value(),
             taken: None,
+            back,
             nmi: events.nmi,
             interrupt: events.interrupt,
             state,
@@ -3933,6 +3988,16 @@ fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
                     let Tracked(gave) = bus.give(e, Tracked(Some(read)), last);
                     let (next, now) = bus.snapshot(Tracked(Some(gave.1)), last);
                     proof {
+                        let b = (e, taken, gave);
+                        assert(back.push(b).drop_last() =~= back);
+                        assert forall|i: int| 0 <= i < back.len() + 1 implies #[trigger] took_back(
+                            back.push(b)[i],
+                        ) by {
+                            if i < back.len() {
+                                assert(took_back(back[i]));
+                            }
+                        }
+                        back = back.push(b);
                         let f = hv_spec::state::Event {
                             source: hv_spec::state::IrqSource::Vmm,
                             vector: vector as nat,
@@ -4044,6 +4109,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
             )
         },
         bus.of_side(final(last)@),
+        final(last)@.writes == old(last)@.writes,
 {
     let (lock, instance) = bus.local();
     let ghost vp = lock.pred().vp;
@@ -4123,6 +4189,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
         old(pic).wf(),
         old(pic).carried == spec_pic_of(rec.redo, rec.redo_pic),
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         old(steps)@.ends(*rec, old(pic).left, Phase::Out, None),
         old(calls)@.made() == looked(old(steps)@.calls()).push(Call::Refresh),
     ensures
@@ -4162,6 +4229,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
             final(pic).carried is Some,
         ),
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
 {
     let state = rec.block.interruptibility();
     let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
@@ -4259,6 +4327,7 @@ proof fn planned<B: ControlBlock>(
         r.first() == steps.first(),
         r.on() == steps.on(),
         r.calls() == looked(steps.calls()).push(Call::Refresh).push(Call::Windows(w)),
+        r.writes() == Step::Planned(entry, w).writes(steps.writes()),
         r.entries() == steps.entries(),
         r.ends(rec, pic.left, Phase::Planned { plan, vmms, carried: pic.carried }, None),
 {
@@ -4293,6 +4362,7 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
         bus.of_side(old(last)@),
     ensures
         bus.of_side(final(last)@),
+        final(last)@.writes == old(last)@.writes,
         halting && !nmi ==> r.1@.ok(*rec, pic) && r.0 == r.1@.stop(),
 {
     let (lock, instance) = bus.local();
@@ -4424,6 +4494,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         child_guest(*old(rec)),
         old(steps)@.at_exit(*old(rec), left, info, held, carried),
         old(steps)@.did().own.undone(),
@@ -4447,6 +4518,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         final(rec).block.guest().activity == old(rec).block.guest().activity,
         final(rec).xcr0 == old(rec).xcr0 && final(rec).msrs == old(rec).msrs,
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
 {
     let ghost ran = *rec;
     rec.redo = keep(bus, rec.apic, carried, info.interrupted, held, last, steps);
@@ -5220,6 +5292,7 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
         len_fits(held),
         !(h is Vmm),
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         old(steps)@.exiting(carried),
         old(steps)@.rec().apic == old(rec).apic,
     ensures
@@ -5242,6 +5315,7 @@ fn settle_exit<P: Processor, H: Host<P::Block>>(
         final(cpu).current() == old(cpu).current(),
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
         concluded(*old(rec), *final(rec), info, held, h),
         h is Paging ==> !final(cpu).linear().contains(final(rec).block.guest().vp_tag),
 {
@@ -5613,6 +5687,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         *old(wake) == None,
         served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         handles(old(rec).block.guest(), old(rec).apic, disposition, info.exit),
         ready(old(rec).block, old(cpu).caps()),
         limits_ok(old(rec).table(), old(rec).limits),
@@ -5657,6 +5732,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             old(rec).limits.features,
         ),
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
         handled_as(
             disposition,
             Exited { ran: *old(rec), rec: *final(rec), info, held },
@@ -5859,6 +5935,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
         len_fits(info.interrupted),
         len_fits(held),
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         old(steps)@.exiting(carried),
         old(steps)@.rec().apic == old(rec).apic,
     ensures
@@ -5876,6 +5953,7 @@ fn unserved_exit<B: ControlBlock, H: Host<B>>(
         r is None ==> final(rec).block.guest().activity == old(rec).block.guest().activity,
         final(rec).xcr0 == old(rec).xcr0 && final(rec).msrs == old(rec).msrs,
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
         forwarded(disposition, info.exit) || passed(disposition) ==> redone(
             *old(rec),
             *final(rec),
@@ -6029,6 +6107,7 @@ proof fn exit_ended<P: Processor>(
         s.first() == start.first(),
         s.on() == start.on(),
         s.calls() == log.1,
+        s.writes() == steps.writes(),
         !s.gated() && !s.refused(),
         s.entries() == start.entries(),
         r is None ==> s.ends(e.rec, b.back, Phase::Out, None),
@@ -6165,6 +6244,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         *old(wake) == None,
         served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         handles(old(rec).block.guest(), old(rec).apic, disposition, info.exit),
         routed(old(rec).apic, disposition, info.exit),
         ready(old(rec).block, old(cpu).caps()),
@@ -6194,6 +6274,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             old(rec).limits.features,
         ),
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
         r.1.wf(),
         r.1.carried == spec_pic_of(final(rec).redo, final(rec).redo_pic),
         serves_itself(old(rec).apic, disposition, info.exit) ==> r.0 is None || r.0 == Some(
@@ -6532,6 +6613,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         entry.of(*old(rec), plan.inject, carried is Some),
         pic_from(entry, *old(rec), carried, left),
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -6597,6 +6679,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
                 GivenUp::MachineCheck,
             )) && #[trigger] returned(*final(cpu), final(rec).block, info),
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
 {
     let ghost planned = *rec;
     let ghost phase = Phase::Planned { plan, vmms, carried };
@@ -6757,6 +6840,7 @@ fn before_entry<'a, B: ControlBlock, H: Host<B>>(
         old(pic).wf(),
         old(pic).carried == spec_pic_of(old(rec).redo, old(rec).redo_pic),
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         old(steps)@.ends(*old(rec), old(pic).left, Phase::Out, None),
     ensures
         *final(checks) == *old(checks),
@@ -6770,6 +6854,7 @@ fn before_entry<'a, B: ControlBlock, H: Host<B>>(
         r matches Err(stop) ==> stop is Interrupted,
         final(pic).wf(),
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
         final(steps)@.first() == old(steps)@.first(),
         final(steps)@.on() == old(steps)@.on(),
         final(calls)@.made() == final(steps)@.calls(),
@@ -6889,6 +6974,7 @@ proof fn returned_early<B: ControlBlock>(
         r.first() == steps.first(),
         r.on() == steps.on(),
         r.calls() == Step::<B>::Yield(Stop::Interrupted, reach).calls(steps.calls()),
+        r.writes() == steps.writes(),
         !r.gated() && !r.refused(),
         r.entries() == steps.entries(),
         r.ends(rec, left, Phase::Out, Some(Stop::Interrupted)),
@@ -6970,8 +7056,9 @@ fn at_bound(
 /// itself (`HeldBus`). The run leaves in `last` the last entry of the side's history that its holds
 /// of the side found or wrote, which its dispatch's read of the TPR's class then comes at or after
 /// (`Host::shown`), or `last` as it was if it holds the side in none. Its log, `calls`, has exactly
-/// the calls of the host that its steps ask for (`Steps::calls`). Where its last step says that the
-/// gate held the entry back (`Steps::gated`), it leaves the block of such an entry (`held_back`), and
+/// the calls of the host that its steps ask for (`Steps::calls`), and `last`'s log of the writes of a
+/// stage A VP's slot's event words has exactly the ones that its steps ask for (`Steps::writes`, which
+/// start with its dispatch's). Where its last step says that the gate held the entry back (`Steps::gated`), it leaves the block of such an entry (`held_back`), and
 /// where it says that hv's checks refused it (`Steps::refused`), a VP whose state they don't admit,
 /// unless it has a delivery to redo (`turned_away`). The runs of guests that the CPU made meanwhile
 /// are the ones of its steps' entries, and in each the VP ran on its own registers
@@ -7006,6 +7093,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         spec_ctrl_apart::<P>(old(rec).block.guest().filter, old(cpu).runs_on()),
         pic matches Some(v) ==> 16 <= v,
         bus.of_side(old(last)@),
+        old(last)@.writes.made() == old(steps)@.writes(),
         checkable(*old(rec), old(cpu).caps()),
         old(rec).block.guest().activity is Active,
         features_hosted(*old(rec)),
@@ -7045,6 +7133,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         ),
         r.3 matches Some(v) ==> 16 <= v,
         bus.of_side(final(last)@),
+        final(last)@.writes.made() == final(steps)@.writes(),
 {
     let ghost placement = rec.block.placement();
     let ghost intercepts = rec.block.guest().intercepts;
@@ -7109,6 +7198,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             pic.wf(),
             pic.carried == spec_pic_of(rec.redo, rec.redo_pic),
             bus.of_side(last@),
+            last@.writes.made() == steps@.writes(),
         decreases HANDLED_LIMIT - handled,
     {
         let ghost root = rec.block.guest().nested_root;

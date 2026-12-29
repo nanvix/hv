@@ -294,14 +294,17 @@ pub struct Seen<B> {
 /// its one hv-spec step does.
 fn take_injection<B: ControlBlock, H: Host<B>>(
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
-    last: &Tracked<Last>,
+    last: &mut Tracked<Last>,
     apic: bool,
     event: Option<Injection>,
 ) -> (r: (Option<u8>, Ghost<Option<(Entry, Entry)>>))
     requires
         event_ok(event),
-        bus.of_side(last@),
+        bus.of_side(old(last)@),
     ensures
+        bus.of_side(final(last)@),
+        final(last)@.side == old(last)@.side,
+        final(last)@.words == old(last)@.words,
         r.0 matches Some(v) ==> 16 <= v,
         !apic ==> r.0 is None,
         apic ==> r.0 == spec::pic_of(event),
@@ -738,7 +741,7 @@ fn run_loaded<
         }
     }
     let mut steps: Ghost<Steps<P::Block>> = Ghost(
-        Steps::begin(first, pic, (cpu.cpu(), cpu.runs().len())),
+        Steps::begin(first, pic, (cpu.cpu(), cpu.runs().len()), last@.writes.made()),
     );
     let (stop, handled, entered, untaken, wake) = match asleep {
         Some(stop) => (stop, 0, false, pic, None),
@@ -1202,7 +1205,7 @@ pub fn dispatch<
     // The last entry of the VP's APIC history that the dispatch's holds of the side found or wrote,
     // which the run's holds then replace, and which the dispatch's read of the TPR's class comes at
     // or after (`Host::shown`), with the event words' seal, which the run writes the words with.
-    let mut last = Tracked(Last { side: None, words });
+    let mut last = Tracked(Last::new(words));
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -1242,7 +1245,12 @@ pub fn dispatch<
                                 // of its lock, which refuses a latched state that fails the checks
                                 // and then changes nothing (`latch::latch_hold`).
                                 pic =
-                                take_injection::<P::Block, H>(&bus, &last, true, inputs.event).0;
+                                take_injection::<P::Block, H>(
+                                    &bus,
+                                    &mut last,
+                                    true,
+                                    inputs.event,
+                                ).0;
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let now = timer_now(host);
@@ -1321,7 +1329,7 @@ pub fn dispatch<
                                 if !rec.apic {
                                     let given = take_injection::<P::Block, H>(
                                         &bus,
-                                        &last,
+                                        &mut last,
                                         false,
                                         inputs.event,
                                     );

@@ -40,6 +40,7 @@ use hv_virt::held::Held;
 
 #[cfg(verus_keep_ghost)]
 use super::calls::Call;
+use super::held::Write;
 #[cfg(verus_keep_ghost)]
 use super::own;
 use super::{
@@ -373,6 +374,22 @@ impl<B: ControlBlock> Step<B> {
             Step::Untaken(_) | Step::Given(_) | Step::PicBack(_) | Step::Probed(_) => made,
             Step::Accessed(_) | Step::Halted(..) => made,
             Step::Shut(_) | Step::Reflected(_) | Step::Finished(_) => made,
+        }
+    }
+
+    /// The run's writes of a stage A VP's slot's event words, which were `made`, with the ones that hv
+    /// has to make for the step (#3292): a stage A VP's plan takes its fresh injection, after the
+    /// take and the give of each interrupt that a second look had it give back (`Planned::writes`),
+    /// and a give-back gives its event back (`Given`). No other step writes the words.
+    pub open spec fn writes(self, made: Seq<Write>) -> Seq<Write> {
+        match self {
+            Step::Planned(l, _) => if l.rec.apic {
+                made
+            } else {
+                made + l.planned_a.writes()
+            },
+            Step::Given(g) => made.push(Write::Give(g.found, g.left)),
+            _ => made,
         }
     }
 
@@ -847,11 +864,13 @@ pub open spec fn refused<B: ControlBlock>(from: Point<B>, to: Point<B>) -> bool 
 }
 
 /// The steps of a VP's run, from the point where it started (`start`), on the CPU that `on` names,
-/// which had made `on.1` runs of guests then (`Processor::runs`): each step with the point that it
-/// leads to.
+/// which had made `on.1` runs of guests then (`Processor::runs`), after the writes of the VP's slot's
+/// event words that its dispatch made before it (`written`): each step with the point that it leads
+/// to.
 pub struct Steps<B> {
     pub start: Point<B>,
     pub on: (CpuId, nat),
+    pub written: Seq<Write>,
     pub steps: Seq<(Step<B>, Point<B>)>,
 }
 
@@ -894,6 +913,18 @@ impl<B: ControlBlock> Steps<B> {
             Seq::empty()
         } else {
             self.steps.last().0.calls((Steps { steps: self.steps.drop_last(), ..self }).calls())
+        }
+    }
+
+    /// The writes of the VP's slot's event words that its dispatch made before the run, and then the
+    /// ones that hv has to make for the steps, in their order (`Step::writes`).
+    pub closed spec fn writes(self) -> Seq<Write>
+        decreases self.steps.len(),
+    {
+        if self.steps.len() == 0 {
+            self.written
+        } else {
+            self.steps.last().0.writes((Steps { steps: self.steps.drop_last(), ..self }).writes())
         }
     }
 
@@ -1053,31 +1084,42 @@ impl<B: ControlBlock> Steps<B> {
     }
 
     /// A run that starts with record `rec` and the run page's PIC vector `left`, on the CPU and
-    /// after the runs that `on` gives, before its first step.
-    pub proof fn begin(rec: Record<B>, left: Option<u8>, on: (CpuId, nat)) -> (r: Self)
+    /// after the runs that `on` gives, and after the writes `written` of the VP's slot's event words,
+    /// before its first step.
+    pub proof fn begin(
+        rec: Record<B>,
+        left: Option<u8>,
+        on: (CpuId, nat),
+        written: Seq<Write>,
+    ) -> (r: Self)
         ensures
             r.ends(rec, left, Phase::Out, None),
             r.first() == (Point { rec, left, phase: Phase::Out }),
             r.on() == on,
             r.calls() == Seq::<Call>::empty(),
+            r.writes() == written,
             r.entries() == Seq::<Entered>::empty(),
     {
-        Steps { start: Point { rec, left, phase: Phase::Out }, on, steps: Seq::empty() }
+        Steps { start: Point { rec, left, phase: Phase::Out }, on, written, steps: Seq::empty() }
     }
 
-    /// Steps `r`, which are these with `step` added, ask for the calls of these and then the step's, and
-    /// their last step is `step`. Apart from `add`, so that its query doesn't unfold the calls.
+    /// Steps `r`, which are these with `step` added, ask for the calls and the writes of these and then
+    /// the step's, and their last step is `step`. Apart from `add`, so that its query doesn't unfold
+    /// the calls.
     proof fn lemma_calls(self, r: Self, step: Step<B>, to: Point<B>)
         requires
             r.steps == self.steps.push((step, to)),
             r.start == self.start,
             r.on == self.on,
+            r.written == self.written,
         ensures
             r.calls() == step.calls(self.calls()),
+            r.writes() == step.writes(self.writes()),
             r.gated() == (step matches Step::Yield(_, Reach::Gated)),
             r.refused() == step is Refused,
     {
         hide(Step::calls);
+        hide(Step::writes);
         assert(r.steps.drop_last() =~= self.steps);
     }
 
@@ -1088,6 +1130,7 @@ impl<B: ControlBlock> Steps<B> {
             r.steps == self.steps.push((step, to)),
             r.start == self.start,
             r.on == self.on,
+            r.written == self.written,
         ensures
             r.entries() == step.entries(self.at(self.steps.len() as int), to, self.entries()),
     {
@@ -1106,6 +1149,7 @@ impl<B: ControlBlock> Steps<B> {
             r.steps == self.steps.push((step, to)),
             r.start == self.start,
             r.on == self.on,
+            r.written == self.written,
             0 <= i < r.steps.len(),
         ensures
             r.step_ok(i),
@@ -1141,6 +1185,7 @@ impl<B: ControlBlock> Steps<B> {
             r.steps == self.steps.push((step, to)),
             r.start == self.start,
             r.on == self.on,
+            r.written == self.written,
             r.first() == self.first(),
             r.ends(to.rec, to.left, to.phase, step.stop()),
             r.rec() == to.rec,
@@ -1150,7 +1195,12 @@ impl<B: ControlBlock> Steps<B> {
                 &&& r.did() == did
             }),
     {
-        let r = Steps { start: self.start, on: self.on, steps: self.steps.push((step, to)) };
+        let r = Steps {
+            start: self.start,
+            on: self.on,
+            written: self.written,
+            steps: self.steps.push((step, to)),
+        };
         assert forall|i: int| 0 <= i < r.steps.len() implies #[trigger] r.step_ok(i) by {
             self.lemma_step_ok(r, step, to, i);
         }
@@ -1175,6 +1225,7 @@ impl<B: ControlBlock> Steps<B> {
             r.first() == self.first(),
             r.on() == self.on(),
             r.calls() == step.calls(self.calls()),
+            r.writes() == step.writes(self.writes()),
             r.entries() == step.entries(Point { rec, left, phase }, to, self.entries()),
             r.gated() == (step matches Step::Yield(_, Reach::Gated)),
             r.refused() == step is Refused,
@@ -1265,6 +1316,7 @@ impl<B: ControlBlock> Steps<B> {
             self.exiting(u.carried),
         ensures
             r.still(self, u.carried),
+            r.writes() == self.writes(),
             r.did() == (Did { back: self.did().back.insert(u.injection), ..self.did() }),
     {
         let p = self.at(self.steps.len() as int);
@@ -1287,6 +1339,7 @@ impl<B: ControlBlock> Steps<B> {
             self.exiting(g.carried),
         ensures
             r.still(self, g.carried),
+            r.writes() == self.writes().push(Write::Give(g.found, g.left)),
             r.did() == (Did { back: self.did().back.insert(g.injection), ..self.did() }),
     {
         let p = self.at(self.steps.len() as int);
