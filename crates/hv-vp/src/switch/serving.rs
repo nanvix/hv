@@ -7,7 +7,8 @@
 //! has the exits that hv forwards.
 //!
 //! As for those, hv-spec allows some of these exits only for a reason, which hv's run asks its host for
-//! (`grounds`). The answer is the host's word, and that the run goes by it is the run's code (#3292). For
+//! (`grounds`). The answer is the host's word, and the run's log has it, by which `super::follows::told`
+//! proves that the run goes by it (#3292). For
 //! a call that hv serves, hv-spec also wants the VP to wait for no flush already, which is the run's code
 //! alone (`unwaiting`, #2820). hv-virt's `lemma_route` gives the step for the exits that hv-spec's
 //! `exit::handled` takes (`lemma_handled`). The ones that hv answers have a step of their own
@@ -36,7 +37,7 @@ use hv_virt::guest::Reg;
 use crate::child::spec::synthetic_msr;
 use crate::child::{Served, routed, serves_itself};
 use crate::root::spec::edx_eax;
-use crate::switch::answered::{answered_as, read_as};
+use crate::switch::answered::{answered_as, read_as, read_some};
 use crate::switch::effected::{self, modeled};
 use crate::switch::spec::apic_msr;
 use crate::vps::regs::spec::{area, xmm_bits};
@@ -47,7 +48,7 @@ verus! {
 /// itself, as `x` says, and as the host told the run:
 /// - an access to an MSR: the partition's policy covers it (`Host::covered`), and what hv read of the
 ///   host to answer a synthetic MSR is the model's, at some time of the host's TSC
-///   (`answered::read_as`);
+///   (`answered::read_some`);
 /// - a VMCALL: hv keeps the partition's hypercall page, and refuses a call that the TLFS refuses
 ///   (`Host::covered`, `Host::page_read`). Any other that it serves is one that the partition's
 ///   hypercall policy lists (`Host::fast_call`), and hv read the XMMs that the CPU holds of the VP for
@@ -61,8 +62,14 @@ pub open spec fn grounds<B: ControlBlock>(s: State, cpu: CpuId, x: Served<B>) ->
     match x.exited.info.exit {
         HvExit::Msr { msr, write } => {
             &&& part.policy.msrs.contains(msr as nat)
-            &&& synthetic_msr(msr) ==> exists|tsc: nat| #[trigger]
-                read_as(s, v, msr, write, tsc, edx_eax(ran.block.guest()), x.read)
+            &&& synthetic_msr(msr) ==> read_some(
+                s,
+                v,
+                msr,
+                write,
+                edx_eax(ran.block.guest()),
+                x.read,
+            )
         },
         HvExit::Hypercall => keeps_page(part) && match x.calls {
             None => refused(regs, part.hypercall_page),
@@ -72,6 +79,29 @@ pub open spec fn grounds<B: ControlBlock>(s: State, cpu: CpuId, x: Served<B>) ->
                 &&& forall|k: int| 0 <= k < 6 ==> #[trigger] r.xmm[k] == xmm_bits(area(ran), k)
             },
         },
+        _ => true,
+    }
+}
+
+/// What hv read of the host to serve the exit that `x` says, in state `s`, in which CPU `cpu` runs a
+/// child's VP, is the model's, on the word of hv's DispatchVp glue: for a synthetic MSR, at some time
+/// of the host's TSC (`answered::read_some`), and for a call that hv serves, the XMMs that the CPU
+/// holds of the VP (`Host::xmm`). With the host's answers that the run logs, it gives `grounds`
+/// (`follows::told::lemma_serving_grounds`).
+pub open spec fn values<B: ControlBlock>(s: State, cpu: CpuId, x: Served<B>) -> bool {
+    let v = s.running(cpu);
+    let ran = x.exited.ran;
+    match x.exited.info.exit {
+        HvExit::Msr { msr, write } => synthetic_msr(msr) ==> read_some(
+            s,
+            v,
+            msr,
+            write,
+            edx_eax(ran.block.guest()),
+            x.read,
+        ),
+        HvExit::Hypercall => x.calls matches Some(r) ==> forall|k: int|
+            0 <= k < 6 ==> #[trigger] r.xmm[k] == xmm_bits(area(ran), k),
         _ => true,
     }
 }

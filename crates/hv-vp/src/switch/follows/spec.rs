@@ -14,6 +14,7 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
 use hv_spec::abi::apic::vlapic_names;
 use hv_spec::exit::flush::child_call;
 use hv_spec::exit::{
@@ -22,7 +23,7 @@ use hv_spec::exit::{
 };
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
-use hv_spec::state::{Activity, Backend, Event, IrqSource, State, Vp};
+use hv_spec::state::{Activity, Backend, Event, IrqSource, Partition, State, Vp};
 use hv_spec::system::{Step as SpecStep, beside, next, runs};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -34,7 +35,7 @@ use crate::apic::halt::Halt as HvHalt;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::{fresh, tied_view};
 use crate::apic::regs::spec::side_regs;
-use crate::child::steps::{Phase, Point, Step, Steps, ran};
+use crate::child::steps::{Asked, Phase, Point, Step, Steps, ran};
 use crate::child::{Accessed, Served, concluded, requeued, spec_is_pic, spec_keep};
 use crate::directory::events::spec::vector_of;
 use crate::record::Record;
@@ -253,6 +254,22 @@ pub open spec fn may_access<B: ControlBlock>(a: Accessed<B>, s: State) -> bool {
     }
 }
 
+/// The host's answers `a` at an exit of a VP of partition `part`, which the run logs (`Step::Asked`),
+/// are the partition's, on the word of hv's DispatchVp glue: whether the MSR policy covers the MSR that
+/// hv asks about (`Host::covered`); for a VMCALL, whether it covers the guest OS ID MSR, and then the
+/// hypercall MSR; while hv keeps the page, the hypercall MSR (`Host::page_read`); and for a call that
+/// hv asks the hypercall policy about, whether the policy lists it (`Host::fast_call`).
+pub open spec fn answered_by(part: Partition, a: Asked) -> bool {
+    let msrs = part.policy.msrs;
+    &&& a.asks_msr() ==> a.covered == msrs.contains(a.exit->Msr_msr as nat)
+    &&& a.exit is Hypercall ==> {
+        &&& a.os == msrs.contains(MSR_GUEST_OS_ID as nat)
+        &&& a.os ==> a.hc == msrs.contains(MSR_HYPERCALL as nat)
+        &&& a.keeps() ==> a.page as nat == part.hypercall_page.msr
+        &&& a.listing() ==> a.listed == part.hypercall_policy.contains(a.code as nat)
+    }
+}
+
 impl<B: ControlBlock> Leg<B> {
     /// The registers that the VP has once it ran to the ones that record `rec` holds, with its vLAPIC
     /// as its APIC side has it, which only hv changes.
@@ -436,6 +453,13 @@ impl<B: ControlBlock> Leg<B> {
         self.from.phase matches Phase::Exited { did, .. } && did.own is Claimed
     }
 
+    /// The host's answers at the exit where the step starts, if hv asked them, are the VP's
+    /// partition's in `s` (`answered_by`).
+    pub open spec fn answered(self) -> bool {
+        self.from.phase matches Phase::Exited { did, .. } && did.asked matches Some(a)
+            ==> answered_by(self.s.partitions[self.v.partition], a)
+    }
+
     /// hv-spec's own steps for the run's step lead from `s` to `t`:
     /// - for a plan, a due timer's `Expire`, for a stage B VP, and `Inject` of the event that it took
     ///   fresh, if any;
@@ -542,13 +566,14 @@ impl<B: ControlBlock> Leg<B> {
     /// `locked`). Besides that:
     /// - for an access to the vLAPIC, hv-spec's VP may make it (`may_access`);
     /// - for a stage B VP's HLT, the window that the VMM asks for in the run page is hv-spec's;
-    /// - for an exit that hv forwards, but a stage A VP's HLT, hv-spec's state has the grounds on which hv
-    ///   forwards it, as the host told the run (`switch::forwarded::grounds`): the partition's policy doesn't
-    ///   cover the MSR, its space doesn't allow the access, or hv doesn't have to answer the VMCALL;
-    /// - for an exit that hv serves, hv-spec's state has the grounds on which hv serves it, as the host told
-    ///   the run (`switch::serving::grounds`): the policy covers the MSR, or has the call, and what hv read
-    ///   of the host to answer it is the model's, on the word of hv's DispatchVp glue. The platform's
-    ///   backend is the one of the host;
+    /// - at an exit where hv asked the host where it goes, the answers are the VP's partition's, on the
+    ///   word of hv's DispatchVp glue (`answered`). From them, the run's log gives the grounds on which
+    ///   hv forwards an MSR's access or a VMCALL, or serves either itself (`super::told`);
+    /// - for a nested fault that hv forwards, hv-spec's state has the grounds on which hv forwards it, as
+    ///   the host told the run (`switch::forwarded::grounds`): its space doesn't allow the access
+    ///   (`Host::spurious`), or the processor refuses the address;
+    /// - for an exit that hv serves, what hv read of the host to answer it is the model's, on the word of
+    ///   hv's DispatchVp glue (`switch::serving::values`). The platform's backend is the one of the host;
     /// - for a call that hv serves, the VP waits for no flush already (`switch::serving::unwaiting`): hv
     ///   ends each one before the VP runs on, which is the run's code, and not the host's word (#2820);
     /// - for a call that flushes, hv-spec has steps from elsewhere while hv waits for its targets, and they
@@ -565,10 +590,11 @@ impl<B: ControlBlock> Leg<B> {
         &&& self.side matches Some(l) ==> sided(x, l, self.from.left)
         &&& self.found() == self.side && self.locked() == self.v
         &&& !apic && self.step is Planned ==> self.at_take()
+        &&& self.answered()
         &&& match self.step {
             Step::Accessed(a) => a.outcome is Unclaimed || may_access(a, self.s),
             Step::Halted(_, d) => d.window == x.window,
-            Step::Forwarded(e, _) => e.info.exit is Hlt || grounds(
+            Step::Forwarded(e, _) => e.info.exit is NestedFault ==> grounds(
                 self.ran(e.at()),
                 self.cpu,
                 e.info.exit,
@@ -576,7 +602,7 @@ impl<B: ControlBlock> Leg<B> {
             Step::Served(y) => {
                 let b = self.ran(y.exited.at());
                 &&& y.syscfg == (self.s.platform.backend == Backend::Svm)
-                &&& serving::grounds(b, self.cpu, y)
+                &&& serving::values(b, self.cpu, y)
                 &&& serving::unwaiting(b, self.v, y)
                 &&& serving::flushes(b, self.v, y) ==> exists|t: State| #[trigger] self.takes(t)
             },

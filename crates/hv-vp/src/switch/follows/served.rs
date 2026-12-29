@@ -19,6 +19,7 @@ use hv_virt::exit::Exit as HvExit;
 use super::exits::{lemma_at_exit, lemma_exits, lemma_out};
 use super::planned::lemma_sound;
 use super::spec::{Leg, Way, holds, runs_child, sound};
+use super::told::lemma_serving_grounds;
 use crate::apic::history::LocalView;
 use crate::child::steps::Step;
 use crate::child::{Exited, Served};
@@ -300,12 +301,13 @@ pub(super) proof fn lemma_served<B: ControlBlock>(leg: Leg<B>)
         lemma_at_exit(leg, x.exited, x.exited.at());
         assert({
             &&& x.syscfg == (leg.s.platform.backend == Backend::Svm)
-            &&& grounds(b, leg.cpu, x)
+            &&& serving::values(b, leg.cpu, x)
             &&& unwaiting(b, leg.v, x)
             &&& flushes(b, leg.v, x) ==> exists|t: State| #[trigger] leg.takes(t)
         }) by {
             reveal(Leg::given);
         }
+        lemma_serving_grounds(leg, x);
         if !flushes(b, leg.v, x) {
             lemma_serves(leg, x);
         }

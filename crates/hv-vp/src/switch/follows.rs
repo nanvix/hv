@@ -52,6 +52,7 @@ pub mod side;
 pub mod spec;
 pub mod stage_b;
 pub mod tail;
+pub mod told;
 
 use exits::{lemma_forwarded, lemma_passed, lemma_reflected, lemma_shut};
 use live::{lemma_live, lemma_live_over, lemma_live_own, live, live_point, on_cpu};

@@ -21,6 +21,7 @@ use super::super::served::{
 };
 use super::super::side::{lemma_modeled, lemma_models};
 use super::super::spec::{Leg, Way, at, ended, holds, runs_child, sided, sound, worked};
+use super::super::told::{lemma_forwarded_grounds, lemma_serving_grounds};
 use super::work::lemma_runs;
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
@@ -29,7 +30,7 @@ use crate::switch::answered::{lemma_flush_regs, lemma_own_regs, lemma_synthetic_
 use crate::switch::effected::lemma_effected_regs;
 use crate::switch::exited::lemma_exited_b;
 use crate::switch::flushed::{lemma_flush_events, lemma_flushed_b};
-use crate::switch::forwarded::{grounds, is_exit};
+use crate::switch::forwarded::is_exit;
 use crate::switch::own::{lemma_answered_b, lemma_own_step, lemma_regs_only_stays};
 use crate::switch::reflected::{lemma_injected_b, lemma_reflected_b, uncut};
 use crate::switch::served::lemma_served_b;
@@ -79,9 +80,7 @@ pub(in crate::switch::follows) proof fn lemma_forwarded<B: ControlBlock>(leg: Le
         reveal(Exited::ok);
     }
     lemma_runs(leg, e.rec);
-    assert(grounds(b, cpu, e.info.exit)) by {
-        reveal(Leg::given);
-    }
+    lemma_forwarded_grounds(leg, e, stop);
     lemma_sends(leg, e, stop);
     assert forall|t: State| #[trigger] leg.takes(t) implies leg.leads(t) by {
         reveal(Leg::takes);
@@ -404,12 +403,13 @@ pub(in crate::switch::follows) proof fn lemma_served<B: ControlBlock>(leg: Leg<B
         lemma_runs(leg, x.exited.at());
         assert({
             &&& x.syscfg == (leg.s.platform.backend == Backend::Svm)
-            &&& serving::grounds(b, leg.cpu, x)
+            &&& serving::values(b, leg.cpu, x)
             &&& serving::unwaiting(b, leg.v, x)
             &&& serving::flushes(b, leg.v, x) ==> exists|t: State| #[trigger] leg.takes(t)
         }) by {
             reveal(Leg::given);
         }
+        lemma_serving_grounds(leg, x);
         if !serving::flushes(b, leg.v, x) {
             lemma_serves(leg, x);
         }
