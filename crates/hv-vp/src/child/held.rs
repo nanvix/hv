@@ -9,15 +9,37 @@ use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 use hv_abi_verus::vp::WakeSet;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::lapic::cr8_from_tpr;
 use hv_shootdown::partition::Kick;
-use hv_virt::event::Injection;
+use hv_spec::prim::VpRef;
+use hv_spec::state::Event;
+use hv_virt::event::{Injection, Interruptibility};
 
 #[cfg(verus_keep_ghost)]
 use super::calls::Call;
 use super::calls::Calls;
 use super::{ApicBus, Events};
+#[cfg(verus_keep_ghost)]
+use crate::apic::access::spec::applies;
+use crate::apic::access::{Access, Outcome};
+#[cfg(verus_keep_ghost)]
+use crate::apic::halt::spec::holds;
+use crate::apic::halt::{Halt, Waiting};
 use crate::apic::history::LocalHistory;
-use crate::apic::{LocalCell, LocalPred};
+use crate::apic::plan::Taken;
+#[cfg(verus_keep_ghost)]
+use crate::apic::plan::spec::{accepts_pic, plans, tied_view, vlapic_regs_wf};
+#[cfg(verus_keep_ghost)]
+use crate::apic::shut::spec::unhalted;
+use crate::apic::timer::Now;
+#[cfg(verus_keep_ghost)]
+use crate::apic::timer::spec::reports as reports_deadline;
+#[cfg(verus_keep_ghost)]
+use crate::apic::untake::spec::{takes_back, untakes};
+use crate::apic::{LocalCell, LocalPred, plan, send};
+#[cfg(verus_only)]
+use crate::apic::{from_child, latched};
 use crate::directory::events::Entry;
 use crate::directory::events::protocol::EventProtocol;
 #[cfg(verus_keep_ghost)]
@@ -31,6 +53,8 @@ use crate::directory::ipi::Trace;
 use crate::directory::ipi::spec::reported;
 use crate::directory::slot::Claim;
 use crate::directory::{Records, VP_WORDS};
+#[cfg(verus_keep_ghost)]
+use crate::switch::spec::apic_msr as spec_apic_msr;
 
 verus! {
 
@@ -96,18 +120,20 @@ pub tracked struct Last {
 
 /// The APIC bus of a dispatch that holds the bus's slot (`ApicBus::holds`) and checked the bus well
 /// formed (`ApicBus::wf`), for the holds of the VP's APIC side and the ICR sends of the dispatch
-/// and of the run that it starts. They take from it only the held slot's side (`local`), with the
-/// seal that the dispatch took from its claim, unsealed (`seal`), the slot's event words
+/// and of the run that it starts. They take from it only the held slot's side, in holds that write
+/// it with the seal that the dispatch took from its claim, unsealed (`plan_take`, `untake`, `apply`,
+/// `hold`, `unhalt`), or that only read it (`apply`, `cr8`, `deadline`), the slot's event words
 /// (`snapshot`, `take`, `give`), the VP's index (`vp`) and its partition (`partition`), its stale
-/// mark (`take_stale`, `is_stale`), its remote TLB flushes (`flush`,
-/// `finish_flush`), and sends within the bus's partition (`send_ipi`), with no proof of their own
-/// that it's well formed, and never the bus itself, whose fields are private: so verified code
-/// can't point them at another slot's side, or another partition. It borrows the claim's seal, the
-/// side's only one, rather than the claim, from which the dispatch takes the VP's record for the
-/// run, so the one that `dispatch` builds can't outlive the claim. The slot parks the VP only with
-/// the seal back in the claim (`Slot::park`), and parking one shut without it needs the side's mark
-/// (`Slot::park_shut`), which `dispatch` never gets: `Slot::create` gives it to its caller, and its
-/// only production caller is the VP port's CreateVp.
+/// mark (`take_stale`, `is_stale`), its remote TLB flushes (`flush`, `finish_flush`), and sends
+/// within the bus's partition (`send_ipi`), with no proof of their own that it's well formed, and
+/// never the bus itself, whose fields are private, nor the side's lock or seal: so verified code
+/// can't point them at another slot's side, or another partition, nor hold the side but in these
+/// holds (#3292). It borrows the claim's seal, the side's only one, rather than the claim, from
+/// which the dispatch takes the VP's record for the run, so the one that `dispatch` builds can't
+/// outlive the claim. The slot parks the VP only with the seal back in the claim (`Slot::park`),
+/// and parking one shut without it needs the side's mark (`Slot::park_shut`), which `dispatch`
+/// never gets: `Slot::create` gives it to its caller, and its only production caller is the VP
+/// port's CreateVp.
 pub struct HeldBus<'b, 'a, R, M: Records<R>, K: Kick> {
     bus: &'b ApicBus<'a, R, M, K>,
     // Only ghost code reads it, and plain builds erase ghost code.
@@ -180,34 +206,327 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         )
     }
 
-    /// The APIC side of the held slot, the bus's VP's, and its history.
-    pub fn local(&self) -> (r: (
+    /// The instance of the history of the held slot's APIC side.
+    pub open spec fn side_id(self) -> vstd::tokens::InstanceId {
+        self@.directory().history_id(self@.partition() as nat, self@.vp() as nat)
+    }
+
+    /// The APIC side of the held slot, the bus's VP's, its history, and the seal of the side,
+    /// unsealed, for the holds below, which alone write it.
+    fn side(&self) -> (r: (
         &'a RwLock<LocalCell, LocalPred>,
         Tracked<&'a LocalHistory::Instance>,
+        Tracked<&'b LocalHistory::sealed>,
     ))
         ensures
             r.0.pred().inst == r.1@.id(),
-            r.1@.id() == self@.directory().history_id(self@.partition() as nat, self@.vp() as nat),
+            r.1@.id() == self.side_id(),
+            r.2@.instance_id() == self.side_id(),
+            !r.2@.value(),
     {
         proof {
             use_type_invariant(self);
         }
-        self.bus.local()
+        let (lock, instance) = self.bus.local();
+        (lock, instance, self.seal)
     }
 
-    /// The seal of the held slot's APIC side, unsealed, for the dispatch's writes of the side.
-    pub fn seal(&self) -> (r: Tracked<&'b LocalHistory::sealed>)
+    /// Plans the next entry of the bus's VP, a stage B one, and takes what the plan injects fresh,
+    /// in one hold of its APIC side (`apic::plan::plan_take`), and returns the VP that the side's
+    /// slot holds, from which the timer's expiry pends its events.
+    // Plain builds erase `last`, which only ghost code reads; the plan needs each of its inputs.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_take(
+        &self,
+        redo: Option<Injection>,
+        state: Interruptibility,
+        debug: bool,
+        pic: Option<u8>,
+        now: Option<Now>,
+        last: &mut Tracked<Last>,
+    ) -> (r: (Option<Taken>, Tracked<plan::Entries>, Ghost<VpRef>))
+        requires
+            self.of_side(old(last)@),
         ensures
-            r@.instance_id() == self@.directory().history_id(
-                self@.partition() as nat,
-                self@.vp() as nat,
-            ),
-            !r@.value(),
+            self.of_side(final(last)@),
+            final(last)@.side == Some(r.1@.2),
+            final(last)@.words == old(last)@.words,
+            final(last)@.writes == old(last)@.writes,
+            r.1@.0.instance_id() == self.side_id(),
+            r.1@.1.instance_id() == self.side_id(),
+            r.1@.2.instance_id() == self.side_id(),
+            r.1@.1.key() == r.1@.0.key() || r.1@.1.key() == r.1@.0.key() + 1,
+            r.1@.2.key() == r.1@.1.key() + 1,
+            r.0 is None ==> {
+                &&& r.1@.1 == r.1@.0
+                &&& r.1@.2.value() == r.1@.0.value()
+                &&& r.1@.0.value() matches Some(v) ==> !(v.activity is Active) || latched(v.events)
+            },
+            r.0 matches Some(t) ==> {
+                &&& r.1@.0.value() is Some
+                &&& r.1@.1.value() is Some
+                &&& r.1@.2.value() is Some
+                &&& plans(
+                    r.1@.0.value()->Some_0,
+                    r.1@.1.value()->Some_0,
+                    r.1@.2.value()->Some_0,
+                    r.1@.1.key() == r.1@.0.key(),
+                    r.2@,
+                    redo,
+                    state,
+                    debug,
+                    pic,
+                    now,
+                    t.plan,
+                    t.pic,
+                )
+                &&& t.accepts == accepts_pic(r.1@.1.value()->Some_0)
+                &&& now matches Some(now) ==> reports_deadline(
+                    r.1@.2.value()->Some_0,
+                    now,
+                    t.deadline,
+                )
+                &&& vlapic_regs_wf(r.1@.0.value()->Some_0)
+                &&& vlapic_regs_wf(r.1@.1.value()->Some_0)
+            },
     {
+        let (lock, instance, seal) = self.side();
+        let ghost vp = lock.pred().vp;
+        let (r, Tracked(entries)) = plan::plan_take(
+            lock,
+            instance,
+            seal,
+            Ghost(vp),
+            redo,
+            state,
+            debug,
+            pic,
+            now,
+        );
         proof {
-            use_type_invariant(self);
+            let tracked l = last.borrow_mut();
+            l.side = Some(entries.2);
         }
-        self.seal
+        (r, Tracked(entries), Ghost(vp))
+    }
+
+    /// Takes back injection `i`, an NMI or an external interrupt that the VMM's event `e` stands
+    /// for, into the APIC side of the bus's VP, a stage B one, in one hold (`apic::untake::untake`),
+    /// and returns the VP that the side's slot holds.
+    // Plain builds erase `e` and `last`, which only ghost code reads.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn untake(&self, Ghost(e): Ghost<Event>, i: Injection, last: &mut Tracked<Last>) -> (r: (
+        Tracked<send::Entries>,
+        Ghost<VpRef>,
+    ))
+        requires
+            takes_back(i, e),
+            e.source is Vmm,
+            self.of_side(old(last)@),
+        ensures
+            self.of_side(final(last)@),
+            final(last)@.side == Some(r.0@.1),
+            final(last)@.words == old(last)@.words,
+            final(last)@.writes == old(last)@.writes,
+            r.0@.0.instance_id() == self.side_id(),
+            r.0@.1.instance_id() == self.side_id(),
+            r.0@.1.key() == r.0@.0.key() + 1,
+            r.0@.0.value() is None <==> r.0@.1.value() is None,
+            r.0@.0.value() is Some ==> r.0@.1.value()->Some_0 == untakes(r.0@.0.value()->Some_0, e),
+            r.0@.0.value() matches Some(f) ==> tied_view(f) && vlapic_regs_wf(f),
+    {
+        let (lock, instance, seal) = self.side();
+        let ghost vp = lock.pred().vp;
+        let Tracked(entries) = crate::apic::untake::untake(lock, instance, seal, Ghost(e), i);
+        proof {
+            let tracked l = last.borrow_mut();
+            l.side = Some(entries.1);
+        }
+        (Tracked(entries), Ghost(vp))
+    }
+
+    /// Serves the access `access` of the bus's VP, a stage B one, from its APIC side
+    /// (`apic::access::apply`), and returns the VP that the side's slot holds.
+    // Plain builds erase `last`, which only ghost code reads.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn apply(
+        &self,
+        access: Access,
+        operand: u64,
+        width: u64,
+        tsc: u64,
+        last: &mut Tracked<Last>,
+    ) -> (r: (Outcome, Tracked<send::Entries>, Ghost<VpRef>))
+        requires
+            width < 64,
+            access matches Access::Read(msr) ==> spec_apic_msr(msr),
+            access matches Access::Write(msr) ==> spec_apic_msr(msr),
+            self.of_side(old(last)@),
+        ensures
+            self.of_side(final(last)@),
+            final(last)@.side == Some(r.1@.1),
+            final(last)@.words == old(last)@.words,
+            final(last)@.writes == old(last)@.writes,
+            r.1@.0.instance_id() == self.side_id(),
+            r.1@.1.instance_id() == self.side_id(),
+            r.0 is Gone <==> r.1@.0.value() is None,
+            r.1@.0.value() is None <==> r.1@.1.value() is None,
+            r.0 is Written ==> r.1@.1.key() == r.1@.0.key() + 1,
+            !(r.0 is Written) ==> r.1@.1 == r.1@.0,
+            access is Read || access is Cr8Read || access is PageRead ==> r.1@.1 == r.1@.0,
+            access is PageRead || access is PageWrite ==> !(r.0 is Fault),
+            r.1@.0.value() is Some ==> applies(
+                r.1@.0.value()->Some_0,
+                r.1@.1.value()->Some_0,
+                r.2@,
+                access,
+                operand,
+                width,
+                tsc,
+                r.0,
+            ),
+    {
+        let (lock, instance, seal) = self.side();
+        let ghost vp = lock.pred().vp;
+        let (o, Tracked(entries)) = crate::apic::access::apply(
+            lock,
+            instance,
+            seal,
+            Ghost(vp),
+            access,
+            operand,
+            width,
+            tsc,
+        );
+        proof {
+            let tracked l = last.borrow_mut();
+            l.side = Some(entries.1);
+        }
+        (o, Tracked(entries), Ghost(vp))
+    }
+
+    /// Decides what hv does with the bus's VP, a stage B one, at its HLT or as its APIC side says,
+    /// in one hold of the side (`apic::halt::hold`).
+    // Plain builds erase `last`, which only ghost code reads; the decision needs each of its inputs.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn hold(
+        &self,
+        nmi: bool,
+        halting: bool,
+        w: Waiting,
+        pic: Option<u8>,
+        now: Now,
+        last: &mut Tracked<Last>,
+    ) -> (r: (Option<Option<Halt>>, Tracked<plan::Entries>, Ghost<VpRef>))
+        requires
+            self.of_side(old(last)@),
+        ensures
+            self.of_side(final(last)@),
+            final(last)@.side == Some(r.1@.2),
+            final(last)@.words == old(last)@.words,
+            final(last)@.writes == old(last)@.writes,
+            r.1@.0.instance_id() == self.side_id(),
+            r.1@.1.instance_id() == self.side_id(),
+            r.1@.2.instance_id() == self.side_id(),
+            r.1@.1.key() == r.1@.0.key() || r.1@.1.key() == r.1@.0.key() + 1,
+            r.1@.2.key() == r.1@.1.key() + 1,
+            r.0 is None ==> r.1@.0.value() is None && r.1@.1 == r.1@.0 && r.1@.2.value() is None,
+            r.0 matches Some(d) ==> {
+                &&& r.1@.0.value() is Some
+                &&& r.1@.1.value() is Some
+                &&& r.1@.2.value() is Some
+                &&& holds(
+                    r.1@.0.value()->Some_0,
+                    r.1@.1.value()->Some_0,
+                    r.1@.2.value()->Some_0,
+                    r.1@.1.key() == r.1@.0.key(),
+                    r.2@,
+                    nmi,
+                    halting,
+                    w,
+                    pic,
+                    now,
+                    d,
+                )
+            },
+    {
+        let (lock, instance, seal) = self.side();
+        let ghost vp = lock.pred().vp;
+        let (r, Tracked(entries)) = crate::apic::halt::hold(
+            lock,
+            instance,
+            seal,
+            Ghost(vp),
+            nmi,
+            halting,
+            w,
+            pic,
+            now,
+        );
+        proof {
+            let tracked l = last.borrow_mut();
+            l.side = Some(entries.2);
+        }
+        (r, Tracked(entries), Ghost(vp))
+    }
+
+    /// Makes the bus's VP, a stage B one, active again if its APIC side says that it's halted, in
+    /// one hold of the side (`apic::shut::unhalt`).
+    // Plain builds erase `last`, which only ghost code reads.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn unhalt(&self, last: &mut Tracked<Last>) -> (r: Tracked<send::Entries>)
+        requires
+            self.of_side(old(last)@),
+        ensures
+            self.of_side(final(last)@),
+            final(last)@.side == Some(r@.1),
+            final(last)@.words == old(last)@.words,
+            final(last)@.writes == old(last)@.writes,
+            r@.0.instance_id() == self.side_id(),
+            r@.1.instance_id() == self.side_id(),
+            r@.1.key() == r@.0.key() + 1,
+            r@.0.value() is None <==> r@.1.value() is None,
+            r@.0.value() is Some ==> r@.1.value()->Some_0 == unhalted(r@.0.value()->Some_0),
+    {
+        let (lock, instance, seal) = self.side();
+        let Tracked(entries) = crate::apic::shut::unhalt(lock, instance, seal);
+        proof {
+            let tracked l = last.borrow_mut();
+            l.side = Some(entries.1);
+        }
+        Tracked(entries)
+    }
+
+    /// The CR8 class of the bus's VP's APIC side, read in one hold that only reads
+    /// (`apic::regs::cr8`), with the history's entry for the side that it read, no earlier than the
+    /// last one that `last` holds, if any.
+    // Plain builds erase `last`, which only ghost code reads.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn cr8(&self, Tracked(last): Tracked<&Last>) -> (r: (
+        Option<u8>,
+        Tracked<LocalHistory::history>,
+    ))
+        requires
+            self.of_side(*last),
+        ensures
+            r.1@.instance_id() == self.side_id(),
+            last.side matches Some(e) ==> e.key() <= r.1@.key(),
+            r.0 is None <==> r.1@.value() is None,
+            r.0 matches Some(c) ==> c < 16 && c as u64 == cr8_from_tpr(
+                r.1@.value()->Some_0.apic.ints.tpr,
+            ),
+    {
+        let (lock, instance, _) = self.side();
+        crate::apic::regs::cr8(lock, instance, Tracked(&last.side))
+    }
+
+    /// The run page's deadline for the timer of the bus's VP's APIC side at `now`, read in one hold
+    /// that only reads (`apic::timer::deadline`), or 0 for a slot that holds no side.
+    pub fn deadline(&self, now: Now) -> u64 {
+        let (lock, _, _) = self.side();
+        crate::apic::timer::deadline(lock, now)
     }
 
     /// The events asserted for the bus's VP, read with the seal of its slot's event words that
