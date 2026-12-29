@@ -387,7 +387,7 @@ impl<B: ControlBlock> Step<B> {
             } else {
                 made + l.planned_a.writes()
             },
-            Step::Given(g) => made.push(Write::Give(g.found, g.left)),
+            Step::Given(g) => made.push(Write::Give(g.injection, g.found, g.left)),
             _ => made,
         }
     }
@@ -946,11 +946,12 @@ impl<B: ControlBlock> Steps<B> {
         Steps { steps: self.steps.take(i), ..self }
     }
 
-    /// The run started where `old` did, and hv has to make no call for these steps beyond `old`'s, and
-    /// entered the VP in none of them.
+    /// The run started where `old` did, after the same writes of its dispatch, and hv has to make no
+    /// call for these steps beyond `old`'s, and entered the VP in none of them.
     pub open spec fn quiet_since(self, old: Self) -> bool {
         &&& self.first() == old.first()
         &&& self.on() == old.on()
+        &&& self.written == old.written
         &&& self.calls() == old.calls()
         &&& self.entries() == old.entries()
     }
@@ -1095,6 +1096,7 @@ impl<B: ControlBlock> Steps<B> {
             r.ends(rec, left, Phase::Out, None),
             r.first() == (Point { rec, left, phase: Phase::Out }),
             r.on() == on,
+            r.written == written,
             r.calls() == Seq::<Call>::empty(),
             r.writes() == written,
             r.entries() == Seq::<Entered>::empty(),
@@ -1223,6 +1225,7 @@ impl<B: ControlBlock> Steps<B> {
         ensures
             r.first() == self.first(),
             r.on() == self.on(),
+            r.written == self.written,
             r.calls() == step.calls(self.calls()),
             r.writes() == step.writes(self.writes()),
             r.entries() == step.entries(Point { rec, left, phase }, to, self.entries()),
@@ -1338,7 +1341,7 @@ impl<B: ControlBlock> Steps<B> {
             self.exiting(g.carried),
         ensures
             r.still(self, g.carried),
-            r.writes() == self.writes().push(Write::Give(g.found, g.left)),
+            r.writes() == self.writes().push(Write::Give(g.injection, g.found, g.left)),
             r.did() == (Did { back: self.did().back.insert(g.injection), ..self.did() }),
     {
         let p = self.at(self.steps.len() as int);

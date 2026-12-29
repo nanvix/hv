@@ -200,6 +200,8 @@ pub mod steps;
 #[cfg(verus_keep_ghost)]
 mod vmm;
 
+#[cfg(verus_keep_ghost)]
+pub use held::given_writes;
 pub use held::{HeldBus, Last, Write, Writes};
 
 use call::CallRegs;
@@ -371,7 +373,7 @@ impl<B: ControlBlock> Planned<B> {
     /// each interrupt that it gave back, and then the take of its fresh injection, if any.
     pub open spec fn writes(self) -> Seq<Write> {
         match self.taken {
-            Some(t) => back_writes(self.back).push(Write::Take(t.0, t.1)),
+            Some(t) => back_writes(self.back).push(Write::Take(self.inject->Some_0, t.0, t.1)),
             None => back_writes(self.back),
         }
     }
@@ -405,8 +407,12 @@ impl<B: ControlBlock> Planned<B> {
 pub type Back = (Injection, (Entry, Entry), (Entry, Entry));
 
 /// The interrupt `b.0`, which a stage A VP's run took and then gave back (`Planned::back`), went in
-/// one take of its vector, with entries `b.1`, and one give of it, with entries `b.2`.
+/// one take of its vector, with entries `b.1`, from words that had it, and one give of it, with
+/// entries `b.2`.
 pub open spec fn took_back(b: Back) -> bool {
+    &&& b.1.0.value().events.contains(
+        hv_spec::state::Event { source: hv_spec::state::IrqSource::Vmm, vector: vector_of(b.0) },
+    )
     &&& took(b.1.0, b.1.1, vector_of(b.0))
     &&& gave(b.2.0, b.2.1, vector_of(b.0))
 }
@@ -420,8 +426,8 @@ pub open spec fn back_writes(back: Seq<Back>) -> Seq<Write>
         Seq::empty()
     } else {
         let b = back.last();
-        back_writes(back.drop_last()).push(Write::Take(b.1.0, b.1.1)).push(
-            Write::Give(b.2.0, b.2.1),
+        back_writes(back.drop_last()).push(Write::Take(b.0, b.1.0, b.1.1)).push(
+            Write::Give(b.0, b.2.0, b.2.1),
         )
     }
 }
@@ -3990,6 +3996,8 @@ fn plan_a<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
                     let (next, now) = bus.snapshot(Tracked(Some(gave.1)), last);
                     proof {
                         let b = (e, taken, gave);
+                        // The take found the interrupt, which the snapshot had.
+                        assert(vectors(planned.words.words).contains(vector as nat));
                         assert(back.push(b).drop_last() =~= back);
                         assert forall|i: int| 0 <= i < back.len() + 1 implies #[trigger] took_back(
                             back.push(b)[i],
@@ -4198,6 +4206,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
         r matches Some((plan, windows, _, _, _)) ==> {
             &&& final(steps)@.first() == old(steps)@.first()
             &&& final(steps)@.on() == old(steps)@.on()
+            &&& final(steps)@.written == old(steps)@.written
             &&& final(calls)@.made() == final(steps)@.calls()
             &&& final(steps)@.entries() == old(steps)@.entries()
             &&& final(steps)@.ends(
@@ -4327,6 +4336,7 @@ proof fn planned<B: ControlBlock>(
     ensures
         r.first() == steps.first(),
         r.on() == steps.on(),
+        r.written == steps.written,
         r.calls() == looked(steps.calls()).push(Call::Refresh).push(Call::Windows(w)),
         r.writes() == Step::Planned(entry, w).writes(steps.writes()),
         r.entries() == steps.entries(),
@@ -6107,6 +6117,7 @@ proof fn exit_ended<P: Processor>(
     ensures
         s.first() == start.first(),
         s.on() == start.on(),
+        s.written == start.written,
         s.calls() == log.1,
         s.writes() == steps.writes(),
         !s.gated() && !s.refused(),
@@ -6283,6 +6294,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         ) || r.0 == Some((Stop::Shutdown, false)),
         final(steps)@.first() == old(steps)@.first(),
         final(steps)@.on() == old(steps)@.on(),
+        final(steps)@.written == old(steps)@.written,
         final(calls)@.made() == final(steps)@.calls(),
         !final(steps)@.gated() && !final(steps)@.refused(),
         final(steps)@.entries() == old(steps)@.entries(),
@@ -6650,6 +6662,7 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         },
         final(steps)@.first() == old(steps)@.first(),
         final(steps)@.on() == old(steps)@.on(),
+        final(steps)@.written == old(steps)@.written,
         final(calls)@.made() == final(steps)@.calls(),
         Switched::of(final(regs)@, *final(rec)).current(),
         r == Err::<ExitInfo, Stop>(Stop::MachineCheck) || ran_own::<P>(
@@ -6858,6 +6871,7 @@ fn before_entry<'a, B: ControlBlock, H: Host<B>>(
         final(last)@.writes.made() == final(steps)@.writes(),
         final(steps)@.first() == old(steps)@.first(),
         final(steps)@.on() == old(steps)@.on(),
+        final(steps)@.written == old(steps)@.written,
         final(calls)@.made() == final(steps)@.calls(),
         r is Err ==> !final(steps)@.gated() && !final(steps)@.refused(),
         final(steps)@.entries() == old(steps)@.entries(),
@@ -6974,6 +6988,7 @@ proof fn returned_early<B: ControlBlock>(
     ensures
         r.first() == steps.first(),
         r.on() == steps.on(),
+        r.written == steps.written,
         r.calls() == Step::<B>::Yield(Stop::Interrupted, reach).calls(steps.calls()),
         r.writes() == steps.writes(),
         !r.gated() && !r.refused(),
@@ -7104,6 +7119,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     ensures
         final(steps)@.first() == old(steps)@.first(),
         final(steps)@.on() == old(steps)@.on(),
+        final(steps)@.written == old(steps)@.written,
         final(steps)@.ends(*final(rec), r.3, Phase::Out, Some(r.0)),
         final(calls)@.made() == final(steps)@.calls(),
         final(steps)@.gated() ==> held_back::<P>(final(rec).block),
@@ -7153,6 +7169,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         invariant
             steps@.first() == old(steps)@.first(),
             steps@.on() == old(steps)@.on(),
+            steps@.written == old(steps)@.written,
             steps@.on() == (old(cpu).cpu(), old(cpu).runs().len()),
             steps@.ends(*rec, pic.left, Phase::Out, None),
             calls@.made() == steps@.calls(),

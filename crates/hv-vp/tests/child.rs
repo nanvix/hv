@@ -620,7 +620,13 @@ fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool)
         cpu,
         rec,
         hv,
-        &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
+        &HeldBus::new(
+            &bus,
+            Ghost::assume_new(),
+            Tracked::assume_new(),
+            Tracked::assume_new(),
+        )
+        .0,
         None,
         &mut Tracked::assume_new(),
         &mut check_slot(Ghost::assume_new()),
@@ -1256,7 +1262,13 @@ fn run_b(
         cpu,
         rec,
         hv,
-        &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
+        &HeldBus::new(
+            &bus,
+            Ghost::assume_new(),
+            Tracked::assume_new(),
+            Tracked::assume_new(),
+        )
+        .0,
         pic,
         &mut Tracked::assume_new(),
         &mut check_slot(Ghost::assume_new()),

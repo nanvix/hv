@@ -799,9 +799,10 @@ For both, a trusted row vouches (hv's run loop through a hold, below).
   (#3293). The run gives back to the slot, in one write each, the events that an exit displaces, each a step of the
   run's (`child::Given`) and hv-spec's `Untake` (`switch::follows::planned::lemma_given`); the dispatch gives the slot
   the event that the run page asks for (`dispatch::spec::injected`, #3030). A stage A VP's run writes the slot's event
-  words only as its steps ask: `child::Last` logs each take and give (`Write`), and the run ends with the writes that
-  its dispatch and its steps ask for (`Steps::writes`), each interrupt that a plan took and gave back among them, as a
-  take and a give of the same event (`Planned::writes`, #3292). Stage B, in which hv keeps each child VP's
+  words only as its steps ask: `child::Last` logs each take and give, with the event that it wrote (`Write`), and the
+  run ends with the dispatch's give of the run page's event, if any (`given_writes`), and then the writes that its
+  steps ask for (`Steps::writes`), each interrupt that a plan took and gave back among them, as a take, from words that
+  had it, and a give of the same event (`Planned::writes`, #3292). Stage B, in which hv keeps each child VP's
   local APIC itself (M6, under #2025), vlapic-hv and spec-model: its design, ABI, and hv-abi's encodings are on main
   (#1815, #1819, #1837), and so is its model in hv-spec, a stage B VP's APIC registers and state (S2a, #1856, #1872,
   #1895, #1896), its events, injection, halts, latched INIT and SIPI, and deliveries (S2b, #1852, #1862, #1877, #1887,
